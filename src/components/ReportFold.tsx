@@ -7,6 +7,10 @@ import { Markdown } from "./Markdown";
 
 export const REPORT_PREFIX = "[Prism 보고]";
 export const isReport = (text: string) => text.startsWith(REPORT_PREFIX);
+export const isReportBundle = (text: string) => text.startsWith("[Prism 보고 묶음]");
+
+/** The single reports inside a '[Prism 보고 묶음]' message (its header is meant for the 총괄). */
+export const splitReports = (text: string) => text.split(/\n\n(?=\[Prism 보고\] )/).slice(1);
 
 /** "[Prism 보고] T-1 (이름) 완료: 요약 — 브랜치 …" → its parts, or null if it doesn't match. */
 export function parseReport(text: string) {

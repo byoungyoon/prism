@@ -171,6 +171,8 @@ export interface ChatMsg {
   id: number;
   /** "report": the 총괄's reply to a worker's report (taskIds[0] is that card) */
   kind: "me" | "lead" | "report" | "escalation" | "permission" | "system" | "divider";
+  /** a "report" answering several reports at once: those cards (shown as one card) */
+  batch?: string[];
   text: string;
   taskIds: string[];
   at: number;

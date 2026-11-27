@@ -4,6 +4,8 @@
 import { useEffect, useState } from "react";
 import { useApp } from "../store";
 import { api, type MergeCheck, type MergeOutcome, type Project, type Task } from "../lib/api";
+import { FailPill } from "./ReportFold";
+import { Markdown } from "./Markdown";
 
 /** Picking several cards at once: this card is one of them */
 export type Pick = { on: boolean; toggle: () => void };
@@ -354,9 +356,14 @@ async function mergeInOrder(pid: string, ids: string[]): Promise<{ notes: MergeO
   return { notes, stoppedAt: null };
 }
 
-/** 같은 팀의 적용 대기 카드 여러 장을 한 카드로: 카드마다 같은 결정 영역 + 모두 적용하기. */
-export function MergeGroup({ project, tasks }: { project: Project; tasks: Task[] }) {
+/**
+ * 같은 팀의 카드 여러 장을 한 카드로: 카드마다 같은 결정 영역, 맨 위에 모두 적용하기.
+ * 적용을 기다리는 카드를 모을 때와, 한 번에 온 보고 묶음(`note`: 총괄의 요약)을 보여줄 때 쓴다.
+ * 묶음에는 적용할 것이 없는 카드(실패·이미 끝남·진행 중)도 섞여 있을 수 있다.
+ */
+export function MergeGroup({ project, tasks, note }: { project: Project; tasks: Task[]; note?: string }) {
   const setError = useApp((s) => s.setError);
+  const all = useApp((s) => s.teams[project.id]?.tasks);
   const [busy, setBusy] = useState(false);
   const [notes, setNotes] = useState<MergeOutcome[]>([]);
   const [stoppedAt, setStoppedAt] = useState<string | null>(null);
@@ -377,24 +384,18 @@ export function MergeGroup({ project, tasks }: { project: Project; tasks: Task[]
   };
 
   if (tasks.length === 0) return null;
+  const waiting = tasks.filter((t) => t.stage === "review" && !redoOf(all ?? tasks, t.id));
   const merged = notes.filter((n) => n.result === "merged").length;
   return (
-    <div className="glass-soft flex flex-col gap-2 rounded-xl px-3 py-2.5">
-      <span className="text-[12.5px] font-semibold">적용을 기다리는 카드 {tasks.length}장</span>
-      <div className="flex flex-col gap-1">
-        {tasks.map((t) => (
-          <div key={t.id} className="flex min-w-0 flex-col gap-1 pb-1.5" style={{ borderBottom: "1px solid var(--line)" }}>
-            <span className="flex min-w-0 items-center gap-2 text-[12.5px]">
-              <span className="shrink-0 font-mono text-[11px] font-semibold">{t.id}</span>
-              <span className="min-w-0 flex-auto truncate font-semibold">{t.title}</span>
-            </span>
-            <MergeActions project={project} task={t} />
-          </div>
-        ))}
+    <div className="glass-soft flex w-full min-w-0 flex-col gap-2 rounded-xl px-3 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[12.5px] font-semibold">{note === undefined ? `적용을 기다리는 카드 ${tasks.length}장` : `보고 ${tasks.length}건`}</span>
+        {waiting.length >= 2 && (
+          <button onClick={() => void run(waiting.map((t) => t.id))} disabled={busy} className="min-h-8 shrink-0 rounded-full border-0 px-3.5 text-[12.5px] font-semibold disabled:opacity-50" style={primary}>
+            {busy ? "차례로 적용하는 중…" : `모두 적용하기 (${waiting.length}장)`}
+          </button>
+        )}
       </div>
-      <button onClick={() => void run(tasks.map((t) => t.id))} disabled={busy} className="min-h-8 self-end rounded-full border-0 px-3.5 text-[12.5px] font-semibold disabled:opacity-50" style={primary}>
-        {busy ? "차례로 적용하는 중…" : `모두 적용하기 (${tasks.length}장)`}
-      </button>
       {notes.length > 0 && (
         <div className="flex flex-col gap-1">
           {merged > 0 && <span className="text-[12px] text-ink-2">{merged}장을 적용했어요</span>}
@@ -404,9 +405,37 @@ export function MergeGroup({ project, tasks }: { project: Project; tasks: Task[]
           ))}
         </div>
       )}
+      {note && (
+        <div className="text-[13px] leading-relaxed select-text">
+          <Markdown text={note} />
+        </div>
+      )}
+      <div className="flex flex-col gap-1">
+        {tasks.map((t) => (
+          <div key={t.id} className="flex min-w-0 flex-col gap-1 pt-1.5" style={{ borderTop: "1px solid var(--line)" }}>
+            <span className="flex min-w-0 items-center gap-2 text-[12.5px]">
+              <span className="shrink-0 font-mono text-[11px] font-semibold">{t.id}</span>
+              <span className="min-w-0 flex-auto truncate font-semibold">{t.title}</span>
+              {t.stage === "failed" && <FailPill />}
+            </span>
+            {hasDecision(t) ? (
+              <MergeActions project={project} task={t} />
+            ) : (
+              <>
+                {brief(t.summary) && <p className="m-0 line-clamp-2 text-[13px] leading-snug whitespace-pre-line select-text">{brief(t.summary)}</p>}
+                {t.stage === "done" && <span className="text-[12px] font-semibold text-[var(--work-ink)]">✓ 완료</span>}
+                {(t.stage === "running" || t.stage === "queued") && <span className="text-[12px] text-ink-2">다시 진행 중이에요</span>}
+              </>
+            )}
+          </div>
+        ))}
+      </div>
     </div>
   );
 }
+
+/** Cards already shown in a 보고 묶음 card of this chat, so they aren't gathered into a second one. */
+export const batchedIds = (chat: { batch?: string[] }[]) => new Set(chat.flatMap((m) => m.batch ?? []));
 
 /** 보고함용: 같은 팀 대기 카드가 2장 이상일 때 나오는 모두 적용하기 버튼. */
 export function MergeAllButton({ project, tasks }: { project: Project; tasks: Task[] }) {
