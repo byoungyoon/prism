@@ -44,6 +44,11 @@ const { chromium } = createRequire(import.meta.url)(PW_DIR);
 
 /** 화면 이름 → 앱을 그 화면으로 여는 방법. narrow = 폭 820 이하(휴대폰 탭 구조). */
 const SCREENS = {
+  history: "팀 탭의 날짜 칸반 (-s history)",
+  "history-detail": "날짜 칸반에서 카드를 눌러 자세한 내용을 띄운 모습 (-s history)",
+  "result-links": "작업 보드의 적용 대기 카드 아래 '미리보기 · 바뀐 내용 · 편집 열기' (-s history)",
+  "result-window": "작업 보드 진행 기록에서 끝난 카드를 눌러 연 창, 미리보기를 연 모습 (-s history)",
+  "team-off": "작업 보드에서 총괄 없애기를 누른 확인 창",
   office: "사무실 (관제탑 가운데: 팀 요약 탭 + 사무실)",
   team: "팀 탭 (팀 하나의 보고 목록)",
   board: "작업 보드 (오른쪽 카드 칸)",
@@ -60,7 +65,7 @@ const SCREENS = {
   "shop-dup": "뽑기 결과: 이미 가진 고양이 (-s gacha-dup --wait 2600)",
   "shop-earn": "상점 '츄르 받는 법' 탭",
   reward: "츄르를 받은 순간: 잔액 옆에 '+N 출석' 표시",
-  gift: "기념 선물을 받은 순간: 잔액 옆 '+250 새 버전 기념'과 안내 문구",
+  gift: "업데이트 보상을 받은 순간: 잔액 옆 '+250 업데이트 보상'과 안내 문구",
   arrange: "꾸민 휴게실: 소품 몇 개를 마우스로 끌어다 옮긴 모습",
   lift: "휴게실: 쉬던 고양이를 들어 올린 모습 (잡고 있는 상태)",
   grab: "고양이 잡기 검사: 책상·휴게실·걸어가는 고양이를 하나씩 눌러 끌어 보고, 휴게실·놀이방 사이에 놓아 보고 결과를 출력 (실패하면 오류로 끝남; -s multi)",
@@ -210,6 +215,19 @@ function fakeApi(cmd, args, data) {
       data.prefs = { ...data.prefs, catNames };
       return data.prefs;
     }
+    // 카드의 결과 (시나리오에 results가 없으면 빈 목록)
+    case "task_files":
+      return data.results?.[args.taskId]?.files ?? [];
+    case "task_engine_files":
+      return data.results?.[args.taskId]?.live ?? [];
+    case "task_file":
+      return data.results?.[args.taskId]?.page ?? "";
+    case "task_diff":
+      return `@@ -1,2 +1,2 @@\n-  font-size: 13px;\n+  font-size: 15px;\n   line-height: 1.5;`;
+    case "task_merge_check": {
+      const files = data.results?.[args.taskId]?.files.length;
+      return files ? { into: "main", commits: 1, files } : null;
+    }
     case "gacha_info":
       return GACHA_INFO;
     case "gacha_pull": {
@@ -228,8 +246,6 @@ function fakeApi(cmd, args, data) {
     case "usage_get":
     case "models_list":
     case "cli_status":
-    case "task_files":
-    case "task_engine_files":
     case "agent_transcript":
     case "git_changes":
       return [];
@@ -608,7 +624,7 @@ async function openScreen(page, screen, o, data) {
   }
   if (screen === "reward") await page.evaluate(() => window.__app.getState().showReward({ kind: "attend", amount: 80, streak: 7 }));
   if (screen === "gift") {
-    const gift = { id: "gift:release-next", amount: 250, label: "새 버전 기념", message: "새 버전 오픈 기념으로 츄르 250개를 드려요" };
+    const gift = { id: "gift:update-0.3.13", amount: 250, label: "업데이트 보상", message: "새 버전으로 업데이트한 보상으로 츄르를 드려요" };
     await page.evaluate((gift) => window.__app.getState().showReward({ kind: "gift", amount: gift.amount, streak: 0, gift }), gift);
   }
   if (screen === "draft") {
@@ -616,6 +632,35 @@ async function openScreen(page, screen, o, data) {
     await page.getByLabel("하는 일을 설명해 주세요").fill("고객 문의 엑셀에서 답 안 단 문의만 보고, 슬랙 고객센터 채널도 같이 보고 싶어요");
     await page.getByRole("button", { name: "초안 만들기" }).click();
     await page.getByText("이렇게 만들어 볼까요?").waitFor({ timeout: 15000 });
+  }
+  if (screen === "history" || screen === "history-detail") {
+    // 팀 탭의 날짜 칸반. history-detail은 '오늘' 칸의 첫 카드를 눌러 자세한 내용을 띄운다
+    if (narrow) await phoneTab("사무실").click();
+    await page.getByRole("tablist", { name: "팀 요약" }).getByRole("tab").nth(1).click();
+    await page.getByRole("region", { name: "지금 칸" }).waitFor({ timeout: 5000 });
+    if (screen === "history-detail") {
+      await page.getByRole("region", { name: "오늘 칸" }).locator("li button").first().click();
+      await page.getByRole("complementary", { name: /자세한 내용$/ }).waitFor({ timeout: 5000 });
+    }
+  }
+  if (screen === "result-links") {
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /^T-\d+ 미리보기$/ }).first().waitFor({ timeout: 5000 });
+  }
+  if (screen === "result-window") {
+    // 진행 기록을 펼쳐 가장 최근에 끝난 카드를 누르고, 창에서 미리보기를 누른다
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /진행 기록/ }).click();
+    await page.getByRole("list", { name: "끝난 카드" }).getByRole("button").first().click();
+    const win = page.getByRole("dialog", { name: /결과$/ });
+    await win.getByRole("button", { name: "미리보기" }).click();
+    await win.locator("iframe").waitFor({ timeout: 5000 });
+  }
+  if (screen === "team-off") {
+    // 작업 보드에서 첫 번째 총괄의 [없애기]를 눌러 확인 창을 띄운다
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /총괄 없애기$/ }).first().click();
+    await page.getByRole("alertdialog", { name: /총괄 끄기 확인$/ }).waitFor({ timeout: 5000 });
   }
   if (screen === "team") {
     // 팀 요약 탭 줄에서 첫 번째 팀 (0번은 🏢 사무실)

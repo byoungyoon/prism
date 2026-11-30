@@ -105,6 +105,11 @@ const WAYS = [
     title: "고양이와 놀기",
     text: `사무실의 고양이를 눌러 쓰다듬거나, 휴게실 고양이를 들어 올렸다 놓으면 ${EARN.petReward}츄르 (하루 ${EARN.petDailyMax}번까지).`,
   },
+  {
+    icon: "🎁",
+    title: "업데이트 보상",
+    text: `새 버전으로 업데이트하고 처음 켜면 ${EARN.updateReward}츄르 (버전마다 한 번, 새로 설치해도 받아요).`,
+  },
 ];
 
 function EarnGuide() {

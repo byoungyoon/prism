@@ -14,6 +14,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::projects::{now_ms, Project, Projects};
 use crate::pty::Pty;
+use crate::report_queue::{Report, ReportQueue};
 use crate::usage::{Usage, UsageWindow};
 use crate::{prompts, sys};
 
@@ -158,6 +159,9 @@ pub struct ChatMsg {
     pub at: u64,
     pub escalation: Option<Escalation>,
     pub permission: Option<Permission>,
+    /// a "report" answering several reports at once: those cards (shown as one card). Empty otherwise
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub batch: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -2088,9 +2092,11 @@ pub struct TeamManager {
     outbox: Mutex<HashSet<String>>,
     /// fingerprint of the last snapshot each team's UI got (an unchanged one isn't sent again)
     sent: Mutex<HashMap<String, u64>>,
-    /// "project/agent" whose next turn was started by a worker's report → that card's id. Its reply
-    /// goes to the chat as a 'report' entry, not a plain 'lead' line (see `say_reply`)
-    report_turns: Mutex<HashMap<String, String>>,
+    /// "project/agent" whose next turn was started by a worker's report → the ids of the cards it
+    /// reports on. Its reply goes to the chat as a 'report' entry, not a plain 'lead' line (see `say_reply`)
+    report_turns: Mutex<HashMap<String, Vec<String>>>,
+    /// reports to the 총괄 held for a moment so ones arriving together go as one message
+    report_queue: Mutex<ReportQueue>,
     /// "project/agent" that was sent a message (`deliver`) → when. Cleared by any sign of life from
     /// it; if none comes for `NO_REPLY_AFTER_MS`, the 총괄 is told (see `check_no_reply`)
     delivered: Mutex<HashMap<String, u64>>,
@@ -2484,14 +2490,16 @@ fn stopped_because(reason: &str) -> String {
     if r.starts_with("문제가 생겨 멈췄어요") { r.to_string() } else { format!("문제가 생겨 멈췄어요: {r}") }
 }
 
-/// The 총괄's reply: a 'report' entry when the turn was started by a worker's report (tagged with
-/// that card), otherwise a plain 'lead' line.
-fn say_reply(team: &mut Team, report: Option<String>, text: String) {
+/// The 총괄's reply: a 'report' entry when the turn was started by workers' reports (tagged with
+/// their cards), otherwise a plain 'lead' line.
+fn say_reply(team: &mut Team, report: Option<Vec<String>>, text: String) {
     let kind = if report.is_some() { "report" } else { "lead" };
     let id = team.say(kind, text, None);
-    if let (Some(tid), Some(m)) = (report, team.chat.iter_mut().find(|m| m.id == id)) {
-        if !m.task_ids.contains(&tid) {
-            m.task_ids.insert(0, tid);
+    if let (Some(cards), Some(m)) = (report, team.chat.iter_mut().find(|m| m.id == id)) {
+        m.task_ids.retain(|t| !cards.contains(t));
+        m.task_ids.splice(0..0, cards.iter().cloned());
+        if cards.len() > 1 {
+            m.batch = cards;
         }
     }
 }
@@ -2740,7 +2748,7 @@ impl Team {
     fn say(&mut self, kind: &str, text: String, escalation: Option<Escalation>) -> u64 {
         self.next_msg += 1;
         let task_ids = task_ids_in(&text);
-        self.chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids, at: now_ms(), escalation, permission: None });
+        self.chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids, at: now_ms(), escalation, permission: None, batch: vec![] });
         self.trim_history();
         self.next_msg
     }
@@ -2820,7 +2828,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -3064,9 +3072,14 @@ impl TeamManager {
     pub fn batch_facts(&self, pid: &str) -> Option<crate::batch::Facts> {
         let teams = self.teams.lock().unwrap();
         let t = teams.get(pid)?;
+        let mut lead_status = t.agent("lead").map(|a| a.status.clone()).unwrap_or_else(|| "off".into());
+        // reports still on their way to the 총괄: it isn't finished yet
+        if lead_status != "off" && self.report_queue.lock().unwrap().waiting(pid) {
+            lead_status = "work".into();
+        }
         Some(crate::batch::Facts {
             name: t.project.name.clone(),
-            lead_status: t.agent("lead").map(|a| a.status.clone()).unwrap_or_else(|| "off".into()),
+            lead_status,
             lead_stuck: t.agent("lead").is_some_and(|a| a.stuck.is_some()),
             tasks: t.tasks.iter().map(|k| (k.created_at, k.stage.clone())).collect(),
             replies: {
@@ -4649,7 +4662,7 @@ impl TeamManager {
         let up = running(&to) || team.agent(&to).is_some_and(|a| a.pty_id.is_some());
         if !busy_renewing && up {
             if let Some(card) = card {
-                self.report_turns.lock().unwrap().insert(format!("{pid}/{to}"), card.to_string());
+                self.report_turns.lock().unwrap().insert(format!("{pid}/{to}"), vec![card.to_string()]);
             }
             if self.inject(team, &to, msg.clone()) {
                 return;
@@ -4889,6 +4902,46 @@ impl TeamManager {
         }
         self.emit(team);
         PermWait::Wait(id, rx)
+    }
+
+    fn queue_report(&self, pid: &str, report: Report) {
+        if !self.report_queue.lock().unwrap().push(pid, report, now_ms()) {
+            return; // the group it joined is already being watched
+        }
+        let app = self.app.clone();
+        let pid = pid.to_string();
+        std::thread::spawn(move || loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            match app.try_state::<Arc<TeamManager>>() {
+                Some(m) if !m.flush_reports(&pid) => {}
+                _ => break,
+            }
+        });
+    }
+
+    /// Sends the 총괄 its held reports if it's time (see `ReportQueue`). True once none are held.
+    fn flush_reports(&self, pid: &str) -> bool {
+        let mut teams = self.teams.lock().unwrap();
+        let Some(team) = teams.get_mut(pid) else {
+            self.report_queue.lock().unwrap().clear(pid);
+            return true;
+        };
+        // a 총괄 that stopped with a problem isn't in a turn, whatever its status still says
+        let busy = team.agent("lead").is_some_and(|a| a.status == "work" && a.stuck.is_none());
+        let renewing = self.renewing.lock().unwrap().contains_key(pid);
+        let due = self.report_queue.lock().unwrap().take_due(pid, now_ms(), busy, renewing);
+        let Some(out) = due else { return !self.report_queue.lock().unwrap().waiting(pid) };
+        let key = format!("{pid}/lead");
+        if !out.cards.is_empty() {
+            self.report_turns.lock().unwrap().insert(key, out.cards);
+        }
+        if self.inject(team, "lead", out.message.clone()) {
+            team.set_status("lead", "work");
+        } else {
+            self.missed.lock().unwrap().entry(pid.to_string()).or_default().push(out.message);
+        }
+        self.emit(team);
+        true
     }
 
     /// Sends the boss the requests one member made in one window, as a single message (see `PermBatches`).
@@ -5346,12 +5399,15 @@ impl TeamManager {
                     } else {
                         msg += &format!(" — 확인 후 complete_task(\"{tid}\")를 호출하세요.");
                     }
-                    if !closed {
-                        self.report_turns.lock().unwrap().insert(format!("{}/{parent}", team.project.id), tid.clone());
-                    }
-                    team.set_status(&parent, "work");
-                    if !self.inject(team, &parent, msg.clone()) && to_lead {
-                        self.missed.lock().unwrap().entry(team.project.id.clone()).or_default().push(msg);
+                    if to_lead {
+                        // held a moment: reports arriving together reach the 총괄 as one message
+                        self.queue_report(&team.project.id, Report { task_id: tid.clone(), message: msg, tag: !closed });
+                    } else {
+                        if !closed {
+                            self.report_turns.lock().unwrap().insert(format!("{}/{parent}", team.project.id), vec![tid.clone()]);
+                        }
+                        team.set_status(&parent, "work");
+                        self.inject(team, &parent, msg);
                     }
                 }
                 "보고를 전달했어요. 이제 멈추고 기다리세요.".into()
@@ -7294,7 +7350,7 @@ mod handover_tests {
         let mut tasks: Vec<Task> = (0..50).map(|i| card(&format!("d-{i}"), "done", i, None)).collect();
         tasks.push(card("open", "running", 0, Some("d-0")));
         tasks.push(card("rev", "review", 0, None));
-        let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None }];
+        let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None, batch: vec![] }];
         let kept: Vec<String> = snapshot_tasks(&tasks, &chat).into_iter().map(|t| t.id).collect();
         assert_eq!(kept.len(), SNAPSHOT_DONE_TASKS + 4);
         for id in ["open", "rev", "d-0", "d-1", "d-49", "d-20"] {

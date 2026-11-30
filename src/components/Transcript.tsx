@@ -2,7 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { api, type TranscriptEntry } from "../lib/api";
-import { ReportFold, isReport } from "./ReportFold";
+import { ReportFold, isReport, isReportBundle, splitReports } from "./ReportFold";
 import { Markdown } from "./Markdown";
 
 /** Loads an agent's conversation and keeps it live. */
@@ -32,6 +32,14 @@ const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 function Row({ e }: { e: TranscriptEntry }) {
   // a worker's report handed up to this agent: folded like the report feed's cards
   if (e.kind === "in" && isReport(e.text)) return <ReportFold text={e.text} />;
+  if (e.kind === "in" && isReportBundle(e.text))
+    return (
+      <div className="flex flex-col gap-2">
+        {splitReports(e.text).map((text, i) => (
+          <ReportFold key={i} text={text} />
+        ))}
+      </div>
+    );
   if (e.kind === "tool")
     return (
       <div className="flex items-center gap-2 px-1 text-[12px] text-ink-2">

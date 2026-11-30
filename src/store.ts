@@ -659,6 +659,13 @@ export const useShownTeams = () => {
   );
 };
 
+/** The teams on the 작업 보드: shown ones whose 총괄 is in (teams whose 총괄 went home stay out). */
+export const useBoardTeams = () =>
+  useShownTeams().filter(({ team }) => {
+    const lead = team.agents.find((a) => a.role === "lead");
+    return lead ? lead.status !== "off" : isLive(team);
+  });
+
 /**
  * The teams the office shows: the shown ones, plus teams nobody is in that still have cats in the
  * lounge (resting or reported 작업자 stay when the 총괄 leaves — see `inOffice`).

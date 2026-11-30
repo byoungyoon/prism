@@ -15,7 +15,7 @@ import { ArrowUp, ChevronDown, Gear } from "./icons";
 import { LiveWork } from "./LiveWork";
 import { ChatFilter, FoldCard, firstLine, type ChatView } from "./ReportFold";
 import { PermissionAsks } from "./PermissionAsks";
-import { MergeGroup, ReportMerge, redoOf } from "./MergeActions";
+import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { BatchCard, absorbKey, batchHasReport, groupBatches, type BatchItem } from "./BatchCard";
 import { Markdown } from "./Markdown";
 
@@ -106,13 +106,15 @@ export function UnifiedChat() {
   const recent = useRecent(shownItems, scrollRef, view);
 
   // 팀별 적용 대기 카드(보고가 채팅에 있는 것만)와, 묶음 카드가 들어갈 마지막 보고 자리
-  const pendingOf = (pid: string, team: { tasks: Task[] }) =>
-    team.tasks.filter((t) => t.stage === "review" && !redoOf(team.tasks, t.id) && items.some((i) => "m" in i && i.pid === pid && i.m.kind === "report" && i.m.taskIds[0] === t.id));
+  const pendingOf = (pid: string, team: { tasks: Task[]; chat: ChatMsg[] }) => {
+    const batched = batchedIds(team.chat); // 보고 묶음 카드에 이미 있는 것은 빼고
+    return team.tasks.filter((t) => t.stage === "review" && !batched.has(t.id) && !redoOf(team.tasks, t.id) && items.some((i) => "m" in i && i.pid === pid && i.m.kind === "report" && i.m.taskIds[0] === t.id));
+  };
   const lastPendingKey: Record<string, string> = {};
   for (const it of shownItems) {
     if (!("m" in it) || it.m.kind !== "report" || !it.m.taskIds[0]) continue;
     const t = byId[it.pid]?.team.tasks.find((x) => x.id === it.m.taskIds[0]);
-    if (t?.stage === "review" && !redoOf(byId[it.pid].team.tasks, t.id)) lastPendingKey[it.pid] = it.key;
+    if (t && pendingOf(it.pid, byId[it.pid].team).includes(t)) lastPendingKey[it.pid] = it.key;
   }
 
   useEffect(() => {
@@ -316,6 +318,20 @@ export function UnifiedChat() {
               );
             const team = byId[it.pid];
             if (!team) return null;
+            if (it.m.kind === "report" && (it.m.batch?.length ?? 0) > 1) {
+              // 한 번에 온 보고들은 한 장으로
+              const ids = it.m.batch!;
+              const cards = team.team.tasks.filter((t) => ids.includes(t.id));
+              if (cards.length)
+                return (
+                  <motion.div key={it.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex w-full max-w-[94%] flex-col gap-1 self-start">
+                    <span className="text-[11px] text-ink-2">
+                      {team.project.name} · {clock(it.at)}
+                    </span>
+                    <MergeGroup project={team.project} tasks={cards} note={it.m.text} />
+                  </motion.div>
+                );
+            }
             if (it.m.kind === "report" && it.m.taskIds[0]) {
               // 같은 팀의 적용 대기 카드가 2장 이상이면 마지막 보고 자리에 한 카드로 묶는다 (팀이 다르면 따로)
               const tid = it.m.taskIds[0];

@@ -11,6 +11,7 @@ mod projects;
 mod prompts;
 mod pty;
 mod remote;
+mod report_queue;
 mod server;
 mod setup_log;
 mod structured;

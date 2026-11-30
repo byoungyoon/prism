@@ -13,7 +13,7 @@ import { modelLabel } from "../data/models";
 import { LiveWork } from "./LiveWork";
 import { ChatFilter, FoldCard, firstLine, type ChatView } from "./ReportFold";
 import { PermissionAsks } from "./PermissionAsks";
-import { MergeGroup, ReportMerge, redoOf } from "./MergeActions";
+import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { Markdown } from "./Markdown";
 import { catName } from "./critters/pixel/coats";
 
@@ -470,7 +470,8 @@ export function LeadChat({ projectId: forProject, multi = false }: { projectId?:
   const queued = team?.tasks.filter((t) => t.stage === "queued").length ?? 0;
   const chat = team?.chat ?? [];
   // 적용을 기다리는 카드 (보고가 채팅에 있는 것만) — 2장 이상이면 한 카드로 묶어 보여준다
-  const pending = (team?.tasks ?? []).filter((t) => t.stage === "review" && !redoOf(team?.tasks ?? [], t.id) && chat.some((m) => m.kind === "report" && m.taskIds[0] === t.id));
+  const batched = batchedIds(chat); // 보고 묶음 카드에 이미 있는 것은 빼고
+  const pending = (team?.tasks ?? []).filter((t) => t.stage === "review" && !batched.has(t.id) && !redoOf(team?.tasks ?? [], t.id) && chat.some((m) => m.kind === "report" && m.taskIds[0] === t.id));
   const lastPendingMsgId = [...chat].reverse().find((m) => m.kind === "report" && pending.some((t) => t.id === m.taskIds[0]))?.id;
   const pendingPerms = chat.filter((m) => m.permission && !m.permission.answer && !m.permission.decider).length;
   const waiting = pendingPerms + chat.filter((m) => m.escalation && !m.escalation.answer).length;
@@ -692,6 +693,16 @@ export function LeadChat({ projectId: forProject, multi = false }: { projectId?:
                 );
               if (view === "chat" && m.kind === "report") return null;
               if (view === "report" && m.kind !== "report") return null;
+              if (m.kind === "report" && project && (m.batch?.length ?? 0) > 1) {
+                // 한 번에 온 보고들은 한 장으로
+                const cards = team.tasks.filter((t) => m.batch!.includes(t.id));
+                if (cards.length)
+                  return (
+                    <motion.div key={m.id} {...bubbleIn} className="flex max-w-[92%] flex-col gap-2">
+                      <MergeGroup project={project} tasks={cards} note={m.text} />
+                    </motion.div>
+                  );
+              }
               if (m.kind === "report" && pending.length >= 2 && project && m.taskIds[0] && pending.some((t) => t.id === m.taskIds[0])) {
                 // 같은 팀의 적용 대기 카드는 마지막 보고 자리에 한 카드로 묶는다
                 if (m.id !== lastPendingMsgId) return null;

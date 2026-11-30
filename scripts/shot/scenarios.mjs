@@ -373,6 +373,48 @@ const SCENARIOS = {
     return { projects, teams, focus: "p0", edit: null };
   },
 
+  // 일 있는 팀과 없는 팀이 섞였을 때: 총괄이 켜진 팀은 일이 없어도 가운데 탭에 뜬다
+  quiet: (now) => {
+    const rows = [["데모팀", "running"], ["디자인팀", "review"], ["bank", "done"], ["portfolio-site", null]];
+    const projects = rows.map(([n], i) => project(now, `q${i}`, n));
+    const teams = {};
+    rows.forEach(([n, stage], i) => {
+      const busy = stage === "running";
+      const agents = [agent(now, `q${i}-l`, "총괄", "lead", "wait", null), ...(busy ? [agent(now, `q${i}-w1`, "W1", "worker", "work", `${i}-1`)] : [])];
+      const tasks = stage ? [task(now, `${i}-1`, `${n} 작업`, `q${i}-w1`, stage, `q${i}-l`)] : [];
+      teams[`q${i}`] = team(now, `q${i}`, n, agents, tasks);
+    });
+    return { prefs: prefs(), projects, teams, focus: "q0", edit: null };
+  },
+
+  // 팀 탭의 날짜 칸반: 오늘·어제·지난 날짜에 끝낸 일과 이어서 한 카드(여러 날 포함), '지금' 칸에는 진행 중·적용 대기
+  history: (now) => {
+    const day = 86_400_000;
+    const done = (id, title, at, said, more = {}) => task(now, id, title, "w1", "done", "lead", { updatedAt: at, createdAt: at - 600_000, summary: `작업을 마쳤어요. ${said} 결과를 확인해 주세요.`, check: "passed", ...more });
+    const agents = [agent(now, "lead", "총괄", "lead", "wait", null), agent(now, "w1", "W1", "worker", "work", "T-20")];
+    const tasks = [
+      done("T-1", "첫 화면 만들기", now - 9 * day, "첫 화면을 새로 만들었어요."),
+      done("T-2", "로그인 붙이기", now - 9 * day + 60_000, "이메일로 로그인하는 화면을 붙였어요."),
+      done("T-5", "알림 설정 화면", now - 3 * day, "알림 설정 화면을 새로 만들었고, 글씨를 키웠어요.", { check: "failed" }),
+      done("T-8", "슬랙 연결", now - day, "슬랙 채널의 글을 앱에서 읽을 수 있게 연결했어요."),
+      done("T-9", "슬랙 알림 문구 다듬기", now - day + 60_000, "슬랙 알림 문구를 쉬운 말로 바꿨어요.", { followOf: "T-8" }),
+      done("T-10", "보고 묶기", now - day + 120_000, "비슷한 때에 온 보고를 한 번에 요약하게 했어요."),
+      done("T-11", "가운데 탭 정리", now - 240_000, "가운데 탭에 일이 있는 팀만 나오게 했어요."),
+      done("T-12", "탭 색 바꾸기", now - 180_000, "고른 탭이 잘 보이게 색을 바꿨어요.", { followOf: "T-11" }),
+      done("T-13", "탭 간격 맞추기", now - 120_000, "탭 사이 간격을 똑같이 맞췄어요.", { followOf: "T-12" }),
+      done("T-14", "알림 설정 화면 고치기", now - 60_000, "알림 화면의 겹쳐 보이던 버튼을 고쳤어요.", { followOf: "T-5" }),
+      task(now, "T-20", "작업 보드에서 총괄 끄기", "w1", "running", "lead"),
+      task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead"),
+    ];
+    // 작업 보드에서 여는 결과: 적용 대기(T-21)는 미리보기·바뀐 내용·편집 열기, 끝난 카드(T-14)는 미리보기·바뀐 내용
+    const page = (title, body) => `<!doctype html><meta charset="utf-8"><body style="font:15px sans-serif;padding:24px;color:#2b2520"><h2>${title}</h2><p>${body}</p><button style="padding:8px 18px;border:0;border-radius:99px;background:#f2b544">저장</button>`;
+    const results = {
+      "T-21": { files: [{ path: "설정.html", added: 24, removed: 6 }, { path: "src/settings.css", added: 8, removed: 3 }], live: [{ path: "설정화면.figcraft", size: 4096 }], page: page("설정", "글씨를 키운 설정 화면이에요.") },
+      "T-14": { files: [{ path: "알림.html", added: 12, removed: 9 }], live: [], page: page("알림 설정", "겹쳐 보이던 버튼을 고쳤어요.") },
+    };
+    return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks) }, focus: "demo", edit: null, results };
+  },
+
   // 새로 시작한 상태: 고양이 1종(흰색), 츄르 0, 소품 없는 빈 휴게실. 상점 캡처에도 쓴다.
   fresh: (now) => {
     const agents = [agent(now, "lead", "총괄", "lead", "wait", null), agent(now, "w1", "W1", "worker", "wait", null, { restSince: now - 120_000 }), agent(now, "w2", "W2", "worker", "wait", null, { restSince: now - 300_000 })];
