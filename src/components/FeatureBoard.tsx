@@ -1,48 +1,85 @@
-// 팀 탭의 날짜 칸반: 맨 왼쪽 '지금', 그 오른쪽으로 끝난 날짜 칸(최신이 왼쪽). 칸에는 기능 카드가 놓이고,
-// 카드를 누르면 옆에 자세한 내용이 뜬다. 카드 모양은 작업 보드의 보고 카드와 같다.
+// 팀 탭의 날짜 칸반: 맨 왼쪽 '지금', 그 오른쪽으로 끝난 날짜 칸(최신이 왼쪽). 한 일을 돌아보는 화면이라
+// 여기서는 아무것도 결정하지 않는다. 카드를 누르면 옆에 그 기능이 흘러온 흐름도가 뜬다.
 import { useEffect, useState, type ReactNode } from "react";
-import { columns, since, type Feature } from "../lib/featureBoard";
-import { CheckBadge, brief } from "./MergeActions";
+import type { Agent } from "../lib/api";
+import { columns, featureLine, leading, since, stateOf, steps, type Feature, type State } from "../lib/featureBoard";
 
 const CHIPS = 4;
 const chip = "shrink-0 rounded px-1.5 text-[10.5px] font-medium";
 
-/** 기능의 한 줄 요약: 가장 최근에 남긴 보고의 첫 줄 */
-const lineOf = (f: Feature) => {
-  const told = [...f.cards].sort((a, b) => b.updatedAt - a.updatedAt).find((t) => t.summary);
-  return brief(told?.summary).split("\n")[0];
-};
-/** 검사를 돌린 카드 중 가장 최근 결과 */
-const checkOf = (f: Feature) => [...f.cards].sort((a, b) => b.updatedAt - a.updatedAt).find((t) => t.check)?.check;
+function StateWord({ state }: { state: State }) {
+  return (
+    <span className="shrink-0 text-[11px] font-semibold" style={{ color: state.problem ? "var(--block-ink)" : "var(--text2)" }}>
+      {state.word}
+    </span>
+  );
+}
 
-function FeatureCard({ f, anchor, picked, onPick, state, footer }: { f: Feature; anchor: string; picked: boolean; onPick: () => void; state?: ReactNode; footer?: ReactNode }) {
-  const line = lineOf(f);
-  const check = checkOf(f);
+/** '지금' 칸 카드는 제목과 상태만, 끝난 카드는 한 일 한 줄 */
+function FeatureCard({ f, agents, anchor, picked, onPick }: { f: Feature; agents: Agent[]; anchor: string; picked: boolean; onPick: () => void }) {
   const from = since(f);
   return (
-    <li className="flex shrink-0 flex-col gap-1 rounded-lg px-2 py-1.5" style={{ background: "var(--glass2)", boxShadow: picked ? "0 0 0 2px var(--amber)" : "var(--shadow-sm)" }}>
+    <li className="flex shrink-0 flex-col rounded-lg px-2 py-1.5" style={{ background: "var(--glass2)", boxShadow: picked ? "0 0 0 2px var(--amber)" : "var(--shadow-sm)" }}>
       <button type="button" data-critter-anchor={anchor} aria-expanded={picked} onClick={onPick} className="flex w-full min-w-0 cursor-pointer flex-col gap-1 border-0 bg-transparent p-0 text-left">
-        <span className="line-clamp-2 text-[12.5px] leading-snug font-semibold">{f.title}</span>
-        {line && <span className="w-full truncate text-[12px] text-ink-2">{line}</span>}
-        <span className="flex flex-wrap items-center gap-1">
-          <span className="text-[11px] text-ink-2">작업 {f.cards.length}개</span>
-          {f.cards.slice(0, CHIPS).map((t) => (
-            <span key={t.id} className={`${chip} font-mono`} style={{ background: "var(--chip)" }}>
-              {t.id}
-            </span>
-          ))}
-          {f.cards.length > CHIPS && <span className="text-[11px] text-ink-2">+{f.cards.length - CHIPS}</span>}
-          {state}
-          {check && <CheckBadge check={check} />}
-          {from && (
-            <span className={`${chip} text-ink-2`} style={{ border: "1px solid var(--line)" }}>
-              {from}
-            </span>
-          )}
-        </span>
+        <span className="line-clamp-2 text-[12.5px] leading-snug font-semibold">{f.now ? f.title : featureLine(f)}</span>
+        {f.now ? (
+          <StateWord state={stateOf(leading(f, agents), agents)} />
+        ) : (
+          <span className="flex flex-wrap items-center gap-1">
+            {f.cards.slice(0, CHIPS).map((t) => (
+              <span key={t.id} className={`${chip} font-mono`} style={{ background: "var(--chip)" }}>
+                {t.id}
+              </span>
+            ))}
+            {f.cards.length > CHIPS && <span className="text-[11px] text-ink-2">+{f.cards.length - CHIPS}</span>}
+            {from && (
+              <span className={`${chip} text-ink-2`} style={{ border: "1px solid var(--line)" }}>
+                {from}
+              </span>
+            )}
+          </span>
+        )}
       </button>
-      {footer}
     </li>
+  );
+}
+
+const dayOf = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+};
+
+/** 위에서 아래로: 점과 화살표로 이은 단계마다 날짜와 한 줄. 안 끝난 단계는 빈 점 */
+function Flow({ f, agents }: { f: Feature; agents: Agent[] }) {
+  const list = steps(f, agents);
+  return (
+    <ol aria-label="흐름도" className="m-0 flex list-none flex-col p-0">
+      {list.map((s, i) => (
+        <li key={s.id} className="flex gap-2.5">
+          <span aria-hidden="true" className="flex w-3 shrink-0 flex-col items-center">
+            <span
+              className="mt-[3px] size-3 shrink-0 rounded-full"
+              style={s.state ? { border: `2px solid ${s.state.problem ? "var(--block)" : "var(--text2)"}` } : { background: "var(--amber)" }}
+            />
+            {i < list.length - 1 && (
+              <>
+                <span className="mt-0.5 w-0.5 flex-auto" style={{ background: "var(--line)" }} />
+                <svg width="10" height="7" viewBox="0 0 10 7" className="mb-0.5 shrink-0 text-ink-2">
+                  <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </>
+            )}
+          </span>
+          <div className="flex min-w-0 flex-auto flex-col gap-0.5 pb-4">
+            <span className="flex items-center gap-1.5">
+              <span className="text-[11.5px] text-ink-2">{dayOf(s.at)}</span>
+              {s.state && <StateWord state={s.state} />}
+            </span>
+            <span className="text-[13px] leading-snug break-words select-text">{s.text}</span>
+          </div>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -58,24 +95,7 @@ function ColumnBox({ label, count, children }: { label: string; count: number; c
   );
 }
 
-export function FeatureBoard({
-  pid,
-  list,
-  nowTools,
-  stateOf,
-  footerOf,
-  detail,
-}: {
-  pid: string;
-  list: Feature[];
-  /** '지금' 칸 맨 위에 둘 것 (여러 장 적용하기) */
-  nowTools?: ReactNode;
-  /** '지금' 칸 카드의 상태 표시 */
-  stateOf: (f: Feature) => ReactNode;
-  /** '지금' 칸 카드 아래의 적용 결정 영역 */
-  footerOf: (f: Feature) => ReactNode;
-  detail: (f: Feature) => ReactNode;
-}) {
+export function FeatureBoard({ pid, list, agents }: { pid: string; list: Feature[]; agents: Agent[] }) {
   const [picked, setPicked] = useState<string | null>(null);
   const shown = list.find((f) => f.key === picked);
   useEffect(() => {
@@ -89,11 +109,10 @@ export function FeatureBoard({
     <FeatureCard
       key={f.key}
       f={f}
+      agents={agents}
       anchor={f.cards.map((t) => `task:${pid}:${t.id} report:${pid}:${t.id}`).join(" ")}
       picked={picked === f.key}
       onPick={() => setPicked(picked === f.key ? null : f.key)}
-      state={f.now ? stateOf(f) : undefined}
-      footer={f.now ? footerOf(f) : undefined}
     />
   );
   const current = list.filter((f) => f.now);
@@ -102,7 +121,6 @@ export function FeatureBoard({
     <div className="relative flex min-h-[260px] min-w-0 flex-auto">
       <div className="flex min-w-0 flex-auto snap-x snap-proximity gap-2 overflow-x-auto pb-1">
         <ColumnBox label="지금" count={current.length}>
-          {nowTools && <li className="shrink-0">{nowTools}</li>}
           {current.map(card)}
           {!current.length && <li className="px-1 py-2 text-[12px] text-ink-2">지금 하는 일이 없어요</li>}
         </ColumnBox>
@@ -124,8 +142,8 @@ export function FeatureBoard({
               ✕
             </button>
           </div>
-          <div key={shown.key} className="flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto p-2.5">
-            {detail(shown)}
+          <div key={shown.key} className="min-h-0 flex-auto overflow-y-auto px-3.5 pt-3">
+            <Flow f={shown} agents={agents} />
           </div>
         </aside>
       )}

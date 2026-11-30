@@ -390,19 +390,19 @@ const SCENARIOS = {
   // 팀 탭의 날짜 칸반: 오늘·어제·지난 날짜에 끝낸 일과 이어서 한 카드(여러 날 포함), '지금' 칸에는 진행 중·적용 대기
   history: (now) => {
     const day = 86_400_000;
-    const done = (id, title, at, more = {}) => task(now, id, title, "w1", "done", "lead", { updatedAt: at, createdAt: at - 600_000, summary: `${title} 작업을 마쳤어요. 화면에서 확인할 수 있어요.`, check: "passed", ...more });
+    const done = (id, title, at, said, more = {}) => task(now, id, title, "w1", "done", "lead", { updatedAt: at, createdAt: at - 600_000, summary: `작업을 마쳤어요. ${said} 결과를 확인해 주세요.`, check: "passed", ...more });
     const agents = [agent(now, "lead", "총괄", "lead", "wait", null), agent(now, "w1", "W1", "worker", "work", "T-20")];
     const tasks = [
-      done("T-1", "첫 화면 만들기", now - 9 * day),
-      done("T-2", "로그인 붙이기", now - 9 * day + 60_000),
-      done("T-5", "알림 설정 화면", now - 3 * day, { check: "failed" }),
-      done("T-8", "슬랙 연결", now - day),
-      done("T-9", "슬랙 알림 문구 다듬기", now - day + 60_000, { followOf: "T-8" }),
-      done("T-10", "보고 묶기", now - day + 120_000),
-      done("T-11", "가운데 탭 정리", now - 240_000),
-      done("T-12", "탭 색 바꾸기", now - 180_000, { followOf: "T-11" }),
-      done("T-13", "탭 간격 맞추기", now - 120_000, { followOf: "T-12" }),
-      done("T-14", "알림 설정 화면 고치기", now - 60_000, { followOf: "T-5" }),
+      done("T-1", "첫 화면 만들기", now - 9 * day, "첫 화면을 새로 만들었어요."),
+      done("T-2", "로그인 붙이기", now - 9 * day + 60_000, "이메일로 로그인하는 화면을 붙였어요."),
+      done("T-5", "알림 설정 화면", now - 3 * day, "알림 설정 화면을 새로 만들었고, 글씨를 키웠어요.", { check: "failed" }),
+      done("T-8", "슬랙 연결", now - day, "슬랙 채널의 글을 앱에서 읽을 수 있게 연결했어요."),
+      done("T-9", "슬랙 알림 문구 다듬기", now - day + 60_000, "슬랙 알림 문구를 쉬운 말로 바꿨어요.", { followOf: "T-8" }),
+      done("T-10", "보고 묶기", now - day + 120_000, "비슷한 때에 온 보고를 한 번에 요약하게 했어요."),
+      done("T-11", "가운데 탭 정리", now - 240_000, "가운데 탭에 일이 있는 팀만 나오게 했어요."),
+      done("T-12", "탭 색 바꾸기", now - 180_000, "고른 탭이 잘 보이게 색을 바꿨어요.", { followOf: "T-11" }),
+      done("T-13", "탭 간격 맞추기", now - 120_000, "탭 사이 간격을 똑같이 맞췄어요.", { followOf: "T-12" }),
+      done("T-14", "알림 설정 화면 고치기", now - 60_000, "알림 화면의 겹쳐 보이던 버튼을 고쳤어요.", { followOf: "T-5" }),
       task(now, "T-20", "작업 보드에서 총괄 끄기", "w1", "running", "lead"),
       task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead"),
     ];

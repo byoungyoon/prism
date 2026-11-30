@@ -2,7 +2,7 @@
 // the 작업 보드) — each team's name with
 // small badges for cards running and waiting to merge, and a red mark when someone is stuck; the full
 // numbers are in the tooltip — and below it the office where the team's cats work. Picking a team's
-// tab shows that team's full report list instead; the 사무실 tab brings the office back.
+// tab shows that team's work summary board instead; the 사무실 tab brings the office back.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBoardTeams, useOfficeTeams, waitsForMe } from "../../store";
 import type { TeamSnapshot } from "../../lib/api";
