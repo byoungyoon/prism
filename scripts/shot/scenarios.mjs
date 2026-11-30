@@ -405,7 +405,7 @@ const SCENARIOS = {
       done("T-13", "탭 간격 맞추기", now - 120_000, "탭 사이 간격을 똑같이 맞췄어요.", { followOf: "T-12" }),
       done("T-14", "알림 설정 화면 고치기", now - 60_000, "알림 화면의 겹쳐 보이던 버튼을 고쳤어요.", { followOf: "T-5" }),
       task(now, "T-20", "작업 보드에서 총괄 끄기", "w1", "running", "lead"),
-      task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead"),
+      task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead", { summary: "설정 화면 글씨를 키웠어요.", check: "passed", shots: ["docs/shot-samples/sample-office-1440-light.png", "docs/shot-samples/sample-board-390-dark.png"] }),
     ];
     // 작업 보드에서 여는 결과: 적용 대기(T-21)는 미리보기·바뀐 내용·편집 열기, 끝난 카드(T-14)는 미리보기·바뀐 내용
     const page = (title, body) => `<!doctype html><meta charset="utf-8"><body style="font:15px sans-serif;padding:24px;color:#2b2520"><h2>${title}</h2><p>${body}</p><button style="padding:8px 18px;border:0;border-radius:99px;background:#f2b544">저장</button>`;

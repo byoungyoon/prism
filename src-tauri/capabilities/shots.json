@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "shots",
+  "description": "Capability for the screen capture windows",
+  "windows": ["shots-*"],
+  "permissions": ["core:default", "core:window:allow-close"]
+}

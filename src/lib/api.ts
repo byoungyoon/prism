@@ -594,6 +594,9 @@ export const api = {
   /** raw bytes (base64) + stamp; the work copy's version if it exists, else the branch's */
   taskFileBytes: (projectId: string, taskId: string, path: string) =>
     call<{ b64: string; stamp: string }>("task_file_bytes", { projectId, taskId, path }),
+  /** desktop app only: the separate window that shows a card's captures large. `query`: its page's address tail */
+  shotsOpen: (projectId: string, taskId: string, query: string, title: string) =>
+    call<void>("shots_open", { projectId, taskId, query, title }),
   /** "mtimeNs:size" | "git:<sha>" | "missing" */
   taskFileStamp: (projectId: string, taskId: string, path: string) => call<string>("task_file_stamp", { projectId, taskId, path }),
   /** writes into the task's work copy; returns the new stamp */
