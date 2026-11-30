@@ -3436,6 +3436,7 @@ dependencies = [
  "chrono",
  "encoding_rs",
  "keyring",
+ "objc2",
  "portable-pty",
  "reqwest",
  "serde",
