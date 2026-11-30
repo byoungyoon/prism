@@ -1,9 +1,10 @@
-// The middle of the 관제탑: a slim row of tabs on top (사무실 + one per team) — each team's name with
+// The middle of the 관제탑: a slim row of tabs on top (사무실 + one per team on
+// the 작업 보드 with a card running or waiting to merge) — each team's name with
 // small badges for cards running and waiting to merge, and a red mark when someone is stuck; the full
 // numbers are in the tooltip — and below it the office where the team's cats work. Picking a team's
 // tab shows that team's full report list instead; the 사무실 tab brings the office back.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useOfficeTeams, waitsForMe } from "../../store";
+import { useBoardTeams, useOfficeTeams, waitsForMe } from "../../store";
 import type { TeamSnapshot } from "../../lib/api";
 import { ReportFeed } from "../ReportFeed";
 import { Office } from "./Office";
@@ -48,8 +49,11 @@ function useTabScroll(picked: string | null) {
 export function CenterOffice() {
   const shown = useOfficeTeams();
   const [open, setOpen] = useState<string | null>(null);
-  // a team that left the screen: back to the office
-  const pick = open && shown.some((s) => s.project.id === open) ? open : null;
+  // only teams on the 작업 보드 with something going on get a tab
+  const teamTabs = useBoardTeams().filter(({ team }) => count(team, "running") + count(team, "review") > 0);
+  // the open team lost its tab: back to the office, and stay there if the tab comes back later
+  const pick = open && teamTabs.some((s) => s.project.id === open) ? open : null;
+  if (open && !pick) setOpen(null);
   const tabs = useTabScroll(pick);
   const members = shown.reduce((n, s) => n + liveCrew(s.team).length, 0);
   const busy = shown.reduce((n, s) => n + busyCrew(s.team).length, 0);
@@ -72,7 +76,7 @@ export function CenterOffice() {
           <button role="tab" aria-selected={!pick} onClick={() => setOpen(null)} className={`of-tab${pick ? "" : " on"}`} title={`팀원 ${members}명 · 일하는 중 ${busy}명`}>
             <span className="of-tab-name">🏢 사무실</span>
           </button>
-          {shown.map(({ project, team }) => {
+          {teamTabs.map(({ project, team }) => {
             const asks = team.chat.filter(waitsForMe).length;
             const running = count(team, "running");
             const review = count(team, "review");

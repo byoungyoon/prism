@@ -3,7 +3,7 @@
 // each with the card they hold. (The work itself, with results, is in the report feed.)
 // Below: one merged progress log.
 import { useState, type ReactNode } from "react";
-import { isLive, useApp, useShownTeams, waitsForMe } from "../store";
+import { useApp, useBoardTeams, waitsForMe } from "../store";
 import type { Agent, Project, Role, TeamSnapshot } from "../lib/api";
 import { clock } from "../data/types";
 import { modelLabel } from "../data/models";
@@ -82,6 +82,44 @@ function MemberRow({ a, team, project, multi, tree }: { a: Agent; team: TeamSnap
   );
 }
 
+/** The 총괄 line with its [없애기]: asks once, then clocks the team out (same as the 팀 퇴근 button). */
+function LeadRow({ project, team, children }: { project: Project; team: TeamSnapshot; children: ReactNode }) {
+  const stopTeam = useApp((s) => s.stopTeam);
+  const [asking, setAsking] = useState(false);
+  const running = team.tasks.filter((t) => t.stage === "running").length;
+  const teamName = project.name.endsWith("팀") ? project.name : `${project.name}팀`;
+  const btn = "min-h-7 shrink-0 cursor-pointer rounded-full border-0 px-2.5 text-[11.5px]";
+  return (
+    <div className="flex min-w-0 flex-col">
+      <div className="flex min-w-0 items-start gap-1">
+        <div className="min-w-0 flex-auto">{children}</div>
+        <button onClick={() => setAsking((v) => !v)} aria-expanded={asking} aria-label={`${teamName} 총괄 없애기`} title="이 팀 총괄 끄기" className={`${btn} mt-0.5 text-ink-2`} style={{ background: "var(--chip)" }}>
+          없애기
+        </button>
+      </div>
+      {asking && (
+        <div role="alertdialog" aria-label={`${teamName} 총괄 끄기 확인`} className="mx-2 my-1 flex flex-col gap-1.5 rounded-lg px-2.5 py-2 text-[12.5px]" style={{ background: "var(--glass2)" }}>
+          <span>
+            {teamName} 총괄을 끌까요?{running > 0 && ` 진행 중인 일 ${running}개도 멈춰요`}
+          </span>
+          <div className="flex justify-end gap-1.5">
+            <button onClick={() => setAsking(false)} className={`${btn} text-ink-2`} style={{ background: "var(--chip)" }}>
+              취소
+            </button>
+            <button
+              onClick={() => (setAsking(false), void stopTeam(project.id))}
+              className={`${btn} font-semibold`}
+              style={{ background: "var(--block)", color: "#fff" }}
+            >
+              끄기
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 type TreeNode = { a: Agent; kids: Agent[] };
 
 /**
@@ -130,10 +168,7 @@ const reportKey = (pid: string, t: { id: string; updatedAt: number }) => `report
 export function TaskBoard() {
   const openIn = useApp((s) => s.openIn);
   // teams whose 총괄 went home (off) stay out of the whole board, counts included
-  const shown = useShownTeams().filter(({ team }) => {
-    const lead = team.agents.find((a) => a.role === "lead");
-    return lead ? lead.status !== "off" : isLive(team);
-  });
+  const shown = useBoardTeams();
   const multi = shown.length > 1;
   const [logOpen, setLogOpen] = useState(false);
   const [doneOpen, setDoneOpen] = useState(false);
@@ -228,7 +263,13 @@ export function TaskBoard() {
               const row = (a: Agent) => <MemberRow a={a} team={team} project={project} multi={multi} tree />;
               return (
                 <div key={project.id} className="flex min-w-0 flex-col">
-                  {lead ? row(lead) : multi && <span className="px-2 pt-1 text-[11px] text-ink-2">{project.name}</span>}
+                  {lead ? (
+                    <LeadRow project={project} team={team}>
+                      {row(lead)}
+                    </LeadRow>
+                  ) : (
+                    multi && <span className="px-2 pt-1 text-[11px] text-ink-2">{project.name}</span>
+                  )}
                   <ul aria-label={`${project.name} 맡긴 일`} className={TREE_LIST}>
                     {children.map(({ a, kids }, i) => {
                       const key = `${project.id}:${a.id}`;

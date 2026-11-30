@@ -373,6 +373,20 @@ const SCENARIOS = {
     return { projects, teams, focus: "p0", edit: null };
   },
 
+  // 일 있는 팀과 없는 팀이 섞였을 때: 가운데 탭은 진행 중·적용 대기 카드가 있는 팀만
+  quiet: (now) => {
+    const rows = [["데모팀", "running"], ["디자인팀", "review"], ["bank", "done"], ["portfolio-site", null]];
+    const projects = rows.map(([n], i) => project(now, `q${i}`, n));
+    const teams = {};
+    rows.forEach(([n, stage], i) => {
+      const busy = stage === "running";
+      const agents = [agent(now, `q${i}-l`, "총괄", "lead", "wait", null), ...(busy ? [agent(now, `q${i}-w1`, "W1", "worker", "work", `${i}-1`)] : [])];
+      const tasks = stage ? [task(now, `${i}-1`, `${n} 작업`, `q${i}-w1`, stage, `q${i}-l`)] : [];
+      teams[`q${i}`] = team(now, `q${i}`, n, agents, tasks);
+    });
+    return { prefs: prefs(), projects, teams, focus: "q0", edit: null };
+  },
+
   // 새로 시작한 상태: 고양이 1종(흰색), 츄르 0, 소품 없는 빈 휴게실. 상점 캡처에도 쓴다.
   fresh: (now) => {
     const agents = [agent(now, "lead", "총괄", "lead", "wait", null), agent(now, "w1", "W1", "worker", "wait", null, { restSince: now - 120_000 }), agent(now, "w2", "W2", "worker", "wait", null, { restSince: now - 300_000 })];
