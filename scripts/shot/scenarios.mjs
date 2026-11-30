@@ -373,7 +373,7 @@ const SCENARIOS = {
     return { projects, teams, focus: "p0", edit: null };
   },
 
-  // 일 있는 팀과 없는 팀이 섞였을 때: 가운데 탭은 진행 중·적용 대기 카드가 있는 팀만
+  // 일 있는 팀과 없는 팀이 섞였을 때: 총괄이 켜진 팀은 일이 없어도 가운데 탭에 뜬다
   quiet: (now) => {
     const rows = [["데모팀", "running"], ["디자인팀", "review"], ["bank", "done"], ["portfolio-site", null]];
     const projects = rows.map(([n], i) => project(now, `q${i}`, n));
@@ -387,7 +387,7 @@ const SCENARIOS = {
     return { prefs: prefs(), projects, teams, focus: "q0", edit: null };
   },
 
-  // 팀 탭의 '한 일' 흐름도: 오늘·어제·지난 날짜에 끝낸 일과 이어서 한 카드, 위쪽에는 진행 중·적용 대기
+  // 팀 탭의 날짜 칸반: 오늘·어제·지난 날짜에 끝낸 일과 이어서 한 카드(여러 날 포함), '지금' 칸에는 진행 중·적용 대기
   history: (now) => {
     const day = 86_400_000;
     const done = (id, title, at, more = {}) => task(now, id, title, "w1", "done", "lead", { updatedAt: at, createdAt: at - 600_000, summary: `${title} 작업을 마쳤어요. 화면에서 확인할 수 있어요.`, check: "passed", ...more });

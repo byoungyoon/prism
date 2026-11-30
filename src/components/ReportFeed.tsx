@@ -1,13 +1,13 @@
-// The control tower's report feed: one card per task still going (or to be applied), with live activity
-// while it runs and the actual result (files, diff, HTML preview). Finished work is a date-by-date
-// timeline below the cards (DoneTimeline). Pending permission requests
+// A team's reports as a date kanban (FeatureBoard): one card per feature, "지금" first, then the days
+// work finished. Opening a card shows its tasks: live activity while one runs and the actual result
+// (files, diff, HTML preview) when it's done. Pending permission requests
 // are gathered into a single card on top so the user answers them in one place.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { useApp, useOfficeTeams, useShownTeams } from "../store";
 import { api, type Agent, type ChatMsg, type FileStat, type Project, type Task, type TeamSnapshot } from "../lib/api";
 import { TeamTag } from "./TeamTag";
-import { elapsed } from "../data/types";
+import { clock, elapsed } from "../data/types";
 import { modelLabel } from "../data/models";
 import { ChevronDown } from "./icons";
 import { FailPill } from "./ReportFold";
@@ -15,8 +15,9 @@ import { ENGINE_EXTS, engineFor } from "../engines/registry";
 import type { EngineDef } from "../engines/types";
 import { useEngineEdit } from "../engines/editing";
 import { EngineFileCard } from "../engines/EngineFileCard";
-import { DoneTimeline } from "./DoneTimeline";
-import { CheckBadge, MergeActions, MergeBulk, brief, hasDecision, redoOf, type Pick } from "./MergeActions";
+import { FeatureBoard } from "./FeatureBoard";
+import { features, type Feature } from "../lib/featureBoard";
+import { CheckBadge, MergeActions, MergeBulk, hasDecision, redoOf, type Pick } from "./MergeActions";
 import { CardUsageText } from "./TokenUse";
 import { catName, leftName } from "./critters/pixel/coats";
 
@@ -420,10 +421,8 @@ function FollowUp({ project, target, who }: { project: Project; target: Task; wh
   );
 }
 
-/** A finished piece of work folds to one line unless opened; `fold` is absent while work is still going. */
-type Fold = { open: boolean; toggle: () => void };
-
-function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs: Task[]; team: TeamSnapshot; project: Project; fold?: Fold; pick?: Pick }) {
+/** A piece of work still going (or to be applied), in full: shown when its kanban card is opened. */
+function TaskCard({ task, subs, team, project }: { task: Task; subs: Task[]; team: TeamSnapshot; project: Project }) {
   const openIn = useApp((s) => s.openIn);
   const open = (id: string) => openIn(project.id, { name: "agent", id });
   const st = stateOf(task, team);
@@ -436,9 +435,6 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
   const doneSubs = subs.filter((t) => t.stage === "done").length;
   const target = newestOf(task, subs);
   const canFollow = !!target.assignee && target.stage !== "queued";
-  // folded: only the first line of the result shows until the card is opened
-  const shut = !!fold && !fold.open;
-  const firstLine = (leadNote?.text ?? task.summary ?? "").split("\n").find((l) => l.trim())?.trim() ?? "";
 
   const head = (
     <>
@@ -454,13 +450,11 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
         </span>
       )}
       <span className="shrink-0 text-[11.5px] text-ink-2">· {elapsed(task.updatedAt)} 전</span>
-      {fold && <ChevronDown size={15} className="shrink-0 self-center text-ink-2" style={{ transform: fold.open ? "rotate(180deg)" : undefined, transition: "transform 160ms" }} />}
     </>
   );
 
   return (
     <motion.article
-      data-critter-anchor={`task:${project.id}:${task.id} report:${project.id}:${task.id}`}
       layout
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
@@ -468,13 +462,7 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
       className="glass flex flex-col gap-2.5 rounded-2xl px-4 py-3.5"
       style={{ boxShadow: `${st.problem ? "inset 3px 0 0 var(--block), " : ""}var(--shadow-sm), var(--hi)` }}
     >
-      {fold ? (
-        <button type="button" aria-expanded={fold.open} onClick={fold.toggle} className="flex w-full min-w-0 items-baseline gap-2 border-0 bg-transparent p-0 text-left">
-          {head}
-        </button>
-      ) : (
-        <header className="flex items-baseline gap-2">{head}</header>
-      )}
+      <header className="flex flex-wrap items-baseline gap-x-2">{head}</header>
 
       <div className="flex min-w-0 items-center gap-2 text-[12px] text-ink-2">
         {assignee ? (
@@ -497,19 +485,14 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
         {!finished && !last && task.stage === "running" && <span>· 시작하는 중</span>}
       </div>
 
-      {shut && firstLine && task.stage !== "review" && (
-        <p className="m-0 truncate pl-0.5 text-[13px]" style={{ color: task.stage === "failed" ? "var(--block-ink)" : "var(--text2)" }}>
-          {firstLine}
-        </p>
-      )}
-      {finished && !shut && (task.summary || leadNote) && (
+      {finished && (task.summary || leadNote) && (
         <div className="flex flex-col gap-1.5 rounded-xl px-3 py-2.5" style={{ background: task.stage === "failed" ? "var(--block-bg)" : "var(--glass2)" }}>
           <ReportWords task={task} team={team} />
         </div>
       )}
-      {(task.stage === "running" || (finished && task.stage !== "failed")) && !shut && <Results task={task} pid={project.id} who={(assignee && catName(assignee)) ?? (task.who ? leftName(project.id, task.who) : "작업자")} />}
-      {/* the decision: what changed, checks, captures, 적용하기 / 다시 해줘. Open cards already show the words above. */}
-      <MergeActions project={project} task={task} pick={pick} what={shut ? brief(leadNote?.text ?? task.summary) : null} />
+      {(task.stage === "running" || (finished && task.stage !== "failed")) && <Results task={task} pid={project.id} who={(assignee && catName(assignee)) ?? (task.who ? leftName(project.id, task.who) : "작업자")} />}
+      {/* the decision: what changed, checks, captures, 적용하기 / 다시 해줘. The words are already above. */}
+      <MergeActions project={project} task={task} what={null} />
       {/* a redo (or more work) on this card reports back here too */}
       {subs.filter((t) => t.followOf && hasDecision(t)).map((t) => (
         <div key={t.id} className="flex flex-col gap-1 pt-1.5" style={{ borderTop: "1px solid var(--line)" }}>
@@ -520,7 +503,7 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
         </div>
       ))}
 
-      {subs.length > 0 && !shut && (
+      {subs.length > 0 && (
         <div className="flex flex-col gap-1 pt-1" style={{ borderTop: "1px solid var(--line)" }}>
           <span className="flex items-center gap-2 px-2 pt-1 text-[11.5px] text-ink-2">
             {subs.some((t) => !t.followOf) ? "하위 작업" : "이어서 한 일"} {doneSubs}/{subs.length} 완료
@@ -534,43 +517,46 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
         </div>
       )}
       {/* a card waiting to be applied has 다시 해줘 instead */}
-      {canFollow && !shut && target.stage !== "review" && <FollowUp project={project} target={target} who={(() => { const a = team.agents.find((x) => x.id === target.assignee); return a ? catName(a) : "담당자"; })()} />}
+      {canFollow && target.stage !== "review" && <FollowUp project={project} target={target} who={(() => { const a = team.agents.find((x) => x.id === target.assignee); return a ? catName(a) : "담당자"; })()} />}
     </motion.article>
   );
 }
 
-/** One line of the timeline, opened: the report, how the checks went, and what the card still offers. */
-function DoneDetail({ task, subs, target, team, project }: { task: Task; subs: Task[]; target: Task; team: TeamSnapshot; project: Project }) {
+/** One finished task inside an opened feature: a line, and on tap the report, checks and results. */
+function DoneRow({ task, team, project, startOpen }: { task: Task; team: TeamSnapshot; project: Project; startOpen: boolean }) {
   const openIn = useApp((s) => s.openIn);
-  const open = (id: string) => openIn(project.id, { name: "agent", id });
+  const [open, setOpen] = useState(startOpen);
   const assignee = team.agents.find((a) => a.id === task.assignee);
-  const next = team.agents.find((a) => a.id === target.assignee);
   return (
-    <>
-      {task.summary || leadNoteOf(task, team) ? <ReportWords task={task} team={team} /> : <span className="text-[12px] text-ink-2">남긴 요약이 없어요.</span>}
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-ink-2">
-        <CheckBadge check={task.check} />
-        {assignee ? (
-          <button onClick={() => open(assignee.id)} className="border-0 bg-transparent p-0 text-[12px] text-ink-2 hover:text-[var(--text)] hover:underline" title="작업 화면 보기">
-            {catName(assignee)} · <span className="font-mono text-[11px]">{modelLabel(assignee.model)}</span>
-          </button>
-        ) : (
-          task.who && <span>{leftName(project.id, task.who)}</span>
-        )}
-        <CardUsageText team={team} taskId={task.id} />
-      </div>
-      <Results task={task} pid={project.id} who={doerOf(task, team)} />
-      <MergeActions project={project} task={task} />
-      {subs.length > 0 && (
-        <div className="flex flex-col gap-1">
-          <span className="text-[11.5px] text-ink-2">하위 작업 {subs.length}</span>
-          {subs.map((t) => (
-            <SubRow key={t.id} task={t} team={team} onOpen={open} />
-          ))}
+    <div className="flex shrink-0 flex-col rounded-xl" style={{ background: "var(--glass2)" }}>
+      <button type="button" aria-expanded={open} onClick={() => setOpen((v) => !v)} className="flex min-h-9 w-full min-w-0 items-center gap-2 border-0 bg-transparent px-2.5 text-left text-[12.5px]">
+        <span className="shrink-0 font-mono text-[11px] font-semibold">{task.id}</span>
+        <span className="min-w-0 flex-auto truncate">{task.title}</span>
+        {task.stage === "failed" && <FailPill />}
+        <span className="shrink-0 text-[11px] text-ink-2">
+          {new Date(task.updatedAt).toLocaleDateString("ko-KR", { month: "numeric", day: "numeric" })} {clock(task.updatedAt)}
+        </span>
+        <ChevronDown size={13} className="shrink-0 text-ink-2" style={{ transform: open ? undefined : "rotate(-90deg)", transition: "transform 160ms" }} />
+      </button>
+      {open && (
+        <div className="flex flex-col gap-2 px-2.5 pb-2.5">
+          {task.summary || leadNoteOf(task, team) ? <ReportWords task={task} team={team} /> : <span className="text-[12px] text-ink-2">남긴 요약이 없어요.</span>}
+          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-ink-2">
+            <CheckBadge check={task.check} />
+            {assignee ? (
+              <button onClick={() => openIn(project.id, { name: "agent", id: assignee.id })} className="border-0 bg-transparent p-0 text-[12px] text-ink-2 hover:text-[var(--text)] hover:underline" title="작업 화면 보기">
+                {catName(assignee)} · <span className="font-mono text-[11px]">{modelLabel(assignee.model)}</span>
+              </button>
+            ) : (
+              task.who && <span>{leftName(project.id, task.who)}</span>
+            )}
+            <CardUsageText team={team} taskId={task.id} />
+          </div>
+          {task.stage !== "failed" && <Results task={task} pid={project.id} who={doerOf(task, team)} />}
+          <MergeActions project={project} task={task} />
         </div>
       )}
-      {target.assignee && <FollowUp project={project} target={target} who={next ? catName(next) : "담당자"} />}
-    </>
+    </div>
   );
 }
 
@@ -591,73 +577,75 @@ function TeamSection({ project, team, multi }: { project: Project; team: TeamSna
     }
     return t;
   };
-  const top = team.tasks.filter((t) => rootOf(t) === t);
   const subsOf = (t: Task) => team.tasks.filter((x) => x !== t && rootOf(x) === t).sort((a, b) => a.createdAt - b.createdAt);
-  // a finished card with a follow-up in progress counts as in progress
-  const eff = (t: Task) => Math.min(rank(t, team), ...subsOf(t).map((x) => rank(x, team)));
-  const last = (t: Task) => Math.max(t.updatedAt, ...subsOf(t).map((x) => x.updatedAt));
-  const sorted = [...top].sort((a, b) => eff(a) - eff(b) || last(b) - last(a));
-  const active = sorted.filter((t) => eff(t) < ORDER.done);
-  const done = sorted.filter((t) => eff(t) >= ORDER.done);
-  // the timeline has one line per finished card: each piece of work and each time it was continued
-  // (sub-work someone handed down shows inside its piece of work)
-  const history = done.flatMap((t) => [t, ...subsOf(t).filter((x) => x.followOf)]);
-  // a piece of work is a finished report once nothing on it is still going; reports fold unless opened
-  const settled = (x: Task) => x.stage === "review" || x.stage === "done" || x.stage === "failed";
-  const isSettled = (t: Task) => settled(t) && subsOf(t).every(settled);
+  // the card that says where a feature stands: its most pressing one, then the newest
+  const leading = (f: Feature) => [...f.cards].sort((a, b) => rank(a, team) - rank(b, team) || b.updatedAt - a.updatedAt)[0];
+  const list = features(team.tasks, rootOf).sort((a, b) => (a.now && b.now ? rank(leading(a), team) - rank(leading(b), team) : 0) || b.last - a.last);
   // 여러 장 고르기: picked report cards merge together (null: not picking)
   const [picking, setPicking] = useState<string[] | null>(null);
-  const toMerge = sorted.filter((t) => t.stage === "review" && !redoOf(team.tasks, t.id));
+  const toMerge = team.tasks.filter((t) => t.stage === "review" && !redoOf(team.tasks, t.id));
   const pickOf = (t: Task): Pick | undefined =>
     picking && toMerge.includes(t)
       ? { on: picking.includes(t.id), toggle: () => setPicking((p) => (p ?? []).includes(t.id) ? (p ?? []).filter((x) => x !== t.id) : [...(p ?? []), t.id]) }
       : undefined;
-  const [opened, setOpened] = useState<Record<string, boolean>>({});
-  const isOpen = (t: Task) => !isSettled(t) || !!opened[t.id];
-  const reports = active.filter(isSettled);
-  const anyOpen = reports.some(isOpen);
-  const setAll = (open: boolean) => setOpened(Object.fromEntries(reports.map((t) => [t.id, open])));
-  const foldOf = (t: Task): Fold | undefined => (isSettled(t) ? { open: isOpen(t), toggle: () => setOpened((o) => ({ ...o, [t.id]: !isOpen(t) })) } : undefined);
-  if (!top.length) return null;
+  if (!team.tasks.length) return null;
+
+  const stateWord = (f: Feature) => {
+    const st = stateOf(leading(f), team);
+    return (
+      <span className="text-[11px] font-semibold" style={{ color: st.problem ? "var(--block-ink)" : "var(--text2)" }}>
+        {st.word}
+      </span>
+    );
+  };
+  // the decisions waiting on this feature, right on its card (like the 작업 보드's 보고함)
+  const decisions = (f: Feature) => {
+    const waiting = f.cards.filter((t) => t.stage === "review");
+    return waiting.map((t) => (
+      <div key={t.id} className="flex min-w-0 flex-col pt-1" style={{ borderTop: "1px solid var(--line)" }}>
+        {f.cards.length > 1 && <span className="truncate text-[11px] text-ink-2">{t.id} {t.title}</span>}
+        <MergeActions project={project} task={t} pick={pickOf(t)} what={null} />
+      </div>
+    ));
+  };
+  const detail = (f: Feature) => {
+    // follow-ups go to the newest card in the feature's latest line of work
+    const root = rootOf(f.cards[f.cards.length - 1]);
+    const target = newestOf(root, subsOf(root));
+    if (f.now) {
+      const roots = [...new Set(f.cards.map(rootOf))].reverse();
+      return roots.map((r) => <TaskCard key={r.id} task={r} subs={subsOf(r)} team={team} project={project} />);
+    }
+    const next = team.agents.find((a) => a.id === target.assignee);
+    return (
+      <>
+        {[...f.cards].reverse().map((t, i) => (
+          <DoneRow key={t.id} task={t} team={team} project={project} startOpen={i === 0} />
+        ))}
+        {target.assignee && <FollowUp project={project} target={target} who={next ? catName(next) : "담당자"} />}
+      </>
+    );
+  };
+
   return (
-    <section aria-label={`${project.name} 보고`} className="flex flex-col gap-2.5">
-      {multi && (
-        <h2 className="m-0 flex items-baseline gap-2 px-1 pt-1 text-[14px] font-semibold">
-          {project.name}
-          <span className="text-[12px] font-normal text-ink-2">
-            진행 {active.length} · 완료 {done.length}
-          </span>
-        </h2>
-      )}
-      {(reports.length > 1 || toMerge.length > 1) && (
-        <div className="flex items-center justify-end gap-3 px-1 text-[12px] text-ink-2">
-          {toMerge.length > 1 &&
-            (picking ? (
-              <span>고르는 중</span>
-            ) : (
-              <button onClick={() => setPicking([])} className="border-0 bg-transparent p-0 text-[12px] text-ink-2 underline">
-                여러 장 고르기
-              </button>
-            ))}
-          {reports.length > 1 && (
-            <button onClick={() => setAll(!anyOpen)} className="border-0 bg-transparent p-0 text-[12px] text-ink-2 underline">
-              {anyOpen ? "완료된 보고 모두 접기" : "완료된 보고 모두 펼치기"}
-            </button>
-          )}
-        </div>
-      )}
-      {active.map((t) => (
-        <TaskCard key={t.id} task={t} subs={subsOf(t)} team={team} project={project} fold={foldOf(t)} pick={pickOf(t)} />
-      ))}
-      {picking && <MergeBulk project={project} taskIds={picking} onClose={() => setPicking(null)} />}
-      <DoneTimeline
+    <section aria-label={`${project.name} 보고`} className="flex min-h-0 flex-auto flex-col gap-2">
+      {multi && <h2 className="m-0 px-1 pt-1 text-[14px] font-semibold">{project.name}</h2>}
+      <FeatureBoard
         pid={project.id}
-        tasks={history}
-        detail={(t) => {
-          const root = rootOf(t);
-          const under = subsOf(root);
-          return <DoneDetail task={t} subs={t === root ? under.filter((x) => !x.followOf) : []} target={newestOf(root, under)} team={team} project={project} />;
-        }}
+        list={list}
+        stateOf={stateWord}
+        footerOf={decisions}
+        detail={detail}
+        nowTools={
+          toMerge.length > 1 &&
+          (picking ? (
+            <MergeBulk project={project} taskIds={picking} onClose={() => setPicking(null)} />
+          ) : (
+            <button onClick={() => setPicking([])} className="border-0 bg-transparent px-1 text-[12px] text-ink-2 underline">
+              여러 장 고르기
+            </button>
+          ))
+        }
       />
     </section>
   );

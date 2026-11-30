@@ -1,5 +1,5 @@
 // The middle of the 관제탑: a slim row of tabs on top (사무실 + one per team on
-// the 작업 보드 with a card running or waiting to merge) — each team's name with
+// the 작업 보드) — each team's name with
 // small badges for cards running and waiting to merge, and a red mark when someone is stuck; the full
 // numbers are in the tooltip — and below it the office where the team's cats work. Picking a team's
 // tab shows that team's full report list instead; the 사무실 tab brings the office back.
@@ -49,8 +49,8 @@ function useTabScroll(picked: string | null) {
 export function CenterOffice() {
   const shown = useOfficeTeams();
   const [open, setOpen] = useState<string | null>(null);
-  // only teams on the 작업 보드 with something going on get a tab
-  const teamTabs = useBoardTeams().filter(({ team }) => count(team, "running") + count(team, "review") > 0);
+  // the teams on the 작업 보드 (총괄 in), busy or not
+  const teamTabs = useBoardTeams();
   // the open team lost its tab: back to the office, and stay there if the tab comes back later
   const pick = open && teamTabs.some((s) => s.project.id === open) ? open : null;
   if (open && !pick) setOpen(null);

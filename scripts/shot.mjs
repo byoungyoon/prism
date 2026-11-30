@@ -44,7 +44,8 @@ const { chromium } = createRequire(import.meta.url)(PW_DIR);
 
 /** 화면 이름 → 앱을 그 화면으로 여는 방법. narrow = 폭 820 이하(휴대폰 탭 구조). */
 const SCREENS = {
-  history: "팀 탭의 끝난 일 흐름도 (-s history, 첫 줄을 펼친 모습)",
+  history: "팀 탭의 날짜 칸반 (-s history)",
+  "history-detail": "날짜 칸반에서 카드를 눌러 자세한 내용을 띄운 모습 (-s history)",
   "team-off": "작업 보드에서 총괄 없애기를 누른 확인 창",
   office: "사무실 (관제탑 가운데: 팀 요약 탭 + 사무실)",
   team: "팀 탭 (팀 하나의 보고 목록)",
@@ -619,13 +620,15 @@ async function openScreen(page, screen, o, data) {
     await page.getByRole("button", { name: "초안 만들기" }).click();
     await page.getByText("이렇게 만들어 볼까요?").waitFor({ timeout: 15000 });
   }
-  if (screen === "history") {
-    // 팀 탭을 열고 '끝난 일' 흐름도에서 첫 줄을 펼친 뒤 흐름도가 보이게 내린다
+  if (screen === "history" || screen === "history-detail") {
+    // 팀 탭의 날짜 칸반. history-detail은 '오늘' 칸의 첫 카드를 눌러 자세한 내용을 띄운다
     if (narrow) await phoneTab("사무실").click();
     await page.getByRole("tablist", { name: "팀 요약" }).getByRole("tab").nth(1).click();
-    const lines = page.getByRole("region", { name: /에 한 일$/ }).first().locator("ol button");
-    await lines.first().click();
-    await page.getByRole("heading", { name: /^끝난 일/ }).evaluate((el) => el.scrollIntoView());
+    await page.getByRole("region", { name: "지금 칸" }).waitFor({ timeout: 5000 });
+    if (screen === "history-detail") {
+      await page.getByRole("region", { name: "오늘 칸" }).locator("li button").first().click();
+      await page.getByRole("complementary", { name: /자세한 내용$/ }).waitFor({ timeout: 5000 });
+    }
   }
   if (screen === "team-off") {
     // 작업 보드에서 첫 번째 총괄의 [없애기]를 눌러 확인 창을 띄운다
