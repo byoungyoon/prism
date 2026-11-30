@@ -387,6 +387,28 @@ const SCENARIOS = {
     return { prefs: prefs(), projects, teams, focus: "q0", edit: null };
   },
 
+  // 팀 탭의 '한 일' 흐름도: 오늘·어제·지난 날짜에 끝낸 일과 이어서 한 카드, 위쪽에는 진행 중·적용 대기
+  history: (now) => {
+    const day = 86_400_000;
+    const done = (id, title, at, more = {}) => task(now, id, title, "w1", "done", "lead", { updatedAt: at, createdAt: at - 600_000, summary: `${title} 작업을 마쳤어요. 화면에서 확인할 수 있어요.`, check: "passed", ...more });
+    const agents = [agent(now, "lead", "총괄", "lead", "wait", null), agent(now, "w1", "W1", "worker", "work", "T-20")];
+    const tasks = [
+      done("T-1", "첫 화면 만들기", now - 9 * day),
+      done("T-2", "로그인 붙이기", now - 9 * day + 60_000),
+      done("T-5", "알림 설정 화면", now - 3 * day, { check: "failed" }),
+      done("T-8", "슬랙 연결", now - day),
+      done("T-9", "슬랙 알림 문구 다듬기", now - day + 60_000, { followOf: "T-8" }),
+      done("T-10", "보고 묶기", now - day + 120_000),
+      done("T-11", "가운데 탭 정리", now - 240_000),
+      done("T-12", "탭 색 바꾸기", now - 180_000, { followOf: "T-11" }),
+      done("T-13", "탭 간격 맞추기", now - 120_000, { followOf: "T-12" }),
+      done("T-14", "알림 설정 화면 고치기", now - 60_000, { followOf: "T-5" }),
+      task(now, "T-20", "작업 보드에서 총괄 끄기", "w1", "running", "lead"),
+      task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead"),
+    ];
+    return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks) }, focus: "demo", edit: null };
+  },
+
   // 새로 시작한 상태: 고양이 1종(흰색), 츄르 0, 소품 없는 빈 휴게실. 상점 캡처에도 쓴다.
   fresh: (now) => {
     const agents = [agent(now, "lead", "총괄", "lead", "wait", null), agent(now, "w1", "W1", "worker", "wait", null, { restSince: now - 120_000 }), agent(now, "w2", "W2", "worker", "wait", null, { restSince: now - 300_000 })];

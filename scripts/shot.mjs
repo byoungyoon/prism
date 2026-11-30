@@ -44,6 +44,7 @@ const { chromium } = createRequire(import.meta.url)(PW_DIR);
 
 /** 화면 이름 → 앱을 그 화면으로 여는 방법. narrow = 폭 820 이하(휴대폰 탭 구조). */
 const SCREENS = {
+  history: "팀 탭의 끝난 일 흐름도 (-s history, 첫 줄을 펼친 모습)",
   "team-off": "작업 보드에서 총괄 없애기를 누른 확인 창",
   office: "사무실 (관제탑 가운데: 팀 요약 탭 + 사무실)",
   team: "팀 탭 (팀 하나의 보고 목록)",
@@ -617,6 +618,14 @@ async function openScreen(page, screen, o, data) {
     await page.getByLabel("하는 일을 설명해 주세요").fill("고객 문의 엑셀에서 답 안 단 문의만 보고, 슬랙 고객센터 채널도 같이 보고 싶어요");
     await page.getByRole("button", { name: "초안 만들기" }).click();
     await page.getByText("이렇게 만들어 볼까요?").waitFor({ timeout: 15000 });
+  }
+  if (screen === "history") {
+    // 팀 탭을 열고 '끝난 일' 흐름도에서 첫 줄을 펼친 뒤 흐름도가 보이게 내린다
+    if (narrow) await phoneTab("사무실").click();
+    await page.getByRole("tablist", { name: "팀 요약" }).getByRole("tab").nth(1).click();
+    const lines = page.getByRole("region", { name: /에 한 일$/ }).first().locator("ol button");
+    await lines.first().click();
+    await page.getByRole("heading", { name: /^끝난 일/ }).evaluate((el) => el.scrollIntoView());
   }
   if (screen === "team-off") {
     // 작업 보드에서 첫 번째 총괄의 [없애기]를 눌러 확인 창을 띄운다

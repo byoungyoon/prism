@@ -131,7 +131,7 @@ function AppliedRow({ project, task }: { project: Project; task: Task }) {
   );
 }
 
-function CheckBadge({ check }: { check: Task["check"] }) {
+export function CheckBadge({ check }: { check: Task["check"] }) {
   const style =
     check === "failed" ? { background: "var(--block-bg)", color: "var(--block-ink)" } : { background: "var(--chip)", color: check === "passed" ? "var(--work-ink)" : "var(--text2)" };
   return (

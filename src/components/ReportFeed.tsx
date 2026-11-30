@@ -1,5 +1,6 @@
-// The control tower's report feed: one card per task, newest first, with live activity while it runs
-// and the actual result (files, diff, HTML preview) when it's done. Pending permission requests
+// The control tower's report feed: one card per task still going (or to be applied), with live activity
+// while it runs and the actual result (files, diff, HTML preview). Finished work is a date-by-date
+// timeline below the cards (DoneTimeline). Pending permission requests
 // are gathered into a single card on top so the user answers them in one place.
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { AnimatePresence, motion } from "motion/react";
@@ -14,7 +15,8 @@ import { ENGINE_EXTS, engineFor } from "../engines/registry";
 import type { EngineDef } from "../engines/types";
 import { useEngineEdit } from "../engines/editing";
 import { EngineFileCard } from "../engines/EngineFileCard";
-import { MergeActions, MergeBulk, brief, hasDecision, redoOf, type Pick } from "./MergeActions";
+import { DoneTimeline } from "./DoneTimeline";
+import { CheckBadge, MergeActions, MergeBulk, brief, hasDecision, redoOf, type Pick } from "./MergeActions";
 import { CardUsageText } from "./TokenUse";
 import { catName, leftName } from "./critters/pixel/coats";
 
@@ -298,6 +300,30 @@ const parentOf = (task: Task, team: TeamSnapshot) => {
   return by && by.role !== "lead" ? by.taskId : null;
 };
 
+/** What the 총괄 said about this card once it came to its latest state. */
+const leadNoteOf = (task: Task, team: TeamSnapshot) =>
+  [...team.chat].reverse().find((m) => (m.kind === "lead" || m.kind === "report") && !m.batch && m.taskIds.includes(task.id) && m.at >= task.updatedAt - 1000);
+
+/** Who did the card, by name. */
+const doerOf = (task: Task, team: TeamSnapshot) => {
+  const a = team.agents.find((x) => x.id === task.assignee);
+  return (a && catName(a)) ?? (task.who ? leftName(team.projectId, task.who) : "작업자");
+};
+
+/** The report in words: the 총괄's note with the worker's own summary under it, or just the summary. */
+function ReportWords({ task, team }: { task: Task; team: TeamSnapshot }) {
+  const note = leadNoteOf(task, team);
+  return (
+    <>
+      <p className="m-0 text-[13.5px] leading-relaxed whitespace-pre-wrap select-text">{note ? note.text : task.summary}</p>
+      {note && task.summary && <p className="m-0 text-[12px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">{doerOf(task, team)}: {task.summary}</p>}
+    </>
+  );
+}
+
+/** "이어서 시키기" for a line of work: it goes to the newest card in it, so one in progress isn't overtaken. */
+const newestOf = (task: Task, subs: Task[]) => [task, ...subs.filter((t) => t.followOf)].sort((a, b) => a.createdAt - b.createdAt).pop()!;
+
 /** The newest thing anyone on this work did, as one line. */
 function latest(agents: Agent[]) {
   return agents.flatMap((a) => a.activity.map((x) => ({ ...x, who: catName(a) }))).sort((a, b) => b.at - a.at)[0];
@@ -405,11 +431,10 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
   // everyone on this piece of work: its owner and whoever works under them
   const crew = team.agents.filter((a) => a.id === task.assignee || (assignee && a.parentId === assignee.id));
   const last = latest(crew);
-  const leadNote = [...team.chat].reverse().find((m) => (m.kind === "lead" || m.kind === "report") && !m.batch && m.taskIds.includes(task.id) && m.at >= task.updatedAt - 1000);
+  const leadNote = leadNoteOf(task, team);
   const finished = task.stage === "review" || task.stage === "done" || task.stage === "failed";
   const doneSubs = subs.filter((t) => t.stage === "done").length;
-  // follow-ups go to the newest card in this line of work, so one in progress isn't overtaken
-  const target = [task, ...subs.filter((t) => t.followOf)].sort((a, b) => a.createdAt - b.createdAt).pop()!;
+  const target = newestOf(task, subs);
   const canFollow = !!target.assignee && target.stage !== "queued";
   // folded: only the first line of the result shows until the card is opened
   const shut = !!fold && !fold.open;
@@ -479,12 +504,7 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
       )}
       {finished && !shut && (task.summary || leadNote) && (
         <div className="flex flex-col gap-1.5 rounded-xl px-3 py-2.5" style={{ background: task.stage === "failed" ? "var(--block-bg)" : "var(--glass2)" }}>
-          {leadNote ? (
-            <p className="m-0 text-[13.5px] leading-relaxed whitespace-pre-wrap select-text">{leadNote.text}</p>
-          ) : (
-            <p className="m-0 text-[13.5px] leading-relaxed whitespace-pre-wrap select-text">{task.summary}</p>
-          )}
-          {leadNote && task.summary && <p className="m-0 text-[12px] leading-relaxed whitespace-pre-wrap text-ink-2 select-text">{(assignee && catName(assignee)) ?? (task.who ? leftName(project.id, task.who) : "작업자")}: {task.summary}</p>}
+          <ReportWords task={task} team={team} />
         </div>
       )}
       {(task.stage === "running" || (finished && task.stage !== "failed")) && !shut && <Results task={task} pid={project.id} who={(assignee && catName(assignee)) ?? (task.who ? leftName(project.id, task.who) : "작업자")} />}
@@ -519,6 +539,41 @@ function TaskCard({ task, subs, team, project, fold, pick }: { task: Task; subs:
   );
 }
 
+/** One line of the timeline, opened: the report, how the checks went, and what the card still offers. */
+function DoneDetail({ task, subs, target, team, project }: { task: Task; subs: Task[]; target: Task; team: TeamSnapshot; project: Project }) {
+  const openIn = useApp((s) => s.openIn);
+  const open = (id: string) => openIn(project.id, { name: "agent", id });
+  const assignee = team.agents.find((a) => a.id === task.assignee);
+  const next = team.agents.find((a) => a.id === target.assignee);
+  return (
+    <>
+      {task.summary || leadNoteOf(task, team) ? <ReportWords task={task} team={team} /> : <span className="text-[12px] text-ink-2">남긴 요약이 없어요.</span>}
+      <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-ink-2">
+        <CheckBadge check={task.check} />
+        {assignee ? (
+          <button onClick={() => open(assignee.id)} className="border-0 bg-transparent p-0 text-[12px] text-ink-2 hover:text-[var(--text)] hover:underline" title="작업 화면 보기">
+            {catName(assignee)} · <span className="font-mono text-[11px]">{modelLabel(assignee.model)}</span>
+          </button>
+        ) : (
+          task.who && <span>{leftName(project.id, task.who)}</span>
+        )}
+        <CardUsageText team={team} taskId={task.id} />
+      </div>
+      <Results task={task} pid={project.id} who={doerOf(task, team)} />
+      <MergeActions project={project} task={task} />
+      {subs.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-[11.5px] text-ink-2">하위 작업 {subs.length}</span>
+          {subs.map((t) => (
+            <SubRow key={t.id} task={t} team={team} onOpen={open} />
+          ))}
+        </div>
+      )}
+      {target.assignee && <FollowUp project={project} target={target} who={next ? catName(next) : "담당자"} />}
+    </>
+  );
+}
+
 // ── feed ──────────────────────────────────────────────
 
 /** problems first, then work in progress, then results to check, then what's waiting, then done */
@@ -526,7 +581,6 @@ const ORDER: Record<string, number> = { problem: 0, running: 1, review: 2, queue
 const rank = (t: Task, team: TeamSnapshot) => (stateOf(t, team).problem ? 0 : ORDER[t.stage]);
 
 function TeamSection({ project, team, multi }: { project: Project; team: TeamSnapshot; multi: boolean }) {
-  const [allDone, setAllDone] = useState(false);
   const byId = new Map(team.tasks.map((t) => [t.id, t]));
   // the card a piece of work hangs under: follow-ups and sub-work climb to their first card
   const rootOf = (t: Task): Task => {
@@ -545,7 +599,9 @@ function TeamSection({ project, team, multi }: { project: Project; team: TeamSna
   const sorted = [...top].sort((a, b) => eff(a) - eff(b) || last(b) - last(a));
   const active = sorted.filter((t) => eff(t) < ORDER.done);
   const done = sorted.filter((t) => eff(t) >= ORDER.done);
-  const shownDone = allDone ? done : done.slice(0, 3);
+  // the timeline has one line per finished card: each piece of work and each time it was continued
+  // (sub-work someone handed down shows inside its piece of work)
+  const history = done.flatMap((t) => [t, ...subsOf(t).filter((x) => x.followOf)]);
   // a piece of work is a finished report once nothing on it is still going; reports fold unless opened
   const settled = (x: Task) => x.stage === "review" || x.stage === "done" || x.stage === "failed";
   const isSettled = (t: Task) => settled(t) && subsOf(t).every(settled);
@@ -558,7 +614,7 @@ function TeamSection({ project, team, multi }: { project: Project; team: TeamSna
       : undefined;
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const isOpen = (t: Task) => !isSettled(t) || !!opened[t.id];
-  const reports = sorted.filter(isSettled);
+  const reports = active.filter(isSettled);
   const anyOpen = reports.some(isOpen);
   const setAll = (open: boolean) => setOpened(Object.fromEntries(reports.map((t) => [t.id, open])));
   const foldOf = (t: Task): Fold | undefined => (isSettled(t) ? { open: isOpen(t), toggle: () => setOpened((o) => ({ ...o, [t.id]: !isOpen(t) })) } : undefined);
@@ -590,15 +646,19 @@ function TeamSection({ project, team, multi }: { project: Project; team: TeamSna
           )}
         </div>
       )}
-      {[...active, ...shownDone].map((t) => (
+      {active.map((t) => (
         <TaskCard key={t.id} task={t} subs={subsOf(t)} team={team} project={project} fold={foldOf(t)} pick={pickOf(t)} />
       ))}
       {picking && <MergeBulk project={project} taskIds={picking} onClose={() => setPicking(null)} />}
-      {done.length > 3 && (
-        <button onClick={() => setAllDone((v) => !v)} className="self-start border-0 bg-transparent px-1 text-[12px] text-ink-2 underline">
-          {allDone ? "완료된 일 접기" : `완료된 일 ${done.length - 3}개 더 보기`}
-        </button>
-      )}
+      <DoneTimeline
+        pid={project.id}
+        tasks={history}
+        detail={(t) => {
+          const root = rootOf(t);
+          const under = subsOf(root);
+          return <DoneDetail task={t} subs={t === root ? under.filter((x) => !x.followOf) : []} target={newestOf(root, under)} team={team} project={project} />;
+        }}
+      />
     </section>
   );
 }
