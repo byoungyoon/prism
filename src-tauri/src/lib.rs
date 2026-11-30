@@ -213,6 +213,10 @@ pub fn run() {
         })
         // closing the window (Cmd+W, the red button) asks first when members are at work
         .on_window_event(|window, event| {
+            // back in the app: clear its leftover notifications (each one keeps a waiting thread)
+            if let tauri::WindowEvent::Focused(true) = event {
+                alerts::on_focus(window.app_handle());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if ask_before_quit(window.app_handle(), "window") {
                     api.prevent_close();
