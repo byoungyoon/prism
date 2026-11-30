@@ -13,6 +13,7 @@ import { MergeActions, MergeAllButton, redoOf } from "./MergeActions";
 import { RestartButton } from "./RestartButton";
 import { ResultLinks, ResultWindow } from "./TaskResult";
 import { FailPill } from "./ReportFold";
+import { EtaBar } from "./EtaBar";
 import { TeamUsageBox } from "./TokenUse";
 import { catName, givenName } from "./critters/pixel/coats";
 
@@ -69,17 +70,22 @@ function MemberRow({ a, team, project, multi, tree }: { a: Agent; team: TeamSnap
       </span>
     </button>
   );
-  if (!broken) return row;
+  // a card at work: a thin bar with how far along it is and the time left
+  const bar = a.role !== "lead" && !a.restSince && st.task?.stage === "running" && <EtaBar task={st.task} all={team.tasks} className="pr-2 pb-1 pl-2" />;
+  if (!broken && !bar) return row;
   // why, and 다시 시작, under the row (a button can't sit inside the row, itself a button)
   return (
     <div className="flex min-w-0 flex-col">
       {row}
-      <div className="flex min-w-0 items-center gap-2 pb-1 pl-2">
-        <span className="line-clamp-2 min-w-0 flex-auto text-[11.5px] leading-snug" style={{ color: "var(--block-ink)" }} title={a.stuck ?? undefined}>
-          {a.stuck}
-        </span>
-        <RestartButton projectId={project.id} agentId={a.id} name={catName(a)} />
-      </div>
+      {bar}
+      {broken && (
+        <div className="flex min-w-0 items-center gap-2 pb-1 pl-2">
+          <span className="line-clamp-2 min-w-0 flex-auto text-[11.5px] leading-snug" style={{ color: "var(--block-ink)" }} title={a.stuck ?? undefined}>
+            {a.stuck}
+          </span>
+          <RestartButton projectId={project.id} agentId={a.id} name={catName(a)} />
+        </div>
+      )}
     </div>
   );
 }

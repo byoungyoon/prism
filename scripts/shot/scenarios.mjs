@@ -298,12 +298,13 @@ const SCENARIOS = {
       agent(now, "w5", "W5", "worker", "off", null), // 끝난 세션 (자리를 떠남)
     ];
     const demoTasks = [
-      task(now, "T-1", "가격표 페이지 개편", "m1", "running", "lead"),
-      task(now, "T-2", "표 컴포넌트 만들기", "w1", "running", "m1"),
-      task(now, "T-3", "요금 데이터 정리", "w3", "review", "m1", { updatedAt: now - 20_000 }),
-      task(now, "T-4", "결제 모듈 설치", "w2", "running", "m1"),
-      task(now, "T-5", "약관 링크 고치기", "w5", "done", "m1"),
-      task(now, "T-6", "로고 정리", "w4", "done", "m1"),
+      // 진행률: 팀장 A·W1은 스스로 알렸고, W2는 아직이라 지난 카드들로 짐작한다
+      task(now, "T-1", "가격표 페이지 개편", "m1", "running", "lead", { role: "mgr", startedAt: now - 900_000, progress: { percent: 35, note: "작업자들 결과 모으는 중", at: now - 120_000 } }),
+      task(now, "T-2", "표 컴포넌트 만들기", "w1", "running", "m1", { startedAt: now - 540_000, progress: { percent: 60, note: "화면 고치는 중", at: now - 60_000 } }),
+      task(now, "T-3", "요금 데이터 정리", "w3", "review", "m1", { updatedAt: now - 20_000, startedAt: now - 700_000, reportedAt: now - 20_000 }),
+      task(now, "T-4", "결제 모듈 설치", "w2", "running", "m1", { startedAt: now - 240_000 }),
+      task(now, "T-5", "약관 링크 고치기", "w5", "done", "m1", { startedAt: now - 7_200_000, reportedAt: now - 6_600_000 }),
+      task(now, "T-6", "로고 정리", "w4", "done", "m1", { startedAt: now - 5_000_000, reportedAt: now - 4_400_000 }),
     ];
     const demoChat = [
       msg(1, "me", "가격표 페이지 새로 꾸며줘. 표도 예쁘게.", now - 900_000),
