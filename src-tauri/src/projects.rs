@@ -289,13 +289,16 @@ pub struct Gift {
     pub message: &'static str,
 }
 
-/// 지금 주는 선물: 업데이트하거나 새로 설치한 뒤 처음 켤 때 한 번. 양은 고양이 뽑기 1번 값.
-/// 다음 기념 선물은 `id`를 새로 정하고 (필요하면 양·문구도) 바꾼다. 쓴 적 있는 id는 다시 쓰지 않는다.
-pub const GIFT: Gift = Gift {
-    id: "gift:release-next",
-    amount: 250,
-    label: "새 버전 기념",
-    message: "새 버전 오픈 기념으로 츄르 250개를 드려요",
+/// 업데이트 보상 금액. 다음 버전에서 바꿀 것은 이 값(과 화면 안내 src/lib/shop.ts EARN.updateReward)뿐이고, 0이면 주지 않는다.
+pub const UPDATE_REWARD: u64 = 250;
+
+/// 지금 주는 선물: 업데이트 보상. 새 버전으로 업데이트하거나 새로 설치한 뒤 처음 켤 때 한 번.
+/// ID에 앱 버전이 들어가서 버전을 올리면 저절로 한 번 더 받는다. 받은 버전은 `RewardLog::gifts`에 남는다.
+pub const UPDATE_GIFT: Gift = Gift {
+    id: concat!("gift:update-", env!("CARGO_PKG_VERSION")),
+    amount: UPDATE_REWARD,
+    label: "업데이트 보상",
+    message: "새 버전으로 업데이트한 보상으로 츄르를 드려요",
 };
 
 /// 방금 받은 보상 (화면의 '+N 출석' 표시용). kind: "attend" | "card" | "pet" | "gift"
@@ -315,9 +318,9 @@ fn pay(s: &mut Settings, kind: &'static str, amount: u64, streak: u32) -> ChuruR
     ChuruReward { kind, amount, streak, gift: None }
 }
 
-/// 기념 선물. 이미 받은 id면 None.
+/// 선물(업데이트 보상 등). 이미 받은 id거나 양이 0이면 None.
 pub fn gift_reward(s: &mut Settings, gift: Gift) -> Option<ChuruReward> {
-    if s.rewards.gifts.iter().any(|id| id == gift.id) {
+    if gift.amount == 0 || s.rewards.gifts.iter().any(|id| id == gift.id) {
         return None;
     }
     s.rewards.gifts.push(gift.id.into());
@@ -1041,10 +1044,10 @@ pub fn reward_attend(app: AppHandle, projects: State<'_, Projects>) -> Option<Ch
     announce_reward(&app, projects.reward(|s| attend_reward(s, today())))
 }
 
-/// 앱을 켰다: 아직 안 받은 기념 선물(`GIFT`)이 있으면 준다. 받은 적 있으면 null.
+/// 앱을 켰다: 이 버전의 업데이트 보상(`UPDATE_GIFT`)을 아직 안 받았으면 준다. 받은 적 있으면 null.
 #[tauri::command]
 pub fn reward_gift(app: AppHandle, projects: State<'_, Projects>) -> Option<ChuruReward> {
-    announce_reward(&app, projects.reward(|s| gift_reward(s, GIFT)))
+    announce_reward(&app, projects.reward(|s| gift_reward(s, UPDATE_GIFT)))
 }
 
 /// 고양이를 쓰다듬거나 들어 올렸다. 오늘 상한을 넘었으면 null.
@@ -1458,16 +1461,30 @@ mod reward_tests {
     #[test]
     fn gift_is_paid_once_per_id() {
         let mut s = Settings::default();
-        let got = gift_reward(&mut s, GIFT).unwrap();
-        assert_eq!((got.kind, got.amount, got.gift), ("gift", 250, Some(GIFT)));
-        assert_eq!(gift_reward(&mut s, GIFT), None);
+        let got = gift_reward(&mut s, UPDATE_GIFT).unwrap();
+        assert_eq!((got.kind, got.amount, got.gift), ("gift", 250, Some(UPDATE_GIFT)));
+        assert_eq!(gift_reward(&mut s, UPDATE_GIFT), None);
         assert_eq!(s.churu, 250);
-        // 다음 기념 선물은 id만 바꾸면 한 번 더 받고, 앞의 선물은 그대로 받은 것으로 남는다
-        let next = Gift { id: "gift:another", ..GIFT };
+        // 다음 버전(다른 id)에서는 한 번 더 받고, 앞 버전의 보상은 그대로 받은 것으로 남는다
+        let next = Gift { id: "gift:update-next", ..UPDATE_GIFT };
         assert!(gift_reward(&mut s, next).is_some());
         assert_eq!(gift_reward(&mut s, next), None);
-        assert_eq!(gift_reward(&mut s, GIFT), None);
+        assert_eq!(gift_reward(&mut s, UPDATE_GIFT), None);
         assert_eq!(s.churu, 500);
+    }
+
+    #[test]
+    fn update_gift_is_keyed_by_app_version() {
+        assert_eq!(UPDATE_GIFT.id, format!("gift:update-{}", env!("CARGO_PKG_VERSION")));
+        // 예전 '새 버전 기념' 선물을 받은 사람도 업데이트 보상은 받는다
+        let mut s = Settings::default();
+        s.rewards.gifts.push("gift:release-next".into());
+        assert!(gift_reward(&mut s, UPDATE_GIFT).is_some());
+        assert_eq!(s.rewards.gifts, ["gift:release-next", UPDATE_GIFT.id]);
+        // 금액을 0으로 두면 알림도 기록도 없다
+        let mut off = Settings::default();
+        assert_eq!(gift_reward(&mut off, Gift { amount: 0, ..UPDATE_GIFT }), None);
+        assert_eq!((off.churu, off.rewards.gifts.len()), (0, 0));
     }
 
     #[test]
@@ -1478,9 +1495,9 @@ mod reward_tests {
         let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved) };
         let old: Settings = serde_json::from_str(r#"{"root":null,"providers":["claude"],"onboarded":true,"churu":30,"rewards":{"attendDay":739999,"streak":2}}"#).unwrap();
         let first = open(old);
-        assert!(first.reward(|s| gift_reward(s, GIFT)).is_some());
+        assert!(first.reward(|s| gift_reward(s, UPDATE_GIFT)).is_some());
         let again = open(serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap());
-        assert!(again.reward(|s| gift_reward(s, GIFT)).is_none());
+        assert!(again.reward(|s| gift_reward(s, UPDATE_GIFT)).is_none());
         assert_eq!(again.settings().churu, 280);
         assert_eq!(again.settings().rewards.streak, 2);
         let _ = std::fs::remove_dir_all(&dir);

@@ -486,7 +486,7 @@ export const api = {
   onPrefs: (fn: (p: Prefs) => void): Promise<UnlistenFn> => on<Prefs>("prefs", fn),
   /** 그날 첫 접속 보상 (이미 받았으면 null) */
   rewardAttend: () => call<ChuruReward | null>("reward_attend"),
-  /** 기념 선물 (받은 적 있으면 null) */
+  /** 이 버전의 업데이트 보상 (받은 적 있으면 null) */
   rewardGift: () => call<ChuruReward | null>("reward_gift"),
   /** 고양이 쓰다듬기·들어 올리기 보상 (오늘 상한을 넘었으면 null) */
   rewardPet: () => call<ChuruReward | null>("reward_pet"),
