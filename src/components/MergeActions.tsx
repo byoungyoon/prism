@@ -6,6 +6,7 @@ import { useApp } from "../store";
 import { api, type MergeCheck, type MergeOutcome, type Project, type Task } from "../lib/api";
 import { FailPill } from "./ReportFold";
 import { Markdown } from "./Markdown";
+import { Shots } from "./Shots";
 
 /** What merging this card would bring in; read again when the card's state changes. */
 function useMergeCheck(pid: string, task: Task): MergeCheck | null {
@@ -135,41 +136,6 @@ function CheckBadge({ check }: { check: Task["check"] }) {
     <span className="shrink-0 rounded-full px-2 py-px text-[11.5px] font-semibold" style={style}>
       {check === "passed" ? "✓ 검사 통과" : check === "failed" ? "✕ 검사 실패" : "검사 결과 없음"}
     </span>
-  );
-}
-
-const mimeOf = (path: string) => (/\.jpe?g$/i.test(path) ? "image/jpeg" : /\.webp$/i.test(path) ? "image/webp" : "image/png");
-
-/** The captures of the changed screens, read only once they're opened. */
-function Shots({ pid, task }: { pid: string; task: Task }) {
-  const paths = task.shots ?? [];
-  const [urls, setUrls] = useState<(string | null)[]>([]);
-  useEffect(() => {
-    let alive = true;
-    void Promise.all(
-      paths.map((p) =>
-        api
-          .taskFileBytes(pid, task.id, p)
-          .then((f) => `data:${mimeOf(p)};base64,${f.b64}`)
-          .catch(() => null),
-      ),
-    ).then((u) => alive && setUrls(u));
-    return () => {
-      alive = false;
-    };
-  }, [pid, task.id, paths.join("\n")]);
-  return (
-    <div className="flex max-h-80 flex-col gap-2 overflow-y-auto">
-      {paths.map((p, i) =>
-        urls[i] ? (
-          <img key={p} src={urls[i]!} alt={`바뀐 화면 캡처 ${i + 1}`} className="block w-full rounded-lg" style={{ border: "1px solid var(--line)" }} />
-        ) : (
-          <span key={p} className="text-[12px] text-ink-2">
-            {urls.length ? "캡처를 열지 못했어요" : "캡처 불러오는 중…"}
-          </span>
-        ),
-      )}
-    </div>
   );
 }
 
