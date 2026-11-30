@@ -145,6 +145,20 @@ export interface Task {
   applied?: string | null;
   /** the user took the applied work back */
   undone?: boolean;
+  /** when its member started on it (the clock for the time-left estimate) */
+  startedAt?: number | null;
+  /** when its member reported it: with `startedAt`, how long a card took */
+  reportedAt?: number | null;
+  /** how far along its member says it is (the `progress` tool), while it runs */
+  progress?: Progress | null;
+}
+
+/** A member's own word on how far its card is */
+export interface Progress {
+  /** 0–100 */
+  percent: number;
+  note: string | null;
+  at: number;
 }
 
 export interface Escalation {
@@ -580,6 +594,9 @@ export const api = {
   /** raw bytes (base64) + stamp; the work copy's version if it exists, else the branch's */
   taskFileBytes: (projectId: string, taskId: string, path: string) =>
     call<{ b64: string; stamp: string }>("task_file_bytes", { projectId, taskId, path }),
+  /** desktop app only: the separate window that shows a card's captures large. `query`: its page's address tail */
+  shotsOpen: (projectId: string, taskId: string, query: string, title: string) =>
+    call<void>("shots_open", { projectId, taskId, query, title }),
   /** "mtimeNs:size" | "git:<sha>" | "missing" */
   taskFileStamp: (projectId: string, taskId: string, path: string) => call<string>("task_file_stamp", { projectId, taskId, path }),
   /** writes into the task's work copy; returns the new stamp */

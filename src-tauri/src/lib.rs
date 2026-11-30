@@ -14,6 +14,7 @@ mod remote;
 mod report_queue;
 mod server;
 mod setup_log;
+mod shot_window;
 mod structured;
 mod sys;
 mod team;
@@ -217,6 +218,13 @@ pub fn run() {
             if let tauri::WindowEvent::Focused(true) = event {
                 alerts::on_focus(window.app_handle());
             }
+            // the capture windows just close; only the main one asks, and takes them with it
+            if window.label() != "main" {
+                return;
+            }
+            if let tauri::WindowEvent::Destroyed = event {
+                shot_window::close_all(window.app_handle());
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 if ask_before_quit(window.app_handle(), "window") {
                     api.prevent_close();
@@ -268,6 +276,7 @@ pub fn run() {
             projects::reward_pet,
             app_prepare_restart,
             app_quit_confirm,
+            shot_window::shots_open,
             install_check,
             install_fix,
             projects::project_set_team,

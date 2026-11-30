@@ -298,12 +298,13 @@ const SCENARIOS = {
       agent(now, "w5", "W5", "worker", "off", null), // 끝난 세션 (자리를 떠남)
     ];
     const demoTasks = [
-      task(now, "T-1", "가격표 페이지 개편", "m1", "running", "lead"),
-      task(now, "T-2", "표 컴포넌트 만들기", "w1", "running", "m1"),
-      task(now, "T-3", "요금 데이터 정리", "w3", "review", "m1", { updatedAt: now - 20_000 }),
-      task(now, "T-4", "결제 모듈 설치", "w2", "running", "m1"),
-      task(now, "T-5", "약관 링크 고치기", "w5", "done", "m1"),
-      task(now, "T-6", "로고 정리", "w4", "done", "m1"),
+      // 진행률: 팀장 A·W1은 스스로 알렸고, W2는 아직이라 지난 카드들로 짐작한다
+      task(now, "T-1", "가격표 페이지 개편", "m1", "running", "lead", { role: "mgr", startedAt: now - 900_000, progress: { percent: 35, note: "작업자들 결과 모으는 중", at: now - 120_000 } }),
+      task(now, "T-2", "표 컴포넌트 만들기", "w1", "running", "m1", { startedAt: now - 540_000, progress: { percent: 60, note: "화면 고치는 중", at: now - 60_000 } }),
+      task(now, "T-3", "요금 데이터 정리", "w3", "review", "m1", { updatedAt: now - 20_000, startedAt: now - 700_000, reportedAt: now - 20_000 }),
+      task(now, "T-4", "결제 모듈 설치", "w2", "running", "m1", { startedAt: now - 240_000 }),
+      task(now, "T-5", "약관 링크 고치기", "w5", "done", "m1", { startedAt: now - 7_200_000, reportedAt: now - 6_600_000 }),
+      task(now, "T-6", "로고 정리", "w4", "done", "m1", { startedAt: now - 5_000_000, reportedAt: now - 4_400_000 }),
     ];
     const demoChat = [
       msg(1, "me", "가격표 페이지 새로 꾸며줘. 표도 예쁘게.", now - 900_000),
@@ -404,7 +405,7 @@ const SCENARIOS = {
       done("T-13", "탭 간격 맞추기", now - 120_000, "탭 사이 간격을 똑같이 맞췄어요.", { followOf: "T-12" }),
       done("T-14", "알림 설정 화면 고치기", now - 60_000, "알림 화면의 겹쳐 보이던 버튼을 고쳤어요.", { followOf: "T-5" }),
       task(now, "T-20", "작업 보드에서 총괄 끄기", "w1", "running", "lead"),
-      task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead"),
+      task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead", { summary: "설정 화면 글씨를 키웠어요.", check: "passed", shots: ["docs/shot-samples/sample-office-1440-light.png", "docs/shot-samples/sample-board-390-dark.png"] }),
     ];
     // 작업 보드에서 여는 결과: 적용 대기(T-21)는 미리보기·바뀐 내용·편집 열기, 끝난 카드(T-14)는 미리보기·바뀐 내용
     const page = (title, body) => `<!doctype html><meta charset="utf-8"><body style="font:15px sans-serif;padding:24px;color:#2b2520"><h2>${title}</h2><p>${body}</p><button style="padding:8px 18px;border:0;border-radius:99px;background:#f2b544">저장</button>`;

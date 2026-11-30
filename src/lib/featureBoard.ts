@@ -170,3 +170,75 @@ export function steps(f: Feature, agents: Pick<Agent, "id" | "status">[]): Step[
     .sort((a, b) => a.updatedAt - b.updatedAt)
     .map((t) => (t.stage === "done" ? { id: t.id, at: t.updatedAt, text: doneLine(t) } : { id: t.id, at: t.updatedAt, text: t.title, state: stateOf(t, agents) }));
 }
+
+// ── 진행률과 남은 시간 ───────────────────────────────────
+
+export type Eta = {
+  /** 막대에 채울 정도 (0–100). 근거가 없으면 null */
+  percent: number | null;
+  /** 퍼센트 글자: "60%", 짐작이면 "약 40%". 근거가 없으면 null */
+  label: string | null;
+  /** "약 5분 남음" · "거의 다 됐어요" · "예상 중" */
+  left: string;
+  /** 팀원이 알려 준 지금 하는 일 한마디 */
+  note: string | null;
+  /** 팀원 보고 없이 지난 카드들로 짐작한 값 */
+  guess: boolean;
+};
+
+const MIN = 60_000;
+const startOf = (t: Pick<Task, "startedAt" | "createdAt">) => t.startedAt ?? t.createdAt;
+
+/** 끝난(보고한) 카드들이 걸린 시간의 가운데 값. 최근 것 위주, 같은 역할(팀장·작업자)이 넉넉하면 그것만 */
+export function typicalTime(t: Pick<Task, "role">, all: Task[]): number | null {
+  const took = (list: Task[]) =>
+    list
+      .filter((x) => x.reportedAt && x.stage !== "failed")
+      .sort((a, b) => b.reportedAt! - a.reportedAt!)
+      .slice(0, 15)
+      .map((x) => x.reportedAt! - startOf(x))
+      .filter((ms) => ms >= 30_000);
+  const same = took(all.filter((x) => x.role === t.role));
+  const list = (same.length >= 3 ? same : took(all)).sort((a, b) => a - b);
+  if (!list.length) return null;
+  const mid = Math.floor(list.length / 2);
+  return list.length % 2 ? list[mid] : (list[mid - 1] + list[mid]) / 2;
+}
+
+/** "약 5분 남음", "약 1시간 20분 남음" */
+export function leftWords(ms: number): string {
+  if (ms < 1.5 * MIN) return "곧 끝나요";
+  const m = Math.round(ms / MIN);
+  if (m < 60) return `약 ${m}분 남음`;
+  const h = Math.floor(m / 60);
+  const r = Math.round((m % 60) / 10) * 10;
+  if (r === 60) return `약 ${h + 1}시간 남음`;
+  return r ? `약 ${h}시간 ${r}분 남음` : `약 ${h}시간 남음`;
+}
+
+/**
+ * 진행 중인 카드가 어디쯤이고 얼마나 남았는지. 팀원이 알려 준 퍼센트가 있으면 그것과 걸린 시간으로,
+ * 없으면 지난 카드들이 보통 걸린 시간으로 대략 짐작한다. 100%는 팀원이 그렇게 알렸을 때만 보인다.
+ */
+export function eta(t: Task, all: Task[], now = Date.now()): Eta | null {
+  if (t.stage !== "running") return null;
+  const start = startOf(t);
+  const spent = Math.max(0, now - start);
+  const p = t.progress;
+  const note = p?.note ?? null;
+  if (p && p.percent >= 100) return { percent: 100, label: "100%", left: "마무리하는 중", note, guess: false };
+  if (p && p.percent > 0) {
+    // 알린 때까지 걸린 시간으로 전체를 어림하고, 지금까지 흐른 시간을 뺀다
+    const total = Math.max(0, p.at - start) / (p.percent / 100);
+    const left = total - spent;
+    return { percent: p.percent, label: `${p.percent}%`, left: left > 0 ? leftWords(left) : "거의 다 됐어요", note, guess: false };
+  }
+  // 아직 알린 게 없거나 0%: 지난 카드들이 보통 걸린 시간으로
+  const usual = typicalTime(t, all.filter((x) => x.id !== t.id));
+  const told = !!p;
+  if (!usual) return { percent: told ? 0 : null, label: told ? "0%" : null, left: "예상 중", note, guess: !told };
+  // 짐작은 95%에서 멈춘다: 다 됐다고 말하는 건 팀원뿐
+  const guessed = Math.min(95, Math.round((spent / usual) * 100));
+  const left = usual - spent;
+  return { percent: told ? 0 : guessed, label: told ? "0%" : `약 ${guessed}%`, left: left > 0 ? leftWords(left) : "거의 다 됐어요", note, guess: !told };
+}

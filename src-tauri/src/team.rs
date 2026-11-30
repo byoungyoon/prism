@@ -135,6 +135,32 @@ pub struct Task {
     /// the user took the applied work back (되돌리기)
     #[serde(default)]
     pub undone: bool,
+    /// when its member started on it (stage → running); the clock for the time-left estimate
+    #[serde(default)]
+    pub started_at: Option<u64>,
+    /// when its member reported it (done or failed): with `started_at`, how long a card takes
+    #[serde(default)]
+    pub reported_at: Option<u64>,
+    /// how far along its member says it is (the `progress` tool), while it runs
+    #[serde(default)]
+    pub progress: Option<Progress>,
+}
+
+/// A member's own word on how far its card is: "60% — 테스트 돌리는 중".
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Progress {
+    /// 0–100
+    pub percent: u8,
+    pub note: Option<String>,
+    pub at: u64,
+}
+
+/// What a `progress` call says, tidied: the percent kept within 0–100 and the note to one short line.
+fn progress_of(percent: Option<f64>, note: Option<&str>, at: u64) -> Option<Progress> {
+    let percent = percent.filter(|p| p.is_finite())?.round().clamp(0.0, 100.0) as u8;
+    let note = note.map(|n| short(n.trim(), 60)).filter(|n| !n.is_empty());
+    Some(Progress { percent, note, at })
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -2320,6 +2346,10 @@ fn card_open(stage: &str) -> bool {
 fn reopen_on_card(a: &mut Agent, t: &mut Task, now: u64) {
     t.stage = "running".into();
     t.updated_at = now;
+    // more work on it: the clock and the member's word on how far it is start over
+    t.started_at = Some(now);
+    t.reported_at = None;
+    t.progress = None;
     a.status = "work".into();
     a.status_since = now;
     a.last_active = now;
@@ -3955,6 +3985,9 @@ impl TeamManager {
             applied: None,
             undone: false,
             who,
+            started_at: Some(now),
+            reported_at: None,
+            progress: None,
         });
 
         let mut fresh = false;
@@ -5157,6 +5190,13 @@ impl TeamManager {
                 "shots": { "type": "array", "items": { "type": "string" }, "description": "바뀐 화면을 찍은 이미지 파일 경로 (네 작업 폴더 안, 최대 4장). 화면이 안 바뀌었으면 생략" }
             }, "required": ["status", "summary"] }
         });
+        let progress = json!({
+            "name": "progress", "description": "맡은 작업 카드가 어디까지 됐는지 알린다. 사용자 화면의 진행 막대와 남은 시간에 바로 반영된다. 단계가 바뀔 때마다(파악 → 구현 → 테스트 → 마무리) 짧게 부른다. 즉시 반환된다.",
+            "inputSchema": { "type": "object", "properties": {
+                "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "지금까지 된 정도 (0~100). 다 끝났을 때만 100" },
+                "note": { "type": "string", "description": "지금 하는 일 한마디, 쉬운 말로 (예: 화면 고치는 중)" }
+            }, "required": ["percent"] }
+        });
         let escalate = json!({
             "name": "escalate", "description": "사람의 판단이나 비밀값이 필요할 때 사용자에게 질문한다. 답은 '[Prism 답변]'으로 온다.",
             "inputSchema": { "type": "object", "properties": {
@@ -5193,8 +5233,8 @@ impl TeamManager {
         });
         match role.as_str() {
             "lead" => vec![delegate, list, message, complete, restart, decide, approve],
-            "mgr" => vec![delegate, list, message, complete, restart, report, escalate, decide, approve],
-            "worker" => vec![report, escalate, approve],
+            "mgr" => vec![delegate, list, message, complete, restart, report, progress, escalate, decide, approve],
+            "worker" => vec![report, progress, escalate, approve],
             _ => vec![],
         }
     }
@@ -5248,6 +5288,9 @@ impl TeamManager {
                     applied: None,
                     undone: false,
                     who: None,
+                    started_at: None,
+                    reported_at: None,
+                    progress: None,
                 });
                 team.log(format!("{}이(가) {id} \"{}\"를 만들었다.", me.name, short(&s("title").unwrap_or_default(), 30)), None);
                 let failed = self.start_queued(team);
@@ -5368,6 +5411,8 @@ impl TeamManager {
                     t.summary = Some(summary.clone());
                     t.branch = branch.clone();
                     t.updated_at = now_ms();
+                    t.reported_at = Some(t.updated_at);
+                    t.progress = None;
                 }
                 team.set_status(aid, if ok { "done" } else { "block" });
                 team.log(format!("{}이(가) {tid}를 {}했다.", me.name, if ok { "보고" } else { "실패 보고" }), if ok { None } else { Some("block") });
@@ -5411,6 +5456,16 @@ impl TeamManager {
                     }
                 }
                 "보고를 전달했어요. 이제 멈추고 기다리세요.".into()
+            }
+            "progress" => {
+                let tid = me.task_id.clone().ok_or("맡은 작업 카드가 없어요")?;
+                let p = progress_of(args.get("percent").and_then(Value::as_f64), s("note").as_deref(), now_ms()).ok_or("percent(0~100) 필요")?;
+                let t = team.task_mut(&tid).ok_or("그런 작업 카드가 없어요")?;
+                if t.stage != "running" {
+                    return Ok("이 카드는 지금 진행 중이 아니라 반영하지 않았어요.".into());
+                }
+                t.progress = Some(p);
+                "알렸어요. 하던 일을 이어서 하세요.".into()
             }
             "escalate" => {
                 let question = s("question").ok_or("question 필요")?;
@@ -5638,6 +5693,8 @@ impl TeamManager {
                         t.who = Some(name.clone());
                         t.stage = "running".into();
                         t.updated_at = now_ms();
+                        t.started_at = Some(t.updated_at);
+                        t.progress = None;
                     }
                     team.log(format!("{tid}이(가) {name}에게 배정됐다."), None);
                 }
@@ -6700,6 +6757,23 @@ mod restart_tests {
         }
     }
 
+    #[test]
+    fn a_progress_call_is_kept_within_bounds() {
+        let p = progress_of(Some(62.4), Some("  테스트 돌리는 중 "), 5).unwrap();
+        assert_eq!(p, Progress { percent: 62, note: Some("테스트 돌리는 중".into()), at: 5 });
+        assert_eq!(progress_of(Some(140.0), None, 0).unwrap().percent, 100);
+        assert_eq!(progress_of(Some(-3.0), Some(" "), 0).unwrap(), Progress { percent: 0, note: None, at: 0 });
+        assert!(progress_of(None, Some("x"), 0).is_none() && progress_of(Some(f64::NAN), None, 0).is_none());
+        // old saved cards (no progress fields) still load
+        let t: Task = serde_json::from_value(json!({
+            "id": "T-1", "title": "", "goal": "", "files": [], "doneWhen": [], "requestedBy": "lead", "assignee": null,
+            "role": "worker", "model": null, "stage": "running", "summary": null, "branch": null, "base": null,
+            "createdAt": 0, "updatedAt": 0
+        }))
+        .unwrap();
+        assert!(t.progress.is_none() && t.started_at.is_none() && t.reported_at.is_none());
+    }
+
     fn task(id: &str, stage: &str) -> Task {
         Task {
             id: id.into(),
@@ -6723,6 +6797,9 @@ mod restart_tests {
             applied: None,
             undone: false,
             who: None,
+            started_at: None,
+            reported_at: None,
+            progress: None,
         }
     }
 
@@ -7322,6 +7399,9 @@ mod handover_tests {
             applied: None,
             undone: false,
             who: None,
+            started_at: None,
+            reported_at: None,
+            progress: None,
         };
         (agent, vec![task])
     }

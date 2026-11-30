@@ -48,6 +48,8 @@ const SCREENS = {
   "history-detail": "날짜 칸반에서 카드를 눌러 자세한 내용을 띄운 모습 (-s history)",
   "result-links": "작업 보드의 적용 대기 카드 아래 '미리보기 · 바뀐 내용 · 편집 열기' (-s history)",
   "result-window": "작업 보드 진행 기록에서 끝난 카드를 눌러 연 창, 미리보기를 연 모습 (-s history)",
+  shots: "작업 보드의 적용 대기 카드에서 '바뀐 화면 N장 보기'를 누른 모습 (-s history)",
+  "shot-window": "거기서 '새 창으로 열기'를 눌러 뜬 캡처 창; 넘기기·원본 크기도 확인 (-s history)",
   "team-off": "작업 보드에서 총괄 없애기를 누른 확인 창",
   office: "사무실 (관제탑 가운데: 팀 요약 탭 + 사무실)",
   team: "팀 탭 (팀 하나의 보고 목록)",
@@ -222,6 +224,8 @@ function fakeApi(cmd, args, data) {
       return data.results?.[args.taskId]?.live ?? [];
     case "task_file":
       return data.results?.[args.taskId]?.page ?? "";
+    case "task_file_bytes":
+      return { b64: fs.readFileSync(path.join(ROOT, args.path)).toString("base64"), stamp: "1" };
     case "task_diff":
       return `@@ -1,2 +1,2 @@\n-  font-size: 13px;\n+  font-size: 15px;\n   line-height: 1.5;`;
     case "task_merge_check": {
@@ -554,6 +558,26 @@ async function renameCat(page, screen) {
   }
 }
 
+/** '새 창으로 열기'를 눌러 뜬 창에서 넘기기·원본 크기를 확인하고, 첫 장(화면 맞춤)으로 돌려 그 창을 돌려준다 */
+async function openShotWindow(page) {
+  const [win] = await Promise.all([page.waitForEvent("popup"), page.getByRole("button", { name: /새 창으로 열기$/ }).first().click()]);
+  const image = (n) => win.getByRole("img", { name: `바뀐 화면 캡처 ${n}` }).waitFor({ timeout: 15000 });
+  await win.setViewportSize(page.viewportSize());
+  await image(1);
+  await win.keyboard.press("ArrowRight");
+  await image(2);
+  await win.getByRole("button", { name: "이전 캡처" }).click();
+  await image(1);
+  await win.getByRole("button", { name: "원본 크기" }).click();
+  const full = await win.locator("img").evaluate((el) => el.width === el.naturalWidth);
+  if (!full) throw new Error("원본 크기로 보이지 않아요");
+  await win.getByRole("button", { name: "화면 맞춤" }).click();
+  const fits = await win.locator("img").evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight && el.getBoundingClientRect().right <= innerWidth);
+  if (!fits) throw new Error("화면에 맞춰지지 않아요");
+  console.log("  OK   새 창: 넘기기(→·이전) · 원본 크기 · 화면 맞춤");
+  return win;
+}
+
 /** 화면마다 앱을 여는 동작. 새로 열 때마다 호출된다 (이전 화면의 탭 선택 등이 남지 않게). */
 async function openScreen(page, screen, o, data) {
   const narrow = o.width <= 820;
@@ -647,6 +671,12 @@ async function openScreen(page, screen, o, data) {
     if (narrow) await phoneTab("보드").click();
     await page.getByRole("button", { name: /^T-\d+ 미리보기$/ }).first().waitFor({ timeout: 5000 });
   }
+  if (screen === "shots" || screen === "shot-window") {
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /바뀐 화면 \d+장 보기/ }).first().click();
+    await page.getByRole("img", { name: "바뀐 화면 캡처 1" }).waitFor({ timeout: 5000 });
+    if (screen === "shot-window") return openShotWindow(page);
+  }
   if (screen === "result-window") {
     // 진행 기록을 펼쳐 가장 최근에 끝난 카드를 누르고, 창에서 미리보기를 누른다
     if (narrow) await phoneTab("보드").click();
@@ -682,7 +712,7 @@ async function capture(browser, base, o, data, log) {
     });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => errors.push(`[${screen}] ${e.message}`));
-    await page.route("**/api/**", (route) => {
+    await ctx.route("**/api/**", (route) => {
       const cmd = new URL(route.request().url()).pathname.replace(/^\/api\//, "");
       const args = JSON.parse(route.request().postData() || "{}");
       // 실제 백엔드처럼 Err는 400과 한국어 문장으로 돌려준다 (transport.call이 Error로 바꾼다)
@@ -702,8 +732,10 @@ async function capture(browser, base, o, data, log) {
     await page.goto(base, { waitUntil: "domcontentloaded" });
     // 팀 목록이 가짜 데이터로 채워질 때까지 기다린다 (앱이 시작하면서 불러온다)
     await page.waitForFunction((n) => !!window.__app && Object.keys(window.__app.getState().teams).length >= n, Object.keys(data.teams).length, { timeout: 30000 });
-    await openScreen(page, screen, o, data);
-    await page.waitForTimeout(o.wait);
+    // 새 창을 여는 화면은 그 창을 돌려준다: 그 창을 찍는다
+    const shown = (await openScreen(page, screen, o, data)) ?? page;
+    shown.on("pageerror", (e) => shown !== page && errors.push(`[${screen}] ${e.message}`));
+    await shown.waitForTimeout(o.wait);
     if (o.perf) {
       if (!ws) throw new Error("앱이 이벤트 소켓을 열지 않았어요");
       const rows = await runPerf(page, ws, o, data, log);
@@ -714,13 +746,13 @@ async function capture(browser, base, o, data, log) {
 
     const stem = `${o.name || o.scenario}-${screen}-${o.width}-${o.theme}`;
     for (let i = 0; i < o.frames; i++) {
-      if (i > 0) await page.waitForTimeout(o.interval);
+      if (i > 0) await shown.waitForTimeout(o.interval);
       // 백엔드 연결 배지("다시 연결 중…")는 가짜 데이터라 항상 뜬다. 화면에서만 가린다.
       // React가 만든 노드는 지우지 않는다: 지우면 그 앞에 새 창(고양이 메뉴 등)을 넣을 때 insertBefore 오류로 화면 전체가 하얘진다
-      await page.evaluate(() => document.querySelectorAll('[role="status"]').forEach((el) => el.textContent?.includes("다시 연결") && (el.style.display = "none")));
+      await shown.evaluate(() => document.querySelectorAll('[role="status"]').forEach((el) => el.textContent?.includes("다시 연결") && (el.style.display = "none")));
       const suffix = o.frames > 1 ? `-${String(i + 1).padStart(2, "0")}` : "";
       const file = path.join(o.out, `${stem}${suffix}.png`);
-      await page.screenshot({ path: file, animations: "allow", timeout: 60000 });
+      await shown.screenshot({ path: file, animations: "allow", timeout: 60000 });
       saved.push(file);
     }
     log(`✓ ${screen}: ${o.frames}장`);
