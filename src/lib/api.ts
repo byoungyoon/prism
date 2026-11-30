@@ -145,6 +145,20 @@ export interface Task {
   applied?: string | null;
   /** the user took the applied work back */
   undone?: boolean;
+  /** when its member started on it (the clock for the time-left estimate) */
+  startedAt?: number | null;
+  /** when its member reported it: with `startedAt`, how long a card took */
+  reportedAt?: number | null;
+  /** how far along its member says it is (the `progress` tool), while it runs */
+  progress?: Progress | null;
+}
+
+/** A member's own word on how far its card is */
+export interface Progress {
+  /** 0–100 */
+  percent: number;
+  note: string | null;
+  at: number;
 }
 
 export interface Escalation {

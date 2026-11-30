@@ -1,7 +1,7 @@
 // 팀 탭 날짜 칸반의 기능 카드 묶기와 날짜 칸.  node --test scripts/test/*.test.mjs   (pnpm test)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byUrgency, columns, doneLine, featureLine, features, leading, shortEnding, since, stateOf, steps } from "../../src/lib/featureBoard.ts";
+import { byUrgency, columns, doneLine, eta, featureLine, features, leading, leftWords, shortEnding, since, stateOf, steps, typicalTime } from "../../src/lib/featureBoard.ts";
 
 const at = (m, d, h = 12, y = 2026) => new Date(y, m - 1, d, h).getTime();
 const card = (id, title, when, stage = "done", followOf = null) => ({ id, title, createdAt: when, updatedAt: when, stage, followOf });
@@ -72,4 +72,47 @@ test("'지금' 칸은 급한 순서: 실패, 하는 중, 확인 기다림", () =
   const list = group([card("T-1", "가", at(11, 30, 11), "review"), card("T-2", "나", at(11, 30, 10), "running"), card("T-3", "다", at(11, 30, 9), "failed")]);
   assert.deepEqual(byUrgency(list, []).map((f) => f.title), ["다", "나", "가"]);
   assert.equal(leading(group([card("T-1", "가", at(11, 29), "review"), card("T-2", "나", at(11, 30), "running", "T-1")])[0], []).id, "T-2");
+});
+
+// ── 진행률과 남은 시간 ──
+const M = 60_000;
+const T0 = at(11, 30, 9);
+const run = (extra = {}) => ({ id: "T-9", title: "일", role: "worker", stage: "running", createdAt: T0, updatedAt: T0, startedAt: T0, ...extra });
+const past = (id, minutes, stage = "done", role = "worker") => ({ id, role, stage, createdAt: T0 - 999 * M, startedAt: T0 - 500 * M, reportedAt: T0 - 500 * M + minutes * M });
+
+test("팀원이 알린 퍼센트와 걸린 시간으로 남은 시간을 잰다", () => {
+  // 6분에 60%라고 알림 → 전체 10분, 지금 7분째 → 약 3분 남음
+  const e = eta(run({ progress: { percent: 60, note: "테스트 중", at: T0 + 6 * M } }), [], T0 + 7 * M);
+  assert.deepEqual(e, { percent: 60, label: "60%", left: "약 3분 남음", note: "테스트 중", guess: false });
+  // 예상보다 오래 걸리면 자연스럽게
+  assert.equal(eta(run({ progress: { percent: 60, note: null, at: T0 + 6 * M } }), [], T0 + 30 * M).left, "거의 다 됐어요");
+  // 100%는 팀원이 알렸을 때만
+  assert.equal(eta(run({ progress: { percent: 100, note: null, at: T0 + M } }), [], T0 + 2 * M).label, "100%");
+});
+
+test("알린 게 없으면 지난 카드들이 보통 걸린 시간으로 짐작하고, 95%를 넘지 않는다", () => {
+  const history = [past("T-1", 10), past("T-2", 12), past("T-3", 8), past("T-4", 90, "failed"), past("T-5", 0.1)];
+  assert.equal(typicalTime({ role: "worker" }, history), 10 * M);
+  const e = eta(run(), history, T0 + 4 * M);
+  assert.deepEqual(e, { percent: 40, label: "약 40%", left: "약 6분 남음", note: null, guess: true });
+  const late = eta(run(), history, T0 + 60 * M);
+  assert.equal(late.percent, 95);
+  assert.equal(late.left, "거의 다 됐어요");
+  // 같은 역할이 3장 넘으면 그것만, 아니면 전부
+  assert.equal(typicalTime({ role: "mgr" }, [...history, past("M-1", 40, "done", "mgr")]), 11 * M); // 8·10·12·40의 가운데
+});
+
+test("근거가 없으면 '예상 중', 진행 중이 아니면 아무것도", () => {
+  assert.deepEqual(eta(run(), [], T0 + 3 * M), { percent: null, label: null, left: "예상 중", note: null, guess: true });
+  assert.equal(eta(run({ stage: "review" }), [], T0), null);
+  // 시작 시각이 없던 예전 카드는 만든 시각부터
+  assert.equal(eta(run({ startedAt: undefined, progress: { percent: 50, note: null, at: T0 + 10 * M } }), [], T0 + 10 * M).left, "약 10분 남음");
+});
+
+test("남은 시간 말투", () => {
+  assert.equal(leftWords(30_000), "곧 끝나요");
+  assert.equal(leftWords(5 * M), "약 5분 남음");
+  assert.equal(leftWords(62 * M), "약 1시간 남음");
+  assert.equal(leftWords(80 * M), "약 1시간 20분 남음");
+  assert.equal(leftWords(118 * M), "약 2시간 남음");
 });

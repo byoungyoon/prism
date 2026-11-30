@@ -1,7 +1,8 @@
 // 팀 탭의 날짜 칸반: 맨 왼쪽 '지금', 그 오른쪽으로 끝난 날짜 칸(최신이 왼쪽). 한 일을 돌아보는 화면이라
 // 여기서는 아무것도 결정하지 않는다. 카드를 누르면 옆에 그 기능이 흘러온 흐름도가 뜬다.
 import { useEffect, useState, type ReactNode } from "react";
-import type { Agent } from "../lib/api";
+import type { Agent, Task } from "../lib/api";
+import { EtaBar, EtaNote } from "./EtaBar";
 import { columns, featureLine, leading, since, stateOf, steps, type Feature, type State } from "../lib/featureBoard";
 
 const CHIPS = 4;
@@ -16,14 +17,21 @@ function StateWord({ state }: { state: State }) {
 }
 
 /** '지금' 칸 카드는 제목과 상태만, 끝난 카드는 한 일 한 줄 */
-function FeatureCard({ f, agents, anchor, picked, onPick }: { f: Feature; agents: Agent[]; anchor: string; picked: boolean; onPick: () => void }) {
+function FeatureCard({ f, agents, all, anchor, picked, onPick }: { f: Feature; agents: Agent[]; all: Task[]; anchor: string; picked: boolean; onPick: () => void }) {
   const from = since(f);
+  const lead = f.now ? leading(f, agents) : undefined;
   return (
     <li className="flex shrink-0 flex-col rounded-lg px-2 py-1.5" style={{ background: "var(--glass2)", boxShadow: picked ? "0 0 0 2px var(--amber)" : "var(--shadow-sm)" }}>
       <button type="button" data-critter-anchor={anchor} aria-expanded={picked} onClick={onPick} className="flex w-full min-w-0 cursor-pointer flex-col gap-1 border-0 bg-transparent p-0 text-left">
         <span className="line-clamp-2 text-[12.5px] leading-snug font-semibold">{f.now ? f.title : featureLine(f)}</span>
-        {f.now ? (
-          <StateWord state={stateOf(leading(f, agents), agents)} />
+        {lead ? (
+          <>
+            <span className="flex min-w-0 items-baseline gap-1.5">
+              <StateWord state={stateOf(lead, agents)} />
+              <EtaNote task={lead} />
+            </span>
+            {lead.stage === "running" && <EtaBar task={lead} all={all} />}
+          </>
         ) : (
           <span className="flex flex-wrap items-center gap-1">
             {f.cards.slice(0, CHIPS).map((t) => (
@@ -110,12 +118,14 @@ export function FeatureBoard({ pid, list, agents }: { pid: string; list: Feature
       key={f.key}
       f={f}
       agents={agents}
+      all={all}
       anchor={f.cards.map((t) => `task:${pid}:${t.id} report:${pid}:${t.id}`).join(" ")}
       picked={picked === f.key}
       onPick={() => setPicked(picked === f.key ? null : f.key)}
     />
   );
   const current = list.filter((f) => f.now);
+  const all = list.flatMap((f) => f.cards);
 
   return (
     <div className="relative flex min-h-[260px] min-w-0 flex-auto">
