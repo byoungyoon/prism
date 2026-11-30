@@ -1,7 +1,7 @@
 // 작업 보드: who is doing what, as a tree of who handed work to whom — each team's 총괄 on top, its
 // 팀장 (and the 작업자 it gave cards to directly) under it, and under each 팀장 the 작업자 it asked,
 // each with the card they hold. (The work itself, with results, is in the report feed.)
-// Below: one merged progress log.
+// Below: 진행 기록 — the finished cards (each opens its results and 이어서 시키기) and one merged progress log.
 import { useState, type ReactNode } from "react";
 import { useApp, useBoardTeams, waitsForMe } from "../store";
 import type { Agent, Project, Role, TeamSnapshot } from "../lib/api";
@@ -11,6 +11,8 @@ import { ChevronDown } from "./icons";
 import { currentCard, finishedCrew, isBroken, liveCrew, useDismissed } from "../lib/crew";
 import { MergeActions, MergeAllButton, redoOf } from "./MergeActions";
 import { RestartButton } from "./RestartButton";
+import { ResultLinks, ResultWindow } from "./TaskResult";
+import { FailPill } from "./ReportFold";
 import { TeamUsageBox } from "./TokenUse";
 import { catName, givenName } from "./critters/pixel/coats";
 
@@ -171,6 +173,9 @@ export function TaskBoard() {
   const shown = useBoardTeams();
   const multi = shown.length > 1;
   const [logOpen, setLogOpen] = useState(false);
+  const [logTab, setLogTab] = useState<"cards" | "log">("cards");
+  // the finished card whose window is open
+  const [opened, setOpened] = useState<{ pid: string; id: string } | null>(null);
   const [doneOpen, setDoneOpen] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const { has: isDismissed, dismiss } = useDismissed();
@@ -205,6 +210,11 @@ export function TaskBoard() {
     .flatMap(({ project, team }) => team.events.map((e) => ({ ...e, project })))
     .sort((a, b) => b.at - a.at)
     .slice(0, 150);
+  const finished = shown
+    .flatMap(({ project, team }) => team.tasks.filter((t) => t.stage === "done" || t.stage === "failed").map((t) => ({ t, project })))
+    .sort((a, b) => b.t.updatedAt - a.t.updatedAt);
+  const openedIn = opened && shown.find((x) => x.project.id === opened.pid);
+  const openedTask = openedIn?.team.tasks.find((t) => t.id === opened!.id);
 
   return (
     <section aria-label="작업 보드" className="glass flex max-w-[360px] min-w-0 flex-[1_1_330px] flex-col overflow-hidden rounded-2xl">
@@ -249,6 +259,7 @@ export function TaskBoard() {
                   </button>
                 </span>
                 <MergeActions project={project} task={t} />
+                <ResultLinks project={project} team={shown.find((x) => x.project.id === project.id)!.team} task={t} />
               </div>
             ))}
           </div>
@@ -378,6 +389,30 @@ export function TaskBoard() {
           <ChevronDown size={13} className="ml-auto text-ink-2" style={{ transform: logOpen ? undefined : "rotate(-90deg)", transition: "transform 160ms" }} />
         </button>
         {logOpen && (
+          <div role="tablist" aria-label="진행 기록 보기" className="flex shrink-0 gap-1 px-4 pb-1.5">
+            {([["cards", `끝난 카드 ${finished.length}`], ["log", `기록 ${events.length}`]] as const).map(([id, label]) => (
+              <button key={id} role="tab" aria-selected={logTab === id} onClick={() => setLogTab(id)} className="min-h-7 cursor-pointer rounded-full border-0 px-2.5 text-[11.5px]" style={logTab === id ? { background: "var(--chip)", color: "var(--text)", fontWeight: 600 } : { background: "transparent", color: "var(--text2)" }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+        {logOpen && logTab === "cards" && (
+          <ul aria-label="끝난 카드" className="m-0 flex min-h-0 list-none flex-col overflow-y-auto px-2 pb-2">
+            {finished.map(({ t, project }) => (
+              <li key={`${project.id}-${t.id}`} className="shrink-0">
+                <button onClick={() => setOpened({ pid: project.id, id: t.id })} aria-haspopup="dialog" className="flex min-h-8 w-full cursor-pointer items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-left text-[12.5px] hover:bg-[var(--chip)]">
+                  <span className="shrink-0 font-mono text-[11px] font-semibold">{t.id}</span>
+                  <span className="min-w-0 flex-auto truncate">{t.title}</span>
+                  {multi && <span className="max-w-[90px] shrink-0 truncate text-[11px] text-ink-2">{project.name}</span>}
+                  {t.stage === "failed" && <FailPill />}
+                </button>
+              </li>
+            ))}
+            {finished.length === 0 && <li className="px-2 text-[12px] text-ink-2">아직 끝난 카드가 없어요</li>}
+          </ul>
+        )}
+        {logOpen && logTab === "log" && (
           <ol className="m-0 flex min-h-0 list-none flex-col gap-1.5 overflow-y-auto px-4 pt-0.5 pb-3">
             {events.map((e, i) => (
               <li key={`${e.project.id}-${e.at}-${i}`} className="flex gap-2 text-[12.5px] leading-[1.45]">
@@ -394,6 +429,7 @@ export function TaskBoard() {
           </ol>
         )}
       </div>}
+      {openedIn && openedTask && <ResultWindow key={`${opened!.pid}-${opened!.id}`} project={openedIn.project} team={openedIn.team} task={openedTask} onClose={() => setOpened(null)} />}
     </section>
   );
 }

@@ -406,7 +406,13 @@ const SCENARIOS = {
       task(now, "T-20", "작업 보드에서 총괄 끄기", "w1", "running", "lead"),
       task(now, "T-21", "설정 화면 글씨 키우기", "w1", "review", "lead"),
     ];
-    return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks) }, focus: "demo", edit: null };
+    // 작업 보드에서 여는 결과: 적용 대기(T-21)는 미리보기·바뀐 내용·편집 열기, 끝난 카드(T-14)는 미리보기·바뀐 내용
+    const page = (title, body) => `<!doctype html><meta charset="utf-8"><body style="font:15px sans-serif;padding:24px;color:#2b2520"><h2>${title}</h2><p>${body}</p><button style="padding:8px 18px;border:0;border-radius:99px;background:#f2b544">저장</button>`;
+    const results = {
+      "T-21": { files: [{ path: "설정.html", added: 24, removed: 6 }, { path: "src/settings.css", added: 8, removed: 3 }], live: [{ path: "설정화면.figcraft", size: 4096 }], page: page("설정", "글씨를 키운 설정 화면이에요.") },
+      "T-14": { files: [{ path: "알림.html", added: 12, removed: 9 }], live: [], page: page("알림 설정", "겹쳐 보이던 버튼을 고쳤어요.") },
+    };
+    return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks) }, focus: "demo", edit: null, results };
   },
 
   // 새로 시작한 상태: 고양이 1종(흰색), 츄르 0, 소품 없는 빈 휴게실. 상점 캡처에도 쓴다.
