@@ -65,7 +65,7 @@ const SCREENS = {
   "shop-dup": "뽑기 결과: 이미 가진 고양이 (-s gacha-dup --wait 2600)",
   "shop-earn": "상점 '츄르 받는 법' 탭",
   reward: "츄르를 받은 순간: 잔액 옆에 '+N 출석' 표시",
-  gift: "기념 선물을 받은 순간: 잔액 옆 '+250 새 버전 기념'과 안내 문구",
+  gift: "업데이트 보상을 받은 순간: 잔액 옆 '+250 업데이트 보상'과 안내 문구",
   arrange: "꾸민 휴게실: 소품 몇 개를 마우스로 끌어다 옮긴 모습",
   lift: "휴게실: 쉬던 고양이를 들어 올린 모습 (잡고 있는 상태)",
   grab: "고양이 잡기 검사: 책상·휴게실·걸어가는 고양이를 하나씩 눌러 끌어 보고, 휴게실·놀이방 사이에 놓아 보고 결과를 출력 (실패하면 오류로 끝남; -s multi)",
@@ -624,7 +624,7 @@ async function openScreen(page, screen, o, data) {
   }
   if (screen === "reward") await page.evaluate(() => window.__app.getState().showReward({ kind: "attend", amount: 80, streak: 7 }));
   if (screen === "gift") {
-    const gift = { id: "gift:release-next", amount: 250, label: "새 버전 기념", message: "새 버전 오픈 기념으로 츄르 250개를 드려요" };
+    const gift = { id: "gift:update-0.3.13", amount: 250, label: "업데이트 보상", message: "새 버전으로 업데이트한 보상으로 츄르를 드려요" };
     await page.evaluate((gift) => window.__app.getState().showReward({ kind: "gift", amount: gift.amount, streak: 0, gift }), gift);
   }
   if (screen === "draft") {
