@@ -6,6 +6,7 @@
 import { FH, FW, K, frameOf, letters, type Row } from "./art";
 import { dotColor, lift, type Coat } from "./coats";
 import { faceDots, INK, type Feel } from "./faces";
+import { decorDots } from "./decor";
 
 /** shadow dots, down and to the right of the cat (the drop shadow of the drawings) */
 const SHADOW = "rgba(52, 38, 28, 0.28)";
@@ -22,7 +23,7 @@ const shade = (hex: string) => {
 };
 
 /** paint one frame at (ox, 0) of a canvas at K × K dots per drawing dot */
-function paint(g: CanvasRenderingContext2D, coat: Coat, row: Row, i: number, feel: Feel, ox: number) {
+function paint(g: CanvasRenderingContext2D, coat: Coat, row: Row, i: number, feel: Feel, ox: number, level: number) {
   const f = frameOf(row, i);
   const low = letters(f); // at one letter per drawing dot: for the sign's place and the head's edge
   const grid = f.fine;
@@ -34,6 +35,12 @@ function paint(g: CanvasRenderingContext2D, coat: Coat, row: Row, i: number, fee
   // the drop shadow first (two dots down and to the right)
   g.fillStyle = SHADOW;
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) if (!filled(x, y) && filled(x - 2, y - 2)) g.fillRect(ox + x, y, 1, 1);
+  // enhancement decorations: the ones behind the cat (glow, aura, wings) under its fur
+  const deco = level > 0 ? decorDots(f, grid, level) : null;
+  for (const [x, y, c] of deco?.behind ?? []) {
+    g.fillStyle = c;
+    g.fillRect(ox + x, y, 1, 1);
+  }
   // fur along the right and bottom edges is a shade darker, as if lit from the top left
   const edge = (x: number, y: number) => !filled(x, y) || grid[y][x] === "o";
   for (let y = 0; y < H; y++)
@@ -50,6 +57,11 @@ function paint(g: CanvasRenderingContext2D, coat: Coat, row: Row, i: number, fee
       g.fillStyle = c;
       g.fillRect(ox + x, y, 1, 1);
     }
+  // the decorations over the cat (collar, crown, gems…); the face and signs come after, over them
+  for (const [x, y, c] of deco?.front ?? []) {
+    g.fillStyle = c;
+    g.fillRect(ox + x, y, 1, 1);
+  }
   // right edge of the head (in drawing dots), for the sign over it
   let right = 0;
   for (let y = f.top; y < f.top + 6 && y < FH; y++) for (let x = 0; x < FW; x++) if (low[y][x] !== ".") right = Math.max(right, x);
@@ -68,9 +80,9 @@ function paint(g: CanvasRenderingContext2D, coat: Coat, row: Row, i: number, fee
   }
 }
 
-/** a strip of `frames` of `row` (as a data: URL), FW·K·n × FH·K dots */
-export function strip(coat: Coat, row: Row, frames: number[], feel: Feel): string {
-  const key = `${coat.id}|${row}|${frames.join("")}|${feel}`;
+/** a strip of `frames` of `row` (as a data: URL), FW·K·n × FH·K dots. `level` is the coat's enhancement (0 = plain). */
+export function strip(coat: Coat, row: Row, frames: number[], feel: Feel, level = 0): string {
+  const key = `${coat.id}|${row}|${frames.join("")}|${feel}|${level}`;
   const hit = cache.get(key);
   if (hit) return hit;
   const c = document.createElement("canvas");
@@ -78,7 +90,7 @@ export function strip(coat: Coat, row: Row, frames: number[], feel: Feel): strin
   c.height = FH * K;
   const g = c.getContext("2d");
   if (!g) return "";
-  frames.forEach((i, n) => paint(g, coat, row, i, feel, n * FW * K));
+  frames.forEach((i, n) => paint(g, coat, row, i, feel, n * FW * K, level));
   const url = c.toDataURL("image/png");
   cache.set(key, url);
   return url;
