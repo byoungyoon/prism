@@ -84,8 +84,6 @@ test("팀원이 알린 퍼센트와 걸린 시간으로 남은 시간을 잰다"
   // 6분에 60%라고 알림 → 전체 10분, 지금 7분째 → 약 3분 남음
   const e = eta(run({ progress: { percent: 60, note: "테스트 중", at: T0 + 6 * M } }), [], T0 + 7 * M);
   assert.deepEqual(e, { percent: 60, label: "60%", left: "약 3분 남음", note: "테스트 중", guess: false });
-  // 예상보다 오래 걸리면 자연스럽게
-  assert.equal(eta(run({ progress: { percent: 60, note: null, at: T0 + 6 * M } }), [], T0 + 30 * M).left, "거의 다 됐어요");
   // 100%는 팀원이 알렸을 때만
   assert.equal(eta(run({ progress: { percent: 100, note: null, at: T0 + M } }), [], T0 + 2 * M).label, "100%");
 });
@@ -97,9 +95,41 @@ test("알린 게 없으면 지난 카드들이 보통 걸린 시간으로 짐작
   assert.deepEqual(e, { percent: 40, label: "약 40%", left: "약 6분 남음", note: null, guess: true });
   const late = eta(run(), history, T0 + 60 * M);
   assert.equal(late.percent, 95);
-  assert.equal(late.left, "거의 다 됐어요");
+  assert.equal(late.left, "예상보다 길어지는 중");
   // 같은 역할이 3장 넘으면 그것만, 아니면 전부
   assert.equal(typicalTime({ role: "mgr" }, [...history, past("M-1", 40, "done", "mgr")]), 11 * M); // 8·10·12·40의 가운데
+});
+
+test("20%를 알리고 오래 지나면 막대는 천천히 오르고, '거의 다 됐어요'라고 하지 않는다", () => {
+  const t = run({ progress: { percent: 20, note: null, at: T0 + 2 * M } }); // 전체 10분으로 어림
+  assert.deepEqual(eta(t, [], T0 + 5 * M), { percent: 20, label: "20%", left: "약 5분 남음", note: null, guess: false });
+  let before = 20;
+  for (const m of [10, 11, 15, 20, 40, 120, 6000]) {
+    const e = eta(t, [], T0 + m * M);
+    assert.equal(e.left, "예상보다 길어지는 중");
+    assert.ok(e.percent >= before && e.percent <= 95, `${m}분: ${e.percent}`);
+    assert.equal(e.guess, e.percent > 20);
+    assert.equal(e.label, e.guess ? `약 ${e.percent}%` : "20%");
+    before = e.percent;
+  }
+  assert.equal(eta(t, [], T0 + 20 * M).percent, 58);
+  assert.equal(before, 95);
+  // 시작하자마자 알려도 막대가 확 뛰지 않는다
+  const quick = run({ progress: { percent: 20, note: null, at: T0 } });
+  assert.equal(eta(quick, [], T0 + 2 * M).percent, 20);
+  // 지난 카드들이 보통 더 오래 걸렸으면 그만큼 천천히
+  assert.equal(eta(t, [past("T-1", 60)], T0 + 30 * M).percent, 20);
+  // 95%보다 크게 알린 값은 그대로
+  const high = eta(run({ progress: { percent: 98, note: null, at: T0 + M } }), [], T0 + 60 * M);
+  assert.deepEqual([high.percent, high.guess], [98, false]);
+  // 0%만 알린 채 오래 지나도 막대가 오른다
+  const zero = eta(run({ progress: { percent: 0, note: null, at: T0 } }), [past("T-1", 10)], T0 + 20 * M);
+  assert.deepEqual([zero.percent, zero.label, zero.left, zero.guess], [48, "약 48%", "예상보다 길어지는 중", true]);
+});
+
+test("막대가 한참 남았으면 '곧 끝나요'라고 하지 않는다", () => {
+  const t = run({ progress: { percent: 20, note: null, at: T0 + 20_000 } });
+  assert.equal(eta(t, [], T0 + 30_000).left, "예상 중");
 });
 
 test("근거가 없으면 '예상 중', 진행 중이 아니면 아무것도", () => {

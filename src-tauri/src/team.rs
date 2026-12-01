@@ -2357,6 +2357,12 @@ fn reopen_on_card(a: &mut Agent, t: &mut Task, now: u64) {
     a.rest_since = None;
 }
 
+/// More work for a card that is still 진행 중, whose member holds it but has no session: it
+/// continues on that card (see `follow_up`).
+fn resumes_same_card(t: &Task, a: &Agent, alive: bool) -> bool {
+    !alive && t.stage == "running" && a.role != "lead" && a.rest_since.is_none() && a.task_id.as_deref() == Some(t.id.as_str())
+}
+
 /// A message that got no sign of life back for this long is reported to the 총괄 (once).
 const NO_REPLY_AFTER_MS: u64 = 5 * 60 * 1000;
 
@@ -3943,6 +3949,17 @@ impl TeamManager {
         let alive = running(&aid);
         let by = if from_user { "사용자" } else { "총괄" };
 
+        // its member is off but still holds the running card: the same card goes on. A new card would
+        // leave this one 진행 중 for good, since a member only ever reports the card it holds now.
+        if resumes_same_card(&task, &agent, alive) {
+            if let Some(t) = team.task_mut(tid) {
+                t.goal = format!("{}\n추가: {text}", t.goal);
+            }
+            team.log(format!("{by}가 {}에게 {tid} 추가 지시를 보냈다.", agent.name), None);
+            self.restart_member(team, &aid, Some(text), false, None)?;
+            return Ok(format!("{tid}를 하던 {}를 다시 켜서 추가 지시를 전달했어요. 끝나면 '[Prism 보고]'가 와요.", agent.name));
+        }
+
         if task.stage == "running" && alive {
             if let Some(t) = team.task_mut(tid) {
                 t.goal = format!("{}\n추가: {text}", t.goal);
@@ -5191,7 +5208,7 @@ impl TeamManager {
             }, "required": ["status", "summary"] }
         });
         let progress = json!({
-            "name": "progress", "description": "맡은 작업 카드가 어디까지 됐는지 알린다. 사용자 화면의 진행 막대와 남은 시간에 바로 반영된다. 단계가 바뀔 때마다(파악 → 구현 → 테스트 → 마무리) 짧게 부른다. 즉시 반환된다.",
+            "name": "progress", "description": "맡은 작업 카드가 어디까지 됐는지 알린다. 사용자 화면의 진행 막대와 남은 시간에 바로 반영된다. 단계가 바뀔 때마다(파악 → 구현 → 테스트 → 마무리) 짧게 부르고, 한 단계가 길어지면 5분쯤마다 다시 부른다. 즉시 반환된다.",
             "inputSchema": { "type": "object", "properties": {
                 "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "지금까지 된 정도 (0~100). 다 끝났을 때만 100" },
                 "note": { "type": "string", "description": "지금 하는 일 한마디, 쉬운 말로 (예: 화면 고치는 중)" }
@@ -7404,6 +7421,21 @@ mod handover_tests {
             progress: None,
         };
         (agent, vec![task])
+    }
+
+    #[test]
+    fn more_work_for_a_stopped_member_stays_on_its_running_card() {
+        let (a, tasks) = worker("worker", "off", "running", 0);
+        let (a, mut t) = (a, tasks[0].clone());
+        assert!(resumes_same_card(&t, &a, false), "no second card that leaves this one 진행 중");
+        assert!(!resumes_same_card(&t, &a, true), "a live member just gets the message");
+        for stage in ["review", "done", "failed"] {
+            t.stage = stage.into();
+            assert!(!resumes_same_card(&t, &a, false), "finished work gets a follow-up card");
+        }
+        t.stage = "running".into();
+        t.id = "T-other".into();
+        assert!(!resumes_same_card(&t, &a, false), "the member holds another card now");
     }
 
     #[test]
