@@ -261,7 +261,7 @@ pub fn churu_add(churu: u64, rest: u64, tokens: u64) -> (u64, u64) {
 //   · 출석: 20 → 하루 이어질 때마다 +2 (최대 30), 7일째마다 +50. 28일 개근 = 810 + 50×4 = 1,010 (약 11%)
 //   · 작업 카드: 1장 6, 하루 10장까지. 하루 5장이면 840 (약 9%), 매일 상한을 채워도 1,680 (약 18%)
 //   · 고양이: 1번 2, 하루 5번까지(10). 28일 280 (약 3%)
-// 합계: 보통 약 2,130 (약 22%), 최대 2,970 (약 31%) → 4주에 뽑기(250) 약 8~11번 더.
+// 합계: 보통 약 2,130 (약 22%), 최대 2,970 (약 31%) → 4주에 뽑기(25) 더.
 // 화면의 안내 값(src/lib/shop.ts EARN)과 같아야 한다: scripts/test/shop-prices.test.mjs 가 맞는지 본다.
 
 /// 출석 첫날 보상
@@ -437,11 +437,11 @@ pub fn buy_item(s: &mut Settings, id: &str) -> Result<(), String> {
 // ── 고양이 뽑기 ──
 
 /// 뽑기 1회 가격 (츄르). 환급은 없다: 이미 가진 고양이가 나와도 같은 가격을 낸다.
-pub const GACHA_PRICE: u64 = 250;
+pub const GACHA_PRICE: u64 = 25;
 
 /// 뽑기 대상 고양이 11종 (흰 고양이는 처음부터 가져서 뺀다). (id, 등급, 가중치), 가중치 합 100 → 가중치가 곧 확률(%).
 /// 한 마리당: 흔함 14% · 레어 8% · 에픽 6% · 유니크 5% · 레전더리 3%.
-/// 근거: 한 달 약 4,780츄르 - 소품 930 = 3,850츄르 → 환급 없이 250씩 15번 뽑는다.
+/// 근거: 한 달 약 4,780츄르 - 소품 930 = 3,850츄르 → 환급 없이 25씩 뽑는다.
 /// 15번 뽑으면 11종 중 평균 약 7.8종 (기댓값) → 흰 고양이 포함 약 9/12종. 샴을 얻을 확률은 약 37%.
 /// id는 저장 데이터(Prefs.owned)에 쓰이므로 바꾸지 않는다.
 pub const GACHA_CATS: &[(&str, &str, u32)] = &[
@@ -493,7 +493,7 @@ pub fn pick_cat(rand: &mut dyn FnMut() -> u32) -> &'static str {
 }
 
 /// 뽑기 한 번 (순수 계산): 모두 모았으면 Err, 잔액이 모자라면 Err (둘 다 차감·추가 없음).
-/// 성공하면 250츄르를 빼고, 새 고양이면 owned에 더한다. 중복이어도 환급은 없다.
+/// 성공하면 25츄르를 빼고, 새 고양이면 owned에 더한다. 중복이어도 환급은 없다.
 pub fn gacha_roll(s: &mut Settings, rand: &mut dyn FnMut() -> u32) -> Result<(String, bool), String> {
     let all = GACHA_CATS.iter().all(|(id, _, _)| s.owned.iter().any(|x| x == &format!("cat:{id}")));
     if all {
@@ -1385,7 +1385,7 @@ mod churu_tests {
         assert_eq!(GACHA_CATS.len(), 11);
         // white(기본 보유)은 뽑기 대상이 아니다
         assert!(GACHA_CATS.iter().all(|c| c.0 != "white"));
-        assert_eq!(GACHA_PRICE, 250);
+        assert_eq!(GACHA_PRICE, 25);
     }
 
     #[test]
@@ -1425,13 +1425,13 @@ mod churu_tests {
         let (cat, is_new) = gacha_roll(&mut s, &mut || 0).unwrap();
         assert_eq!(cat, "cat:grey");
         assert!(is_new);
-        assert_eq!(s.churu, 50);
+        assert_eq!(s.churu, 275);
         assert!(s.owned.iter().any(|x| x == "cat:grey"));
     }
 
     #[test]
     fn gacha_duplicate_is_charged_full_price_without_refund() {
-        // 중복이면 환급 없이 뽑기 가격 250만 빠진다. owned는 그대로
+        // 중복이면 환급 없이 뽑기 가격 25만 빠진다. owned는 그대로
         let mut s = fresh();
         s.churu = 300;
         s.owned.push("cat:grey".into());
@@ -1439,17 +1439,17 @@ mod churu_tests {
         let (cat, is_new) = gacha_roll(&mut s, &mut || 0).unwrap();
         assert_eq!(cat, "cat:grey");
         assert!(!is_new);
-        assert_eq!(s.churu, 50);
+        assert_eq!(s.churu, 275);
         assert_eq!(s.owned, before);
     }
 
     #[test]
     fn gacha_short_balance_changes_nothing() {
         let mut s = fresh();
-        s.churu = 249;
+        s.churu = 24;
         let err = gacha_roll(&mut s, &mut || 0).unwrap_err();
         assert!(err.contains("1개 모자라요"));
-        assert_eq!(s.churu, 249);
+        assert_eq!(s.churu, 24);
         assert_eq!(s.owned, vec!["cat:white".to_string()]);
     }
 
@@ -1469,7 +1469,7 @@ mod churu_tests {
     #[test]
     fn gacha_info_lists_five_tiers_summing_to_100_percent() {
         let info = gacha_info_value();
-        assert_eq!(info.price, 250);
+        assert_eq!(info.price, 25);
         assert_eq!(info.cats.len(), 11);
         assert_eq!(info.cats.iter().map(|c| c.percent).sum::<f64>(), 100.0);
         // (등급, 한 마리당 확률, 그 등급의 고양이)

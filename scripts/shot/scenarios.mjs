@@ -177,7 +177,7 @@ export function dashMock(dash, cmd, args) {
 
 /** 고양이 뽑기 정보 (Rust gacha_info 와 같다). 흰 고양이는 뽑기 대상이 아니다. */
 export const GACHA_INFO = {
-  price: 250,
+  price: 25,
   cats: [
     { id: "grey", tier: "흔함", percent: 14 },
     { id: "ginger", tier: "흔함", percent: 14 },
