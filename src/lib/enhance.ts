@@ -63,6 +63,26 @@ export const clampEnhance = (level: number): number => (Number.isFinite(level) ?
 /** 단계의 칭호 (범위 밖이면 가장 가까운 단계) */
 export const enhanceTitle = (level: number): string => ENHANCE_TITLES[clampEnhance(level)];
 
+/** 진화 단계: 이 단계에 성공하면 고양이 모습이 바뀐다 (그림은 따로 그린다. 크기는 이미지마다 다를 수 있다) */
+export const EVOLVE_LEVELS: readonly number[] = [8, 12, 16, 20];
+
+/** 진화한 모습의 이름 */
+export const EVOLVE_NAMES: Readonly<Record<number, string>> = {
+  8: "갑옷 전사묘",
+  12: "날개 신수",
+  16: "용·불사조",
+  20: "우주적 신",
+};
+
+/** 이 단계가 진화 단계인지 */
+export const isEvolution = (level: number): boolean => EVOLVE_LEVELS.includes(level);
+
+/** 단계까지 도달한 가장 높은 진화 모습의 이름 (진화 전이면 null) */
+export function evolutionOf(level: number): string | null {
+  const reached = EVOLVE_LEVELS.filter((e) => e <= clampEnhance(level));
+  return reached.length ? EVOLVE_NAMES[reached[reached.length - 1]] : null;
+}
+
 /** 단계까지 누적된 장식 목록 (+0이면 빈 목록) */
 export function decorAt(level: number): string[] {
   const n = clampEnhance(level);

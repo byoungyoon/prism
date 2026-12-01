@@ -5,6 +5,7 @@ import { useApp } from "../store";
 import { api, type GachaInfo } from "../lib/api";
 import { EARN, RARITY_CLASS, SHOP, type ShopEntry } from "../lib/shop";
 import { COATS, type Coat } from "./critters/pixel/coats";
+import { EnhancePanel } from "./EnhancePanel";
 import { FH, FW, K } from "./critters/pixel/art";
 import { strip } from "./critters/pixel/render";
 import { ART_SIZE, shopArt } from "./shopArt";
@@ -142,7 +143,9 @@ export function ShopSheet() {
   const startGacha = useApp((s) => s.startGacha);
   const releaseGacha = useApp((s) => s.releaseGacha);
   const reduce = useReducedMotion();
-  const [tab, setTab] = useState<"cat" | "item" | "earn">("cat");
+  const [tab, setTab] = useState<"cat" | "enhance" | "item" | "earn">("cat");
+  /** 강화는 12종을 다 모아야 열린다 */
+  const enhanceLocked = !COATS.every((c) => owned.includes(`cat:${c.id}`));
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<GachaInfo | null>(null);
@@ -269,6 +272,7 @@ export function ShopSheet() {
               {(
                 [
                   ["cat", "고양이"],
+                  ["enhance", enhanceLocked ? "강화 🔒" : "강화"],
                   ["item", "소품"],
                   ["earn", "츄르 받는 법"],
                 ] as const
@@ -277,6 +281,7 @@ export function ShopSheet() {
                   key={k}
                   role="tab"
                   aria-selected={tab === k}
+                  aria-label={k === "enhance" && enhanceLocked ? "강화 (잠김)" : undefined}
                   onClick={() => setTab(k)}
                   className="min-h-9 rounded-full px-4 text-[12.5px] font-medium"
                   style={tab === k ? { background: "var(--navy)", color: "var(--me-fg)" } : { border: "1px solid var(--line)" }}
@@ -378,6 +383,8 @@ export function ShopSheet() {
                   </ul>
                 </div>
               </div>
+            ) : tab === "enhance" ? (
+              <EnhancePanel />
             ) : tab === "earn" ? (
               <EarnGuide />
             ) : (
