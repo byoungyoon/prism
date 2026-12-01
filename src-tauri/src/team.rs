@@ -3278,8 +3278,8 @@ impl TeamManager {
         }
         // where to switch: the team's copy (safe mode) or the original folder
         let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
-        if !sys::changes(&dir).is_empty() {
-            return Err("저장하지 않은 수정이 있어요. 팀원이 일을 마치거나 정리한 뒤 바꿔주세요.".into());
+        if let Some(why) = switch_blocker(&dir) {
+            return Err(why);
         }
         let result = if create {
             let base = team.home.clone().unwrap_or_else(|| from.clone());
@@ -3292,6 +3292,8 @@ impl TeamManager {
                 format!("'{branch}'는 다른 곳(원래 폴더나 다른 팀)에서 쓰고 있어요. 새 브랜치를 만들어 쓰세요.")
             } else if e.contains("already exists") {
                 format!("'{branch}' 브랜치가 이미 있어요. 목록에서 골라주세요.")
+            } else if e.contains("untracked working tree files") {
+                "새로 만든 파일이 그 브랜치의 파일과 이름이 겹쳐요. 덮어쓰지 않고 그대로 두었어요. 총괄에게 이 파일을 정리해 달라고 한 뒤 다시 바꿔주세요.".into()
             } else {
                 format!("브랜치를 바꾸지 못했어요: {e}")
             }
@@ -5617,7 +5619,8 @@ impl TeamManager {
             Ok(_) => {}
             Err(e) => return outcome("failed", e),
         }
-        match git_merge(dir, &branch) {
+        match apply_branch(dir, into, &branch) {
+            Merge::Blocked(why) => outcome("failed", why),
             Merge::Merged => {
                 let sha = sys::git(dir, &["rev-parse", "HEAD"]).ok();
                 if let Err(e) = self.finish_card(team, tid, format!("사용자가 {tid}를 {into}에 적용해 완료 처리했다.")) {
@@ -6140,17 +6143,62 @@ fn card_branch(team: &Team, t: &Task) -> Option<String> {
     t.branch.clone().or_else(|| t.assignee.as_deref().and_then(|a| team.agent(a)).and_then(|a| a.branch.clone()))
 }
 
-/// Where the team's branch is checked out, with nothing unsaved in the way: (folder, branch).
+/// Where the team's branch is checked out: (folder, branch). What's unsaved there is judged by
+/// whoever changes the folder, against the files it is about to change.
 fn ready_dir(team: &Team) -> Result<(String, String), String> {
     let into = team.branch.clone().ok_or("팀 작업 공간이 없어서 적용할 수 없어요")?;
     let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
     if sys::current_branch(&dir).as_deref() != Some(into.as_str()) {
         return Err(format!("팀 브랜치 '{into}'가 지금 열려 있지 않아요. 브랜치를 맞춘 뒤 다시 해주세요."));
     }
-    if !sys::changes(&dir).is_empty() {
-        return Err("저장하지 않은 수정이 있어요. 팀원이 일을 마치거나 정리한 뒤 다시 해주세요.".into());
-    }
     Ok((dir, into))
+}
+
+/// File names for a message: the first few, then how many more.
+fn name_files(files: &[String]) -> String {
+    const SHOWN: usize = 3;
+    let names = files.iter().take(SHOWN).map(|f| format!("'{f}'")).collect::<Vec<_>>().join(", ");
+    match files.len().saturating_sub(SHOWN) {
+        0 => names,
+        more => format!("{names} 외 {more}개"),
+    }
+}
+
+/// Whether two paths can't both be there: the same one, or one is a folder the other needs as a file.
+fn paths_clash(a: &str, b: &str) -> bool {
+    let inside = |x: &str, y: &str| x.strip_prefix(y).is_some_and(|rest| rest.starts_with('/'));
+    a == b || inside(a, b) || inside(b, a)
+}
+
+/// Why unsaved edits keep a change to the files `touched` out of `dir`, if they do. New files don't
+/// count: git itself refuses when one would be written over.
+fn edit_blocker(dir: &str, touched: &[String]) -> Option<String> {
+    let now = sys::unsaved(dir);
+    let mut same: Vec<String> = now.edited.iter().chain(&now.staged).filter(|f| touched.contains(f)).cloned().collect();
+    same.sort();
+    same.dedup();
+    if !same.is_empty() {
+        return Some(format!("{} 파일에 저장하지 않은 수정이 있는데, 이번에 바뀔 파일과 겹쳐요. 총괄에게 이 수정을 정리해 달라고 한 뒤 다시 해주세요.", name_files(&same)));
+    }
+    // git won't merge or revert over anything staged, whichever file it is
+    (!now.staged.is_empty()).then(|| format!("{} 파일의 수정이 커밋 대기 중이라 진행할 수 없어요. 총괄에게 이 수정을 정리해 달라고 한 뒤 다시 해주세요.", name_files(&now.staged)))
+}
+
+/// The new files in `dir` that stand where one of `touched` would go, in plain words.
+fn new_file_blocker(dir: &str, touched: &[String]) -> Option<String> {
+    let new = sys::unsaved(dir).untracked;
+    let inway: Vec<String> = new.into_iter().filter(|f| touched.iter().any(|t| paths_clash(f, t))).collect();
+    (!inway.is_empty()).then(|| format!("{} 새 파일이 이번에 들어올 파일과 이름이 겹쳐요. 덮어쓰지 않고 그대로 두었어요. 총괄에게 이 파일을 정리해 달라고 한 뒤 다시 해주세요.", name_files(&inway)))
+}
+
+/// Why the team can't move to another branch: edits to tracked files would come along to it.
+/// New files don't count (git itself refuses when one would be written over).
+fn switch_blocker(dir: &str) -> Option<String> {
+    let now = sys::unsaved(dir);
+    let mut files: Vec<String> = now.edited.into_iter().chain(now.staged).collect();
+    files.sort();
+    files.dedup();
+    (!files.is_empty()).then(|| format!("{} 파일에 저장하지 않은 수정이 있어요. 팀원이 일을 마치거나 정리한 뒤 바꿔주세요.", name_files(&files)))
 }
 
 /// The newest unfinished follow-up of a card (directly or further down), if any.
@@ -6208,8 +6256,22 @@ fn merge_scope(repo: &str, into: &str, branch: &str) -> Result<(usize, usize), S
 /// How a merge of a card's branch ended. A conflict is taken back out, so the folder is as it was.
 enum Merge {
     Merged,
+    /// Something unsaved is in the way (why, in plain words); nothing was touched.
+    Blocked(String),
     Conflict,
     Failed(String),
+}
+
+/// `git_merge`, unless something unsaved in `dir` is in the way of the files the branch brings.
+fn apply_branch(dir: &str, into: &str, branch: &str) -> Merge {
+    let touched = sys::paths(dir, &["diff", "--name-only", "--no-renames", "-z", &format!("{into}...{branch}")]);
+    if let Some(why) = edit_blocker(dir, &touched) {
+        return Merge::Blocked(why);
+    }
+    match git_merge(dir, branch) {
+        Merge::Failed(e) => new_file_blocker(dir, &touched).map_or(Merge::Failed(e), Merge::Blocked),
+        done => done,
+    }
 }
 
 fn git_merge(dir: &str, branch: &str) -> Merge {
@@ -6235,9 +6297,13 @@ fn git_undo(dir: &str, sha: &str) -> Result<(), String> {
     if sys::git(dir, &["merge-base", "--is-ancestor", sha, "HEAD"]).is_err() {
         return Err("지금 작업에는 그 적용이 없어서 되돌릴 수 없어요".into());
     }
+    let touched = sys::paths(dir, &["diff", "--name-only", "--no-renames", "-z", &format!("{sha}^1"), sha]);
+    if let Some(why) = edit_blocker(dir, &touched) {
+        return Err(why);
+    }
     sys::git(dir, &["revert", "--no-edit", "-m", "1", sha]).map(|_| ()).map_err(|e| {
         if sys::git(dir, &["rev-parse", "-q", "--verify", "REVERT_HEAD"]).is_err() {
-            return format!("되돌리지 못했어요: {e}");
+            return new_file_blocker(dir, &touched).unwrap_or_else(|| format!("되돌리지 못했어요: {e}"));
         }
         match sys::git(dir, &["revert", "--abort"]) {
             Ok(_) => "그 뒤에 같은 곳이 또 바뀌어서 바로 되돌릴 수 없어요. 총괄에게 되돌려 달라고 말해 주세요.".into(),
@@ -6349,6 +6415,112 @@ mod merge_tests {
         assert!(git_undo(&dir, &sha).is_err());
         assert!(sys::changes(&dir).is_empty());
         assert_eq!(std::fs::read_to_string(std::path::Path::new(&dir).join("a.txt")).unwrap(), "later\n");
+    }
+
+    fn read(dir: &str, file: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(dir).join(file)).unwrap()
+    }
+
+    fn head(dir: &str) -> String {
+        sys::git(dir, &["rev-parse", "HEAD"]).unwrap()
+    }
+
+    fn blocked(m: Merge) -> String {
+        match m {
+            Merge::Blocked(why) => why,
+            _ => panic!("expected the merge to be blocked"),
+        }
+    }
+
+    #[test]
+    fn new_files_alone_do_not_block_applying_or_undoing() {
+        let (dir, team) = repo("new-files");
+        card(&dir, &team, "prism/t-6", "b.txt", "two\n");
+        std::fs::create_dir_all(std::path::Path::new(&dir).join("docs")).unwrap();
+        write(&dir, "docs/메모 하나.md", "memo\n");
+        assert!(matches!(apply_branch(&dir, &team, "prism/t-6"), Merge::Merged));
+        git_undo(&dir, &head(&dir)).unwrap();
+        assert_eq!(read(&dir, "docs/메모 하나.md"), "memo\n");
+        assert_eq!(switch_blocker(&dir), None);
+    }
+
+    #[test]
+    fn edit_to_another_file_does_not_block_and_is_kept() {
+        let (dir, team) = repo("other-edit");
+        write(&dir, "c.txt", "c\n");
+        sys::git(&dir, &["add", "-A"]).unwrap();
+        sys::git(&dir, &["commit", "-q", "-m", "c"]).unwrap();
+        card(&dir, &team, "prism/t-7", "b.txt", "two\n");
+        write(&dir, "c.txt", "mine\n");
+        assert!(matches!(apply_branch(&dir, &team, "prism/t-7"), Merge::Merged));
+        git_undo(&dir, &head(&dir)).unwrap();
+        assert_eq!(read(&dir, "c.txt"), "mine\n");
+    }
+
+    #[test]
+    fn conflict_keeps_an_unrelated_edit() {
+        let (dir, team) = repo("conflict-edit");
+        write(&dir, "c.txt", "c\n");
+        sys::git(&dir, &["add", "-A"]).unwrap();
+        sys::git(&dir, &["commit", "-q", "-m", "c"]).unwrap();
+        card(&dir, &team, "prism/t-8", "a.txt", "card\n");
+        write(&dir, "a.txt", "team\n");
+        sys::git(&dir, &["commit", "-q", "-am", "team edit"]).unwrap();
+        write(&dir, "c.txt", "mine\n");
+        assert!(matches!(apply_branch(&dir, &team, "prism/t-8"), Merge::Conflict));
+        assert_eq!(read(&dir, "a.txt"), "team\n");
+        assert_eq!(read(&dir, "c.txt"), "mine\n");
+    }
+
+    #[test]
+    fn edit_to_a_file_the_card_changes_blocks_and_names_it() {
+        let (dir, team) = repo("same-edit");
+        card(&dir, &team, "prism/t-9", "a.txt", "card\n");
+        write(&dir, "a.txt", "mine\n");
+        let before = head(&dir);
+        let why = blocked(apply_branch(&dir, &team, "prism/t-9"));
+        assert!(why.contains("'a.txt'") && why.contains("겹쳐요"), "{why}");
+        assert_eq!((head(&dir), read(&dir, "a.txt")), (before, "mine\n".into()));
+        assert!(switch_blocker(&dir).unwrap().contains("'a.txt'"));
+    }
+
+    #[test]
+    fn staged_edit_blocks_and_names_it() {
+        let (dir, team) = repo("staged");
+        card(&dir, &team, "prism/t-10", "b.txt", "two\n");
+        write(&dir, "a.txt", "mine\n");
+        sys::git(&dir, &["add", "a.txt"]).unwrap();
+        let why = blocked(apply_branch(&dir, &team, "prism/t-10"));
+        assert!(why.contains("'a.txt'") && why.contains("커밋 대기"), "{why}");
+    }
+
+    #[test]
+    fn new_file_the_card_would_write_over_is_left_and_named() {
+        let (dir, team) = repo("overwrite");
+        card(&dir, &team, "prism/t-11", "계획.md", "card\n");
+        write(&dir, "계획.md", "mine\n");
+        let before = head(&dir);
+        let why = blocked(apply_branch(&dir, &team, "prism/t-11"));
+        assert!(why.contains("'계획.md'") && why.contains("새 파일"), "{why}");
+        assert_eq!((head(&dir), read(&dir, "계획.md")), (before, "mine\n".into()));
+    }
+
+    #[test]
+    fn undo_is_blocked_by_an_edit_to_the_same_file() {
+        let (dir, team) = repo("undo-edit");
+        card(&dir, &team, "prism/t-12", "a.txt", "card\n");
+        assert!(matches!(apply_branch(&dir, &team, "prism/t-12"), Merge::Merged));
+        let sha = head(&dir);
+        write(&dir, "a.txt", "mine\n");
+        let why = git_undo(&dir, &sha).unwrap_err();
+        assert!(why.contains("'a.txt'"), "{why}");
+        assert_eq!((head(&dir), read(&dir, "a.txt")), (sha, "mine\n".into()));
+    }
+
+    #[test]
+    fn long_file_lists_are_cut_short() {
+        let files: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).to_vec();
+        assert_eq!(name_files(&files), "'a', 'b', 'c' 외 2개");
     }
 
     #[test]
