@@ -214,7 +214,7 @@ export function EnhancePanel() {
 
           {/* 지금 단계: 크게 보이는 그림 · 칭호 · +N */}
           <div className="flex flex-col items-center gap-2 rounded-2xl p-4 text-center" style={{ border: "1px solid var(--line)" }}>
-            <Preview url={levelUrl(coat, level)} max={160} />
+            <Preview url={levelUrl(coat, level)} max={112} />
             <span className="font-mono text-[13px] font-semibold">
               {coat.word} 고양이 · +{level}
             </span>
@@ -228,7 +228,7 @@ export function EnhancePanel() {
               <>
                 {/* 다음 단계 미리보기 */}
                 <div className="flex items-center gap-3 rounded-xl px-3 py-2" style={{ background: "var(--chip)" }}>
-                  <Preview url={levelUrl(coat, nextLevel)} max={72} />
+                  <Preview url={levelUrl(coat, nextLevel)} max={48} />
                   <div className="flex flex-col items-start gap-0.5 text-left">
                     <span className="text-[11.5px] text-ink-2">다음 +{nextLevel}{nextEvolve ? " · 진화!" : ""}</span>
                     <span className="text-[13px] font-semibold">{enhanceTitle(nextLevel)}</span>

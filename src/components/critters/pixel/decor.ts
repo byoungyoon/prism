@@ -287,8 +287,9 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
     layer: "front",
     paint: (a) => {
       // the plate follows the torso: narrower toward the belly, and it stops above the paws
-      const top = a.neck;
-      const bottom = a.maxY - 9;
+      // starts below the collar, so the mouth stays clear
+      const top = a.neck + 4;
+      const bottom = a.maxY - 7;
       const inside: Shape = a.side
         ? (x, y) => y >= top && y <= bottom && a.filled(x, y) && x >= a.minX + 3 && x <= a.cx + 4
         : (x, y) => y >= top && y <= bottom && a.filled(x, y) && Math.abs(x - a.cx) <= Math.max(7, 11 - (y - top) * 0.1);
@@ -297,7 +298,7 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
         inside,
         (x, y) => {
           if (y >= bottom - 1) return GOLD_D;
-          if (!a.side && y === top + 4 && Math.abs(x - a.cx) <= 1) return RED;
+          if (!a.side && y === top + 3 && Math.abs(x - a.cx) <= 1) return RED;
           if (a.side) return y < (top + bottom) / 2 ? STEEL_L : STEEL;
           const dx = x - a.cx;
           if (Math.abs(dx) < 1) return WHITE; // the ridge down the middle
