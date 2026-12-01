@@ -31,6 +31,47 @@ const theme: ITheme = {
   brightWhite: "#fbf6ef",
 };
 
+/**
+ * CLIs like Claude Code repaint by erasing the scrollback (`ESC[3J`) and printing everything again.
+ * xterm then drops a reader to the top and leaves them there, so put them back on the line they
+ * were reading once it has been printed again. Someone at the bottom keeps following by itself.
+ */
+function keepReadingPosition(term: Terminal, host: HTMLElement): () => void {
+  let line: number | null = null;
+  let timer: number | undefined;
+  const stop = () => {
+    window.clearTimeout(timer);
+    line = null;
+  };
+  const restore = () => {
+    if (line == null) return;
+    // past the end when the repaint came out shorter: xterm stops at the bottom and follows again
+    term.scrollToLine(line);
+    stop();
+  };
+  const erase = term.parser.registerCsiHandler({ final: "J" }, (params) => {
+    const { type, viewportY, baseY } = term.buffer.active;
+    if (params[0] === 3 && type === "normal" && (line != null || viewportY < baseY)) {
+      line ??= viewportY;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(restore, 1000);
+    }
+    return false; // xterm still does the erasing
+  });
+  const parsed = term.onWriteParsed(() => {
+    if (line != null && term.buffer.active.baseY >= line) restore();
+  });
+  // the reader moving by hand wins over putting them back
+  const hands = ["wheel", "pointerdown", "touchstart"] as const;
+  for (const e of hands) host.addEventListener(e, stop, { capture: true, passive: true });
+  return () => {
+    stop();
+    erase.dispose();
+    parsed.dispose();
+    for (const e of hands) host.removeEventListener(e, stop, { capture: true });
+  };
+}
+
 interface Props {
   /** Attach to an existing backend PTY (an agent). It keeps running after unmount. */
   ptyId?: number | null;
@@ -74,6 +115,7 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
       }
     }
     fit.fit();
+    const unkeep = keepReadingPosition(term, host);
 
     let id: number | undefined = ptyId ?? undefined;
     let detach: (() => void) | undefined;
@@ -105,6 +147,7 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
     return () => {
       disposed = true;
       observer.disconnect();
+      unkeep();
       input.dispose();
       resize.dispose();
       detach?.();
