@@ -386,6 +386,34 @@ export interface Prefs {
   coats?: Record<string, string>;
   /** 지어 준 고양이 이름 (키는 coats와 같다) */
   catNames?: Record<string, string>;
+  /** 고양이 강화 단계: 털색 id("grey" 등, "cat:" 없음) → 0~20. 없으면 0 */
+  enhance?: Record<string, number>;
+}
+
+/** 고양이 강화 확률표 한 줄 (Rust enhance_info). level은 지금 단계(+level → +level+1), success·destroy는 %. destroy는 전체 시도 기준 */
+export interface EnhanceRate {
+  level: number;
+  success: number;
+  destroy: number;
+}
+
+/** 고양이 강화 정보 (Rust enhance_info) */
+export interface EnhanceInfo {
+  price: number;
+  maxLevel: number;
+  rates: EnhanceRate[];
+}
+
+/** 강화 결과: 성공 · 실패(단계 유지) · 파괴(그 고양이 +0) */
+export type EnhanceOutcome = "success" | "fail" | "destroy";
+
+/** 강화 1회 결과 (Rust enhance_cat). coat는 털색 id, from·to는 강화 전후 단계 */
+export interface Enhanced {
+  coat: string;
+  outcome: EnhanceOutcome;
+  from: number;
+  to: number;
+  prefs: Prefs;
 }
 
 /** 토큰 말고 방금 받은 츄르 (Rust ChuruReward). streak는 출석일 때의 연속 일수 */
@@ -497,6 +525,10 @@ export const api = {
   gachaInfo: () => call<GachaInfo>("gacha_info"),
   /** 고양이 뽑기 1회: 결과와 새 prefs. 잔액 부족·다 모음이면 Korean reason으로 reject (차감 없음) */
   gachaPull: () => call<GachaPulled>("gacha_pull"),
+  /** 고양이 강화 확률표 (강화 가격·최고 단계·단계별 성공%·파괴%) */
+  enhanceInfo: () => call<EnhanceInfo>("enhance_info"),
+  /** 고양이 강화 1회 (coat = 털색 id, 예 "grey"). 없는 털색·12종 미수집·+20·츄르 부족이면 Korean reason으로 reject (차감 없음) */
+  enhanceCat: (coat: string) => call<Enhanced>("enhance_cat", { coat }),
   onPrefs: (fn: (p: Prefs) => void): Promise<UnlistenFn> => on<Prefs>("prefs", fn),
   /** 그날 첫 접속 보상 (이미 받았으면 null) */
   rewardAttend: () => call<ChuruReward | null>("reward_attend"),

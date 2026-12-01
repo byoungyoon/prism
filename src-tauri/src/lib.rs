@@ -271,6 +271,8 @@ pub fn run() {
             projects::prefs_set_cat_name,
             projects::gacha_pull,
             projects::gacha_info,
+            projects::enhance_cat,
+            projects::enhance_info,
             projects::reward_attend,
             projects::reward_gift,
             projects::reward_pet,
