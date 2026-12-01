@@ -1,18 +1,18 @@
-// Prism's own updates: check GitHub Releases at launch and every 6 hours; when there's a new
-// version, offer it in one click — download (signature-verified), install, restart. Teams keep
-// going across the restart: right before it every team and member's session is saved with a
-// "restarted for an update" mark, and on the next start they all come back to the same
-// conversations (the ones mid-work are told to carry on). Or the update waits until every team
-// is idle, and then installs itself.
-import { useEffect, useRef, useState } from "react";
+// Prism's own updates: check GitHub Releases at launch, every 30 minutes and when the window comes
+// back to the front (and from the settings button); when there's a new version, offer it in one
+// click — download (signature-verified), install, restart. Teams keep going across the restart:
+// right before it every team and member's session is saved with a "restarted for an update" mark,
+// and on the next start they all come back to the same conversations (the ones mid-work are told to
+// carry on). Or the update waits until every team is idle, and then installs itself.
+import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { check, type Update } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { isRemote } from "../lib/transport";
 import { api } from "../lib/api";
 import { isBusy, useApp } from "../store";
+import { CHECK_EVERY } from "../lib/updateCheck";
+import { updates, useUpdates } from "../lib/updates";
 
-const SIX_HOURS = 6 * 60 * 60 * 1000;
 /** how long every team must stay idle before a waiting update installs (a gap between turns isn't "done") */
 const IDLE_FOR = 20_000;
 
@@ -26,29 +26,30 @@ async function restartKeepingTeams() {
 if (import.meta.env.DEV && !isRemote) (window as unknown as { __prismRestart: () => Promise<void> }).__prismRestart = restartKeepingTeams;
 
 export function UpdateBanner() {
-  const [update, setUpdate] = useState<Update | null>(null);
+  const { update, dismissed } = useUpdates();
   const [progress, setProgress] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
-  const [later, setLater] = useState(false);
   // "일이 끝나면 업데이트": waiting for every team to go idle
   const [whenIdle, setWhenIdle] = useState(false);
   const busy = useApp((s) => Object.values(s.teams).filter((t) => isBusy(t)).length);
-  const installing = useRef(false);
 
   useEffect(() => {
     if (import.meta.env.DEV || isRemote) return; // dev builds aren't released; remote viewers update via the Mac
-    const look = () =>
-      void check()
-        .then((u) => u && setUpdate(u))
-        .catch(() => {}); // offline or no release yet: try again later
-    look();
-    const t = setInterval(look, SIX_HOURS);
-    return () => clearInterval(t);
+    void updates.check();
+    const t = setInterval(() => void updates.check(), CHECK_EVERY);
+    const onFocus = () => void updates.checkOnFocus();
+    window.addEventListener("focus", onFocus);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("focus", onFocus);
+    };
   }, []);
 
   const install = async () => {
-    if (!update || installing.current) return;
-    installing.current = true;
+    // read at call time: a newer version may have arrived while waiting for the teams
+    const { update, installing } = updates.getState();
+    if (!update || installing) return;
+    updates.setInstalling(true);
     setWhenIdle(false);
     setFailed(false);
     setProgress(0);
@@ -68,7 +69,7 @@ export function UpdateBanner() {
       setFailed(true);
       setProgress(null);
     }
-    installing.current = false;
+    updates.setInstalling(false);
   };
 
   // waiting for the teams: install once nobody has been working for a while
@@ -79,7 +80,7 @@ export function UpdateBanner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [whenIdle, busy]);
 
-  const show = update && !later;
+  const show = update && update.version !== dismissed;
   return (
     <AnimatePresence>
       {show && (
@@ -122,7 +123,7 @@ export function UpdateBanner() {
                 </span>
               )}
               <div className="flex flex-wrap items-center justify-end gap-2">
-                <button onClick={() => setLater(true)} className="min-h-8 rounded-full px-3 text-[12.5px] text-ink-2">
+                <button onClick={() => updates.dismiss()} className="min-h-8 rounded-full px-3 text-[12.5px] text-ink-2">
                   나중에
                 </button>
                 <button onClick={() => setWhenIdle(true)} className="min-h-8 rounded-full px-3 text-[12.5px]" style={{ border: "1px solid var(--amber)" }}>

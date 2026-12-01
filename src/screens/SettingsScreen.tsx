@@ -6,6 +6,8 @@ import { EffortPicker, ModelPicker } from "../components/ModelPicker";
 import { Bot, Briefcase, ChevronLeft, Tower } from "../components/icons";
 import { useShallow } from "zustand/react/shallow";
 import { isRemote } from "../lib/transport";
+import { updates, useUpdates } from "../lib/updates";
+import type { CheckResult } from "../lib/updateCheck";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -207,6 +209,41 @@ function WorkCopies({ projectId }: { projectId: string }) {
           {note && <span className="text-[12px] text-ink-2">{note}</span>}
         </>
       )}
+    </Card>
+  );
+}
+
+/** look for a new version right now; installing it is offered by the update banner */
+function AppUpdate() {
+  const { update } = useUpdates();
+  const [checking, setChecking] = useState(false);
+  const [result, setResult] = useState<CheckResult | null>(null);
+
+  const look = async () => {
+    setChecking(true);
+    setResult(null);
+    setResult(await updates.checkByHand());
+    setChecking(false);
+  };
+
+  return (
+    <Card
+      title="앱 업데이트"
+      aside={
+        <button disabled={checking} onClick={() => void look()} className="glass-soft min-h-9 rounded-full px-4 text-[13px] disabled:opacity-40">
+          {checking ? "확인 중…" : "업데이트 확인"}
+        </button>
+      }
+    >
+      <span role="status" className="text-[12px] leading-relaxed text-ink-2">
+        {result === "latest"
+          ? "최신 버전이에요."
+          : result === "failed"
+            ? "확인하지 못했어요. 인터넷 연결을 확인하고 다시 눌러주세요."
+            : result === "found" && update
+              ? `새 버전 ${update.version}이 나왔어요. 오른쪽 아래 알림에서 업데이트할 수 있어요.`
+              : "앱을 켤 때, 켜둔 동안 30분마다, 앱 창으로 돌아올 때 알아서 확인해요."}
+      </span>
     </Card>
   );
 }
@@ -431,6 +468,7 @@ export function SettingsScreen() {
         {/* the desktop app's own settings: a phone browser has no say over this computer's notifications */}
         {!isRemote && (
           <>
+            <AppUpdate />
             <Card title="허락이 필요할 때 알림" aside={<Switch on={askAlert} onChange={(on) => void setAlert("ask", on)} label="허락이 필요할 때 알림" />}>
               <span className="text-[12px] leading-relaxed text-ink-2">
                 팀원이 내 허락을 기다리면 컴퓨터 알림으로 알려줘요. 알림을 누르면 그 팀의 허락 칸이 열려요. 그 팀을 보고 있을 때는 알리지 않아요. 알림이 안 오면 컴퓨터의 시스템 설정 &rarr; 알림에서 Prism을 허용해 주세요.

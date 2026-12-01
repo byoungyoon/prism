@@ -1943,12 +1943,19 @@ mod auto_allow_tests {
 
     #[test]
     fn batch_text_keeps_one_request_as_before_and_lists_many() {
-        let one = super::permission_batch_text("W1", &[(12, "Bash".into(), "cargo test".into())]);
+        let one = super::permission_batch_text(&[(12, "W1".into(), "Bash".into(), "cargo test".into())]);
         assert_eq!(one, "[Prism 허락 요청 #12] W1: Bash cargo test\ndecide_permission(request_id: 12, decision: allow|deny|ask_user)");
-        let many = super::permission_batch_text("W1", &[(12, "Bash".into(), "cargo test".into()), (13, "Edit".into(), "src/a.rs".into())]);
+        let many = super::permission_batch_text(&[(12, "W1".into(), "Bash".into(), "cargo test".into()), (13, "W1".into(), "Edit".into(), "src/a.rs".into())]);
         assert!(many.starts_with("[Prism 허락 요청 #12, #13] W1이(가) 연달아 2건을 올렸어요:"), "{many}");
         assert!(many.contains("- #13 Edit src/a.rs"), "{many}");
         assert!(many.contains("decide_permission(request_ids: [12, 13], decision:"), "{many}");
+    }
+
+    #[test]
+    fn requests_from_several_members_of_one_boss_share_one_message() {
+        let text = super::permission_batch_text(&[(12, "W1".into(), "Bash".into(), "npm i".into()), (13, "W2".into(), "Edit".into(), "src/a.rs".into())]);
+        assert!(text.starts_with("[Prism 허락 요청 #12, #13] 팀원 여럿이 연달아 2건을 올렸어요:"), "{text}");
+        assert!(text.contains("- #12 W1 Bash npm i") && text.contains("- #13 W2 Edit src/a.rs"), "{text}");
     }
 }
 
@@ -1958,7 +1965,7 @@ pub enum PermWait {
     Wait(u64, tokio::sync::oneshot::Receiver<&'static str>),
 }
 
-/// Requests from the same member that arrive this close together reach the boss as one message.
+/// Requests to the same boss (from any of its members) that arrive this close together reach it as one message.
 const PERM_BATCH_MS: u64 = 2_000;
 
 /// A member counts as at work unless clocked out ("off") or finished ("done").
@@ -1966,7 +1973,7 @@ pub fn is_working(status: &str) -> bool {
     status != "off" && status != "done"
 }
 
-/// Permission request numbers held back per member ("project/member") until their window closes.
+/// Permission request numbers held back per boss ("project/boss") until their window closes.
 #[derive(Default)]
 struct PermBatches(HashMap<String, Vec<u64>>);
 
@@ -1984,15 +1991,20 @@ impl PermBatches {
     }
 }
 
-/// What the boss reads for one or more requests from one member: `(number, tool, detail)` each.
-fn permission_batch_text(name: &str, items: &[(u64, String, String)]) -> String {
+/// What the boss reads for one or more requests: `(number, member, tool, detail)` each.
+fn permission_batch_text(items: &[(u64, String, String, String)]) -> String {
     let ids: Vec<String> = items.iter().map(|(id, ..)| id.to_string()).collect();
-    if let [(id, tool, detail)] = items {
+    if let [(id, name, tool, detail)] = items {
         return format!("[Prism 허락 요청 #{id}] {name}: {tool} {}\ndecide_permission(request_id: {id}, decision: allow|deny|ask_user)", short(detail, 200));
     }
-    let lines: Vec<String> = items.iter().map(|(id, tool, detail)| format!("- #{id} {tool} {}", short(detail, 200))).collect();
+    let same = items.iter().all(|i| i.1 == items[0].1);
+    let who = if same { format!("{}이(가)", items[0].1) } else { "팀원 여럿이".to_string() };
+    let lines: Vec<String> = items
+        .iter()
+        .map(|(id, name, tool, detail)| if same { format!("- #{id} {tool} {}", short(detail, 200)) } else { format!("- #{id} {name} {tool} {}", short(detail, 200)) })
+        .collect();
     format!(
-        "[Prism 허락 요청 #{}] {name}이(가) 연달아 {}건을 올렸어요:\n{}\ndecide_permission(request_ids: [{}], decision: allow|deny|ask_user) — 같은 답이면 한 번에, 다르면 번호별로 나눠 부르세요.",
+        "[Prism 허락 요청 #{}] {who} 연달아 {}건을 올렸어요:\n{}\ndecide_permission(request_ids: [{}], decision: allow|deny|ask_user) — 같은 답이면 한 번에, 다르면 번호별로 나눠 부르세요.",
         ids.join(", #"),
         items.len(),
         lines.join("\n"),
@@ -2142,6 +2154,8 @@ pub struct TeamManager {
     restarts: Mutex<HashMap<String, u32>>,
     /// things the 총괄 couldn't be told because it was off, by project; handed over when it returns
     missed: Mutex<HashMap<String, Vec<String>>>,
+    /// facts for the 총괄 that need no answer (the user applied/undid a card): said with its next wake, not on their own
+    notes: Mutex<HashMap<String, Vec<String>>>,
     watchdog: std::sync::Once,
 }
 
@@ -2526,6 +2540,12 @@ fn stopped_because(reason: &str) -> String {
     if r.starts_with("문제가 생겨 멈췄어요") { r.to_string() } else { format!("문제가 생겨 멈췄어요: {r}") }
 }
 
+/// A worker's summary as the 총괄 gets it (longer ones are cut; the card keeps the whole text).
+const LEAD_SUMMARY_MAX: usize = 500;
+
+/// Facts held for the 총괄 until its next wake; older ones are dropped beyond this.
+const NOTES_KEEP: usize = 20;
+
 /// The 총괄's reply: a 'report' entry when the turn was started by workers' reports (tagged with
 /// their cards), otherwise a plain 'lead' line.
 fn say_reply(team: &mut Team, report: Option<Vec<String>>, text: String) {
@@ -2864,7 +2884,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -3492,25 +3512,29 @@ impl TeamManager {
         let cfg = team.project.team.clone();
         let a = team.agent(aid).cloned().ok_or("no agent")?;
         let task = a.task_id.as_deref().and_then(|t| team.tasks.iter().find(|x| x.id == t)).cloned();
-        let mut system = match a.role.as_str() {
-            "lead" => prompts::lead(cfg.managers.max > 0, cfg.auto_merge),
-            "mgr" => prompts::manager(task.as_ref().map(|t| t.id.as_str()).unwrap_or("?")),
-            _ => prompts::worker(),
-        };
         // what the user wrote down for every AI: shared, then this team's (latest saved, not the
         // copy the team clocked in with)
         let team_notes = self.app.try_state::<Projects>().and_then(|p| p.get(&team.project.id)).map(|p| p.knowledge).unwrap_or_default();
-        system += &prompts::knowledge(&crate::projects::shared_knowledge(&self.app), &team_notes);
-        // safe mode: the 총괄 works in a copy; it should describe that the way the user sees it
-        if let (Some(home), Some(work), "lead") = (team.home.as_deref(), team.branch.as_deref(), a.role.as_str()) {
-            system += &prompts::workspace(home, work);
-        }
+        let shared_notes = crate::projects::shared_knowledge(&self.app);
         // 총괄 and 팀장 may read every worker's folder (never write it): the workers' files live there
         let workers_dir = worktrees_dir(&team.project.path);
         let reads_workers = matches!(a.role.as_str(), "lead" | "mgr");
-        if reads_workers {
-            system += &prompts::team_files(&workers_dir.to_string_lossy(), &team.run);
-        }
+        let workers_dir_s = workers_dir.to_string_lossy().into_owned();
+        // safe mode: the 총괄 works in a copy; it should describe that the way the user sees it
+        let workspace = match (team.home.as_deref(), team.branch.as_deref()) {
+            (Some(home), Some(work)) if a.role == "lead" => Some((home, work)),
+            _ => None,
+        };
+        let system = prompts::system(&prompts::Scope {
+            role: &a.role,
+            can_use_managers: cfg.managers.max > 0,
+            auto_merge: cfg.auto_merge,
+            task_id: task.as_ref().map(|t| t.id.as_str()).unwrap_or("?"),
+            knowledge: (&shared_notes, &team_notes),
+            workspace,
+            workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
+            run: &team.run,
+        });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh
         let home = team.homes.get(&a.kind).cloned().flatten();
@@ -3521,6 +3545,13 @@ impl TeamManager {
             _ => true,
         });
         let session_id = resume.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // figcraft·deckcraft add a long tool list, so only members doing design or slide work get them:
+        // a 작업자 when its card (or its folder, for a resumed card) has such work; a 팀장·총괄 when
+        // any card of the team does, since they supervise all of them
+        let design_tools = match a.role.as_str() {
+            "worker" => task.as_ref().is_some_and(card_is_design) || !engine_files_of(Some(std::path::Path::new(&a.cwd)), &design_exts()).is_empty(),
+            _ => team.tasks.iter().any(card_is_design),
+        };
         // a fresh session gets its task card (and, for a reused 작업자, a line about its last card);
         // a resumed one already has it
         let handoff = team.agent_mut(aid).and_then(|x| x.handoff.take());
@@ -3550,6 +3581,7 @@ impl TeamManager {
             extra_read_roots: if reads_workers { vec![workers_dir.to_string_lossy().into_owned()] } else { vec![] },
             attach_dir: Some(attachments_dir(&team.project.path).to_string_lossy().into_owned()),
             home,
+            design_tools,
         })?;
 
         let env: Vec<(String, String)> = [("PRISM_AGENT".to_string(), aid.to_string()), ("PRISM_PROJECT".to_string(), pid.clone())]
@@ -4313,6 +4345,10 @@ impl TeamManager {
             return Err("총괄 대화를 새로 시작하는 중이에요. 잠시 뒤에 말해주세요.".into());
         }
         team.say("me", text.clone(), None);
+        let text = match self.take_notes(pid) {
+            Some(notes) => format!("{notes}\n\n{text}"),
+            None => text,
+        };
         // only "working" when someone actually took it — a lost session must not spin forever
         if !self.inject(team, "lead", text) {
             if let Some(a) = team.agent_mut("lead") {
@@ -4730,6 +4766,9 @@ impl TeamManager {
         let missed = self.missed.lock().unwrap().remove(&team.project.id).unwrap_or_default();
         let broken = crate::faults::broken_lines(&team.agents, &team.tasks);
         let mut out = vec![];
+        if let Some(notes) = self.take_notes(&team.project.id) {
+            out.push(notes);
+        }
         if !missed.is_empty() {
             out.push(format!("[꺼져 있는 동안 온 알림]\n{}", missed.join("\n\n")));
         }
@@ -4928,13 +4967,13 @@ impl TeamManager {
                 let boss_name = team.name_of(b);
                 team.log(format!("{name}이(가) {boss_name}에게 허락을 구한다: {tool} {}", short(&detail, 50)), None);
                 // the first request of a burst opens a short window; the boss hears about the whole burst at its end
-                if self.perm_batches.lock().unwrap().add(&format!("{pid}/{aid}"), id) {
+                if self.perm_batches.lock().unwrap().add(&format!("{pid}/{b}"), id) {
                     let app = self.app.clone();
-                    let (pid2, aid2) = (pid.to_string(), aid.to_string());
+                    let (pid2, boss2) = (pid.to_string(), b.clone());
                     std::thread::spawn(move || {
                         std::thread::sleep(std::time::Duration::from_millis(PERM_BATCH_MS));
                         if let Some(m) = app.try_state::<Arc<TeamManager>>() {
-                            m.flush_permission_batch(&pid2, &aid2);
+                            m.flush_permission_batch(&pid2, &boss2);
                         }
                     });
                 }
@@ -4971,6 +5010,30 @@ impl TeamManager {
         });
     }
 
+    /// A fact the 총괄 should know but needn't answer: it goes out with the 총괄's next wake instead of waking it.
+    fn note_lead(&self, pid: &str, fact: String) {
+        let mut notes = self.notes.lock().unwrap();
+        let list = notes.entry(pid.to_string()).or_default();
+        list.push(fact);
+        if list.len() > NOTES_KEEP {
+            list.remove(0);
+        }
+    }
+
+    /// The facts held for the 총괄, as one block (None when there are none). Taken: each goes out once.
+    fn take_notes(&self, pid: &str) -> Option<String> {
+        let list = self.notes.lock().unwrap().remove(pid).filter(|l| !l.is_empty())?;
+        Some(format!("[Prism 지난 알림] {}", list.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n")))
+    }
+
+    /// Puts the held facts in front of a bundle going to the 총괄.
+    fn with_notes(&self, pid: &str, mut out: crate::report_queue::Outgoing) -> crate::report_queue::Outgoing {
+        if let Some(notes) = self.take_notes(pid) {
+            out.message = format!("{}\n\n{notes}", out.message);
+        }
+        out
+    }
+
     /// Sends the 총괄 its held reports if it's time (see `ReportQueue`). True once none are held.
     fn flush_reports(&self, pid: &str) -> bool {
         let mut teams = self.teams.lock().unwrap();
@@ -4983,6 +5046,7 @@ impl TeamManager {
         let renewing = self.renewing.lock().unwrap().contains_key(pid);
         let due = self.report_queue.lock().unwrap().take_due(pid, now_ms(), busy, renewing);
         let Some(out) = due else { return !self.report_queue.lock().unwrap().waiting(pid) };
+        let out = self.with_notes(pid, out);
         let key = format!("{pid}/lead");
         if !out.cards.is_empty() {
             self.report_turns.lock().unwrap().insert(key, out.cards);
@@ -4997,8 +5061,8 @@ impl TeamManager {
     }
 
     /// Sends the boss the requests one member made in one window, as a single message (see `PermBatches`).
-    fn flush_permission_batch(&self, pid: &str, aid: &str) {
-        let ids = self.perm_batches.lock().unwrap().take(&format!("{pid}/{aid}"));
+    fn flush_permission_batch(&self, pid: &str, boss: &str) {
+        let ids = self.perm_batches.lock().unwrap().take(&format!("{pid}/{boss}"));
         if ids.is_empty() {
             return;
         }
@@ -5009,12 +5073,14 @@ impl TeamManager {
             .iter()
             .filter_map(|id| {
                 let p = team.chat.iter().find(|m| m.id == *id)?.permission.as_ref()?;
-                let boss = p.decider.clone()?;
-                p.answer.is_none().then(|| (*id, p.tool.clone(), p.detail.clone(), boss))
+                let decider = p.decider.clone()?;
+                (decider == boss && p.answer.is_none()).then(|| (*id, p.agent_id.clone(), p.tool.clone(), p.detail.clone()))
             })
             .collect();
-        let Some((_, _, _, boss)) = open.first().cloned() else { return };
-        let items: Vec<(u64, String, String)> = open.iter().map(|(id, tool, detail, _)| (*id, tool.clone(), detail.clone())).collect();
+        if open.is_empty() {
+            return;
+        }
+        let items: Vec<(u64, String, String, String)> = open.iter().map(|(id, aid, tool, detail)| (*id, team.name_of(aid), tool.clone(), detail.clone())).collect();
         if !self.drivers.lock().unwrap().contains_key(&format!("{pid}/{boss}")) {
             // the boss is no longer running: the user takes them
             let waiting: Vec<u64> = items.iter().map(|(id, ..)| *id).collect();
@@ -5024,9 +5090,9 @@ impl TeamManager {
             }
             return;
         }
-        let name = team.name_of(aid);
         self.permission_turns.lock().unwrap().insert(format!("{pid}/{boss}"));
-        self.inject(team, &boss, permission_batch_text(&name, &items));
+        let text = permission_batch_text(&items);
+        self.inject(team, boss, text);
         self.emit(team);
     }
 
@@ -5176,7 +5242,11 @@ impl TeamManager {
         let role = teams.get(pid).and_then(|t| t.agent(aid)).map(|a| a.role.clone()).unwrap_or_default();
         let can_mgr = teams.get(pid).map(|t| t.project.team.managers.max > 0).unwrap_or(false);
         drop(teams);
+        Self::prism_tools(&role, can_mgr)
+    }
 
+    /// The prism tools one role sees ("lead" | "mgr" | "worker"); nothing else is listed to it.
+    pub fn prism_tools(role: &str, can_mgr: bool) -> Vec<Value> {
         let strs = json!({ "type": "array", "items": { "type": "string" } });
         let to_enum: Vec<&str> = if role == "lead" && can_mgr { vec!["manager", "worker"] } else { vec!["worker"] };
         let delegate = json!({
@@ -5204,13 +5274,13 @@ impl TeamManager {
             "name": "report", "description": "맡은 작업 카드의 결과를 상위에 보고한다.",
             "inputSchema": { "type": "object", "properties": {
                 "status": { "type": "string", "enum": ["done", "failed"] },
-                "summary": { "type": "string", "description": "3줄 이내 요약. 첫 두 줄은 무엇이 바뀌었는지 개발을 모르는 사람도 알 수 있게" },
-                "check": { "type": "string", "enum": ["passed", "failed", "none"], "description": "테스트·빌드·타입 검사 결과. 돌리지 않았으면 none" },
-                "shots": { "type": "array", "items": { "type": "string" }, "description": "바뀐 화면을 찍은 이미지 파일 경로 (네 작업 폴더 안, 최대 4장). 화면이 안 바뀌었으면 생략" }
+                "summary": { "type": "string", "description": "3줄 이내. 첫 두 줄은 무엇이 바뀌었는지 쉬운 말로" },
+                "check": { "type": "string", "enum": ["passed", "failed", "none"], "description": "테스트·빌드 결과. 안 돌렸으면 none" },
+                "shots": { "type": "array", "items": { "type": "string" }, "description": "바뀐 화면 이미지 경로 (작업 폴더 안, 최대 4장)" }
             }, "required": ["status", "summary"] }
         });
         let progress = json!({
-            "name": "progress", "description": "맡은 작업 카드가 어디까지 됐는지 알린다. 사용자 화면의 진행 막대와 남은 시간에 바로 반영된다. 단계가 바뀔 때마다(파악 → 구현 → 테스트 → 마무리) 짧게 부르고, 한 단계가 길어지면 5분쯤마다 다시 부른다. 즉시 반환된다.",
+            "name": "progress", "description": "맡은 카드의 진행 상황을 알린다 (사용자 화면의 진행 막대·남은 시간에 반영). 즉시 반환된다.",
             "inputSchema": { "type": "object", "properties": {
                 "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "지금까지 된 정도 (0~100). 다 끝났을 때만 100" },
                 "note": { "type": "string", "description": "지금 하는 일 한마디, 쉬운 말로 (예: 화면 고치는 중)" }
@@ -5250,7 +5320,7 @@ impl TeamManager {
                 "reason": { "type": "string", "description": "한 줄 이유 (기록용)" }
             }, "required": ["decision"] }
         });
-        match role.as_str() {
+        match role {
             "lead" => vec![delegate, list, message, complete, restart, decide, approve],
             "mgr" => vec![delegate, list, message, complete, restart, report, progress, escalate, decide, approve],
             "worker" => vec![report, progress, escalate, approve],
@@ -5447,31 +5517,34 @@ impl TeamManager {
                 if let Some(parent) = me.parent_id.clone() {
                     let to_lead = team.agent(&parent).is_some_and(|a| a.role == "lead");
                     let auto = team.project.team.auto_merge && to_lead;
-                    let mut msg = format!("[Prism 보고] {tid} ({}) {}: {summary}", me.name, if ok { "완료" } else { "실패" });
+                    // the 총괄 gets a long summary cut short (the card keeps the whole one); the instruction after it is sent once per bundle
+                    let shown = if to_lead { short(&summary, LEAD_SUMMARY_MAX) } else { summary.clone() };
+                    let head = format!("[Prism 보고] {tid} ({}) {}: {shown}", me.name, if ok { "완료" } else { "실패" });
+                    let mut hint = String::new();
                     if closed {
-                        msg += " — 바뀐 파일이 없어 이미 완료 처리했어요. 적용하거나 complete_task 할 필요 없이 사용자에게 결과만 알려주세요.";
+                        hint += " — 바뀐 파일이 없어 이미 완료 처리했어요. 적용하거나 complete_task 할 필요 없이 사용자에게 결과만 알려주세요.";
                     } else if let Some(b) = branch {
                         if auto {
-                            msg += &format!(" — 브랜치 {b} 를 확인한 뒤 사용자에게 묻지 말고 팀 브랜치에 git merge 하고 complete_task(\"{tid}\")를 호출하세요. 충돌이나 검사 실패가 있을 때만 사용자에게 물어보세요.");
+                            hint += &format!(" — 브랜치 {b} 를 확인한 뒤 사용자에게 묻지 말고 팀 브랜치에 git merge 하고 complete_task(\"{tid}\")를 호출하세요. 충돌이나 검사 실패가 있을 때만 사용자에게 물어보세요.");
                         } else if to_lead {
-                            msg += " — 사용자가 보고 카드의 적용하기 버튼으로 적용할 거예요. 직접 git merge 하거나 complete_task 하지 말고, '적용할까요?'라고 묻지도 말고, 무엇이 바뀌었는지 1~2줄만 알려주세요.";
+                            hint += " — 사용자가 보고 카드의 적용하기 버튼으로 적용할 거예요. 직접 git merge 하거나 complete_task 하지 말고, '적용할까요?'라고 묻지도 말고, 무엇이 바뀌었는지 1~2줄만 알려주세요.";
                         } else {
-                            msg += &format!(" — 브랜치 {b} 를 확인·머지한 뒤 complete_task(\"{tid}\")를 호출하세요.");
+                            hint += &format!(" — 브랜치 {b} 를 확인·머지한 뒤 complete_task(\"{tid}\")를 호출하세요.");
                         }
                     } else if to_lead && !auto {
-                        msg += " — 확인 후 사용자에게 결과를 알려주세요. 완료 처리는 사용자가 해요.";
+                        hint += " — 확인 후 사용자에게 결과를 알려주세요. 완료 처리는 사용자가 해요.";
                     } else {
-                        msg += &format!(" — 확인 후 complete_task(\"{tid}\")를 호출하세요.");
+                        hint += &format!(" — 확인 후 complete_task(\"{tid}\")를 호출하세요.");
                     }
                     if to_lead {
                         // held a moment: reports arriving together reach the 총괄 as one message
-                        self.queue_report(&team.project.id, Report { task_id: tid.clone(), message: msg, tag: !closed });
+                        self.queue_report(&team.project.id, Report { task_id: tid.clone(), message: head, hint, tag: !closed });
                     } else {
                         if !closed {
                             self.report_turns.lock().unwrap().insert(format!("{}/{parent}", team.project.id), vec![tid.clone()]);
                         }
                         team.set_status(&parent, "work");
-                        self.inject(team, &parent, msg);
+                        self.inject(team, &parent, format!("{head}{hint}"));
                     }
                 }
                 "보고를 전달했어요. 이제 멈추고 기다리세요.".into()
@@ -5598,7 +5671,7 @@ impl TeamManager {
             t.updated_at = now_ms();
         }
         team.log(format!("사용자가 {tid}의 적용을 되돌렸다."), None);
-        self.inject(team, "lead", format!("[Prism 알림] 사용자가 적용했던 {tid}를 되돌렸어요. 이 알림에는 — 한 글자로만 답하세요."));
+        self.note_lead(&team.project.id, format!("사용자가 적용했던 {tid}를 되돌렸어요."));
         self.emit(team);
         Ok(())
     }
@@ -5639,7 +5712,7 @@ impl TeamManager {
                         let _ = self.finish_card(team, &id, format!("{id}는 {tid}와 함께 적용됐다."));
                     }
                 }
-                self.inject(team, "lead", format!("[Prism 알림] 사용자가 {tid}를 적용했어요. 이 알림에는 — 한 글자로만 답하세요."));
+                self.note_lead(&team.project.id, format!("사용자가 {tid}를 적용했어요."));
                 outcome("merged", "적용했어요".into())
             }
             Merge::Conflict => {
@@ -5666,7 +5739,7 @@ impl TeamManager {
             return Err("보고가 온 카드만 완료할 수 있어요".into());
         }
         self.finish_card(team, tid, format!("사용자가 {tid}를 완료 처리했다."))?;
-        self.inject(team, "lead", format!("[Prism 알림] 사용자가 {tid}를 완료 처리했어요(적용할 변경은 없었어요). 이 알림에는 — 한 글자로만 답하세요."));
+        self.note_lead(&team.project.id, format!("사용자가 {tid}를 완료 처리했어요(적용할 변경은 없었어요)."));
         self.emit(team);
         Ok(())
     }
@@ -6632,6 +6705,16 @@ const ENGINE_FILES_SKIP: &[&str] = &[".git", "node_modules", "target", ".prism",
 pub fn task_engine_files(teams: Teams<'_>, project_id: String, task_id: String, exts: Vec<String>) -> Result<Vec<EngineFile>, String> {
     let spot = teams.task_spot(&project_id, &task_id)?;
     Ok(engine_files_of(spot.worktree.as_deref(), &exts))
+}
+
+/// Whether a card is design or slide work (see `launch::is_design_work`).
+fn card_is_design(t: &Task) -> bool {
+    crate::launch::is_design_work(&format!("{} {} {} {}", t.title, t.goal, t.files.join(" "), t.done_when.join(" ")))
+}
+
+/// Design file types a 작업자 may already have in its folder (a resumed design card has no words to go by).
+fn design_exts() -> Vec<String> {
+    ["figcraft", "deckcraft", "pptx", "potx"].iter().map(|e| e.to_string()).collect()
 }
 
 fn engine_files_of(wt: Option<&std::path::Path>, exts: &[String]) -> Vec<EngineFile> {
@@ -7836,3 +7919,4 @@ mod history_tests {
         }
     }
 }
+

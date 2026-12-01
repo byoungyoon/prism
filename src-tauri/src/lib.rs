@@ -143,6 +143,22 @@ fn leave_saved_state() {
     PREPARED.store(true, Ordering::SeqCst);
 }
 
+/// The updater picks the download that matches the running build. An Intel build running under
+/// Rosetta on an Apple chip Mac asks for the Apple chip build instead, so updating switches over.
+fn updater_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R, tauri_plugin_updater::Config> {
+    let builder = tauri_plugin_updater::Builder::new();
+    match updater_target(sys::under_rosetta()) {
+        Some(target) => builder.target(target),
+        None => builder,
+    }
+    .build()
+}
+
+/// The `latest.json` platform to ask for; None keeps the updater's own choice.
+fn updater_target(under_rosetta: bool) -> Option<&'static str> {
+    under_rosetta.then_some("darwin-aarch64")
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // helper mode: stdio MCP bridge for agents that only speak stdio MCP (Antigravity)
@@ -159,7 +175,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(updater_plugin())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let handle = app.handle().clone();
@@ -378,7 +394,16 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::should_ask_quit;
+    use super::{should_ask_quit, updater_target};
+
+    #[test]
+    fn only_an_intel_build_under_rosetta_asks_for_the_apple_chip_update() {
+        assert_eq!(updater_target(true), Some("darwin-aarch64"));
+        assert_eq!(updater_target(false), None);
+        // a native build is never translated
+        #[cfg(target_arch = "aarch64")]
+        assert!(!crate::sys::under_rosetta());
+    }
 
     #[test]
     fn asks_only_when_members_are_working_and_the_setting_is_on() {

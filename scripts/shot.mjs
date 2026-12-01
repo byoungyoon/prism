@@ -258,7 +258,7 @@ function fakeApi(cmd, args, data) {
     case "gacha_info":
       return GACHA_INFO;
     case "gacha_pull": {
-      // 실제 뽑기 규칙을 흉내 낸다: 다 모았으면 거절, 잔액이 모자라면 거절, 아니면 250츄르 차감 (중복 환급 없음)
+      // 실제 뽑기 규칙을 흉내 낸다: 다 모았으면 거절, 잔액이 모자라면 거절, 아니면 25츄르 차감 (중복 환급 없음)
       const p = data.prefs;
       const owned = GACHA_INFO.cats.every((c) => p.owned.includes(`cat:${c.id}`));
       if (owned) throw new Error("고양이를 모두 모았어요. 더 뽑을 고양이가 없어요");

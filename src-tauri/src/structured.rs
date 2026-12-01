@@ -568,6 +568,18 @@ pub struct AcpSetup {
     pub resume: Option<String>,
 }
 
+impl AcpSetup {
+    /// The part of `session/new` and `session/load` that is the same for both: the system prompt
+    /// and the stdio MCP bridge. Sent once per session (not per turn).
+    fn session_params(&self) -> Value {
+        json!({
+            "cwd": self.cwd,
+            "mcpServers": [{ "name": "prism", "command": self.bridge.0, "args": self.bridge.1, "env": [] }],
+            "_meta": { "antigravity": { "systemPrompt": { "append": self.system }, "disabledTools": ["run_workflow"] } },
+        })
+    }
+}
+
 /// Blocks until the person answers an approval card; true = allow.
 pub type Ask = Arc<dyn Fn(String, Value) -> bool + Send + Sync>;
 
@@ -658,6 +670,7 @@ impl Acp {
             let mut new_session_id: Option<u64> = None;
             let mut set_model_id: Option<u64> = None;
             let mut loading = setup.resume.is_some(); // replayed history while loading: don't re-show it
+            let mut fell_back = false; // the saved session couldn't be loaded: a new one was made instead
             let mut text = String::new();
             let flush = |text: &mut String, me: &Acp| {
                 let t = text.trim().to_string();
@@ -697,6 +710,13 @@ impl Acp {
                                 flush(&mut text, &me); // whatever it had said still shows
                                 last_text.clear();
                                 me.finish(Some(why), true);
+                            } else if Some(id) == new_session_id && setup.resume.is_some() && !fell_back {
+                                // the saved conversation is gone (or can't be loaded): start a new one.
+                                // Messages already queued go to it; the first turn then runs without the old history.
+                                fell_back = true;
+                                loading = false;
+                                (me.sink)(Event::Text(format!("⚠ 이전 대화를 불러오지 못해 새 대화로 이어서 해요 ({msg})")));
+                                new_session_id = me.request("session/new", setup.session_params()).ok();
                             } else if id == init || Some(id) == new_session_id {
                                 // no session, so nothing could ever run: say why and stop the process
                                 (me.sink)(Event::TurnEnd { result: Some(format!("Antigravity를 시작하지 못했어요: {why}")), cost: None, error: true });
@@ -707,11 +727,7 @@ impl Acp {
                             continue;
                         }
                         if id == init {
-                            let mut params = json!({
-                                "cwd": setup.cwd,
-                                "mcpServers": [{ "name": "prism", "command": setup.bridge.0, "args": setup.bridge.1, "env": [] }],
-                                "_meta": { "antigravity": { "systemPrompt": { "append": setup.system }, "disabledTools": ["run_workflow"] } },
-                            });
+                            let mut params = setup.session_params();
                             let method = match &setup.resume {
                                 Some(sid) => {
                                     params["sessionId"] = json!(sid);
@@ -958,6 +974,37 @@ mod tests {
         let rx = run_fake(rest, no_ask());
         assert_eq!(next(&rx), "start");
         assert_eq!(next(&rx), "end:false:");
+    }
+
+    /// A saved session that can't be loaded (say, Antigravity lost it) must not end the agent:
+    /// a new session is made, and the message queued meanwhile goes to it.
+    #[test]
+    fn a_lost_saved_session_falls_back_to_a_new_one() {
+        let script = "read l; echo '{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}'\n\
+            read l; case \"$l\" in *'session/load'*) echo '{\"jsonrpc\":\"2.0\",\"id\":2,\"error\":{\"code\":-32002,\"message\":\"Resource not found\"}}';; *) exit 9;; esac\n\
+            read l; case \"$l\" in *'session/new'*) echo '{\"jsonrpc\":\"2.0\",\"id\":3,\"result\":{\"sessionId\":\"s2\"}}';; *) exit 9;; esac\n\
+            read l; case \"$l\" in *'\"sessionId\":\"s2\"'*) echo '{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"end_turn\"}}';; *) echo '{\"jsonrpc\":\"2.0\",\"id\":4,\"result\":{\"stopReason\":\"refusal\"}}';; esac\n\
+            read l";
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let sink: Sink = Arc::new(move |ev| {
+            let s = match ev {
+                Event::TurnStart => "start".to_string(),
+                Event::TurnEnd { result, error, .. } => format!("end:{error}:{}", result.unwrap_or_default()),
+                Event::Text(t) => format!("text:{t}"),
+                _ => return,
+            };
+            let _ = tx.lock().unwrap().send(s);
+        });
+        let spawn = Spawn { program: "sh".into(), args: vec!["-c".into(), script.into()], cwd: ".".into(), env: vec![] };
+        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: Some("gone".into()) };
+        let acp = Acp::start(spawn, setup, sink, no_ask()).unwrap();
+        acp.send("hi").unwrap();
+        let first = next(&rx);
+        assert!(first.starts_with("text:") && first.contains("새 대화"), "{first}");
+        assert_eq!(next(&rx), "start");
+        assert_eq!(next(&rx), "end:false:");
+        drop(acp);
     }
 }
 
