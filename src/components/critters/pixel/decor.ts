@@ -29,7 +29,6 @@ const FEATHER = "#f4f8ff";
 const FEATHER_D = "#b9cde8";
 const BONE = "#f3ead2";
 const DRAGON = "#5b2d7a";
-const DRAGON_L = "#b57ee0";
 const DRAGON_E = "#2a1240";
 const SCALE = "#2f8f7a";
 const FIRE_R = "#e8402a";
@@ -153,10 +152,10 @@ function spark(put: Put, x: number, y: number, big = false) {
  * `pal` maps the characters to colours ('.' is nothing). The character at (ax, ay) sits on the point (x, y)
  * (fine dots); `dir` -1 draws it mirrored (the other side of the cat).
  */
-function art(rows: string[], pal: Record<string, string>, at: { x: number; y: number; ax: number; ay: number; dir?: 1 | -1 }): Dot[] {
+function art(rows: string[], pal: Record<string, string>, at: { x: number; y: number; ax: number; ay: number; dir?: 1 | -1; ox?: number }): Dot[] {
   const out: Dot[] = [];
   const dir = at.dir ?? 1;
-  const cx = Math.round(at.x / K);
+  const cx = Math.round(at.x / K) + dir * (at.ox ?? 0);
   const cy = Math.round(at.y / K);
   rows.forEach((row, r) => {
     for (let c = 0; c < row.length; c++) {
@@ -170,17 +169,42 @@ function art(rows: string[], pal: Record<string, string>, at: { x: number; y: nu
   return out.filter(([x, y]) => x >= 0 && y >= 0);
 }
 
+/** is (x, y) inside the triangle p, q, r */
+function inTri(x: number, y: number, p: [number, number], q: [number, number], r: [number, number]): boolean {
+  const side = (a: [number, number], b: [number, number]) => (x - b[0]) * (a[1] - b[1]) - (a[0] - b[0]) * (y - b[1]);
+  const d1 = side(p, q);
+  const d2 = side(q, r);
+  const d3 = side(r, p);
+  return !((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0));
+}
+
+/** a colour `k` of the way from `a` to `b` (both #rrggbb) */
+function mixHex(a: string, b: string, k: number): string {
+  const pa = parseInt(a.slice(1), 16);
+  const pb = parseInt(b.slice(1), 16);
+  const ch = (s: number) => Math.round(((pa >> s) & 255) * (1 - k) + ((pb >> s) & 255) * k);
+  return "#" + [16, 8, 0].map((s) => ch(s).toString(16).padStart(2, "0")).join("");
+}
+
+/** brightness of a #rrggbb colour, 0 (black) to 1 (white) */
+function luminance(hex: string): number {
+  const n = parseInt(hex.slice(1), 16);
+  return (((n >> 16) & 255) * 0.3 + ((n >> 8) & 255) * 0.59 + (n & 255) * 0.11) / 255;
+}
+
 const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
-  // a gold collar round the neck (below the mouth), only on the fur
+  // a gold collar with a little bell under the chin (below the mouth), only on the fur
   collar: {
     layer: "front",
     paint: (a) =>
       dots(a, (put) => {
-        if (a.side) {
-          for (let x = a.cx - 8; x <= a.cx - 3; x++) for (const y of [a.neck + 2, a.neck + 3]) if (a.filled(x, y)) put(x, y, y === a.neck + 2 ? GOLD : GOLD_D);
-          return;
+        const n = a.side ? 5 : 9;
+        const x0 = Math.round(a.side ? a.cx - 8 : a.cx - n);
+        for (let x = x0; x <= x0 + 2 * n; x++) for (const y of [a.neck + 2, a.neck + 3]) if (a.filled(x, y)) put(x, y, y === a.neck + 2 ? GOLD : GOLD_D);
+        if (!a.side) {
+          put(Math.round(a.cx), a.neck + 4, GOLD_L);
+          put(Math.round(a.cx), a.neck + 5, GOLD);
         }
-        for (let x = a.cx - 9; x <= a.cx + 9; x++) for (const y of [a.neck + 2, a.neck + 3]) if (a.filled(x, y)) put(x, y, y === a.neck + 2 ? GOLD : GOLD_D);
       }),
   },
   // a red jewel on the chest
@@ -188,10 +212,8 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
     layer: "front",
     paint: (a) =>
       dots(a, (put) => {
-        const x = Math.round(a.side ? a.cx - 5 : a.cx);
-        put(x, a.neck + 6, RED);
-        put(x + 1, a.neck + 6, RED);
-        put(x, a.neck + 7, "#ffd6dc");
+        const x = Math.round(a.side ? a.cx - 5 : a.cx) - 1;
+        for (let dy = 0; dy < 4; dy++) for (let dx = 0; dx < 4; dx++) put(x + dx, a.neck + 6 + dy, dx < 2 && dy < 2 ? "#ffd6dc" : RED);
       }),
   },
   // a pale line of light just outside the outline
@@ -199,10 +221,13 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
     layer: "behind",
     paint: (a) =>
       dots(a, (put) => {
-        for (let y = a.minY - 2; y <= a.maxY + 2; y++)
-          for (let x = a.minX - 2; x <= a.maxX + 2; x++) {
+        // a band two fine dots wide round the outline, so it reads at double size
+        for (let y = a.minY - 3; y <= a.maxY + 3; y++)
+          for (let x = a.minX - 3; x <= a.maxX + 3; x++) {
             if (a.filled(x, y)) continue;
-            if (a.filled(x - 1, y) || a.filled(x + 1, y) || a.filled(x, y - 1) || a.filled(x, y + 1)) put(x, y, GLOW);
+            let near = false;
+            for (let dy = -2; dy <= 2 && !near; dy++) for (let dx = -2; dx <= 2 && !near; dx++) if (a.filled(x + dx, y + dy)) near = true;
+            if (near) put(x, y, GLOW);
           }
       }),
   },
@@ -224,16 +249,7 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
   crown: {
     layer: "front",
     paint: (a) =>
-      art(
-        [
-          "l..l.l.l..l",
-          "ll.lllll.ll",
-          "oggggRggggo",
-          "odddddddddo",
-        ],
-        { l: GOLD_L, g: GOLD, d: GOLD_D, R: RED, o: OUT },
-        { x: a.cx, y: a.hTop, ax: 5, ay: 3 },
-      ),
+      art(["l..l.l.l..l", "ll.lllll.ll", "oggggRggggo", "odddddddddo"], { l: GOLD_L, g: GOLD, d: GOLD_D, R: RED, o: OUT }, { x: a.cx, y: a.hTop, ax: 5, ay: 3 }),
   },
   // gold hoops in the ears
   earring: {
@@ -266,16 +282,28 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
       );
     },
   },
-  // a steel breastplate on the chest, with a gold ridge and a gold lower edge
+  // a steel breastplate that follows the body: a ridge down the middle, two tones, a gold belt, a red gem
   breastplate: {
     layer: "front",
     paint: (a) => {
-      const half = a.side ? 7 : 11;
-      const x0 = a.side ? a.cx - 6 : a.cx;
+      // the plate follows the torso: narrower toward the belly, and it stops above the paws
+      const top = a.neck;
+      const bottom = a.maxY - 9;
+      const inside: Shape = a.side
+        ? (x, y) => y >= top && y <= bottom && a.filled(x, y) && x >= a.minX + 3 && x <= a.cx + 4
+        : (x, y) => y >= top && y <= bottom && a.filled(x, y) && Math.abs(x - a.cx) <= Math.max(7, 11 - (y - top) * 0.1);
       return solid(
         a,
-        (x, y) => a.filled(x, y) && Math.abs(x - x0) <= half && y >= a.neck + 2 && y <= a.neck + 15,
-        (x, y) => (y >= a.neck + 14 ? GOLD_D : Math.abs(x - x0) <= 0 ? GOLD : STEEL),
+        inside,
+        (x, y) => {
+          if (y >= bottom - 1) return GOLD_D;
+          if (!a.side && y === top + 4 && Math.abs(x - a.cx) <= 1) return RED;
+          if (a.side) return y < (top + bottom) / 2 ? STEEL_L : STEEL;
+          const dx = x - a.cx;
+          if (Math.abs(dx) < 1) return WHITE; // the ridge down the middle
+          return dx < 0 ? STEEL_L : "#7d8798";
+        },
+        GOLD_D,
       );
     },
   },
@@ -291,107 +319,182 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
   cape: {
     layer: "behind",
     paint: (a) => {
+      // hangs behind the body and flares out at the hem, so it shows at both sides and below the feet
       const inside: Shape = (x, y) =>
         y >= a.neck + 5 &&
-        y <= a.maxY + 1 &&
-        (a.side ? x >= a.minX - 1 && x <= a.cx - 4 : Math.abs(x - a.cx) <= 15 - (y - a.neck) * 0.06);
-      return solid(a, inside, (_, y) => (y >= a.maxY - 2 ? CAPE_D : CAPE));
+        y <= a.maxY + 3 &&
+        (a.side ? x >= a.minX - 1 && x <= a.cx - 4 : Math.abs(x - a.cx) <= 12 + Math.max(0, y - (a.maxY - 8)) * 1.2);
+      return solid(a, inside, (_, y) => (y >= a.maxY - 1 ? CAPE_D : CAPE));
     },
   },
-  // a pair of feathered wings, from the shoulders up and out (drawn by hand, one per side)
+  // a pair of feathered wings, from the shoulders up and out: stepped layers of white feathers (drawn by hand)
   wings: {
     layer: "behind",
     paint: (a) => {
-      const rows = [
-        ".........oo....",
-        "......oofffo...",
-        "...oofffffffo..",
-        ".oofffdfffffffo",
-        "offfdfffffdfffo",
-        "ofdfffffdfffffo",
-        "offfdffffdffffo",
-        ".ofdfffdfffffo.",
-        "..offfdffffo...",
-        "...oofffffo....",
-        "....ooooo......",
+      // a fan of four feathers per side, from the shoulder out and up; each one a different length,
+      // so the layers step apart at the tips. Two tones: the root in shade, the rest in light.
+      const spec: [number, number][] = [
+        [10, 30],
+        [34, 36],
+        [58, 34],
+        [80, 26],
       ];
-      const pal = { o: OUT, f: FEATHER, d: FEATHER_D };
-      const root = { x: a.cx, y: a.neck + 6, ax: 2, ay: 10 };
-      return a.side ? art(rows, pal, { ...root, x: a.cx - 4 }) : [...art(rows, pal, root), ...art(rows, pal, { ...root, dir: -1 })];
+      type Quill = { shape: Shape; bx: number; by: number; len: number };
+      const fan = (d: 1 | -1, bx: number, by: number): Quill[] =>
+        spec.map(([deg, len]) => {
+          const r = (deg * Math.PI) / 180;
+          const tx = bx + d * len * Math.cos(r);
+          const ty = by - len * Math.sin(r);
+          const shape = tube([
+            [bx, by, 4.4],
+            [bx + (tx - bx) * 0.5, by + (ty - by) * 0.5, 3.6],
+            [tx, ty, 2.2],
+          ]);
+          return { shape, bx, by, len };
+        });
+      const sides: Quill[][] = a.side
+        ? [fan(-1, a.cx - 2, a.neck + 2)]
+        : [fan(-1, a.cx - 8, a.neck + 2), fan(1, a.cx + 8, a.neck + 2)];
+      return sides.flatMap((quills) => {
+        const all = any(...quills.map((q) => q.shape));
+        return solid(a, all, (x, y) => {
+          // the quill that covers this dot: shaded near its root, light toward the tip
+          for (const q of quills) if (q.shape(x, y)) return Math.hypot(x - q.bx, y - q.by) < q.len * 0.5 ? FEATHER_D : FEATHER;
+          return FEATHER;
+        });
+      });
     },
   },
-  // a mane of fur round the head (the cat's own fur, so the colour follows the coat)
+  // a mane of spiky fur round the head (the cat's own fur, so the colour follows the coat)
   mane: {
     layer: "behind",
     paint: (a) => {
-      const cy = a.hTop + 8;
+      const cx = a.cx;
+      const cy = a.hTop + 14;
+      const rx = 18;
+      const ry = 16;
       const inside: Shape = (x, y) => {
-        const dx = (x - a.cx) / 22;
-        const dy = (y - cy) / 18;
+        const dx = (x - cx) / rx;
+        const dy = (y - cy) / ry;
         const rho = Math.sqrt(dx * dx + dy * dy);
-        return rho >= 0.6 && rho <= 1 + 0.16 * Math.abs(Math.sin(Math.atan2(dy, dx) * 5));
+        if (rho < 0.75) return false;
+        const th = Math.atan2(dy, dx);
+        const u = (((th * 14) / (2 * Math.PI)) % 1 + 1) % 1; // fourteen sharp tufts round the face
+        const tooth = 1 - Math.abs(2 * u - 1); // 0 in the gap between two tufts, 1 at a tip
+        return rho <= 0.9 + 0.5 * tooth;
       };
-      return solid(a, inside, (x, y) => ((x + y) % 3 === 0 ? a.coat.side : a.coat.top));
+      // a shade darker than the head, so the tufts do not melt into a white face (or a black one)
+      const light = luminance(a.coat.top) < 0.25;
+      const deep = mixHex(a.coat.side, "#4a3c5a", 0.22);
+      const mid = mixHex(a.coat.top, "#4a3c5a", 0.14);
+      return solid(a, inside, (x, y) => ((x + y) % 3 === 0 ? deep : mid), light ? "#e8e0f0" : OUT);
     },
   },
-  // two more tails, swaying up behind (in the cat's tail colour)
+  // a fan of split tails swaying up behind, in the cat's tail colour, each one with a lighter tip
   tails: {
     layer: "behind",
     paint: (a) => {
-      const pts: [number, number, number][][] = a.side
-        ? [
-            [[a.minX + 2, a.maxY - 10, 2.4], [a.minX - 6, a.maxY - 22, 2], [a.minX - 4, a.maxY - 34, 1.4]],
-            [[a.minX + 4, a.maxY - 6, 2], [a.minX - 4, a.maxY - 14, 1.8], [a.minX - 12, a.maxY - 20, 1.2]],
-          ]
-        : [
-            [[a.minX + 2, a.maxY - 8, 2.4], [a.minX - 4, a.maxY - 16, 2], [a.minX - 8, a.maxY - 30, 1.4]],
-            [[a.maxX - 2, a.maxY - 8, 2.4], [a.maxX + 4, a.maxY - 16, 2], [a.maxX + 8, a.maxY - 30, 1.4]],
-          ];
-      return solid(a, any(...pts.map(tube)), () => a.coat.tail);
+      // four thin tails per side, spread like a fan from the rump: gaps between them, pale gold tips
+      const fan = (bx: number, by: number, d: -1 | 1): Dot[] => {
+        const spec: [number, number][] = [
+          [8, 30],
+          [24, 34],
+          [40, 30],
+          [56, 22],
+        ];
+        return spec.flatMap(([deg, len]) => {
+          const t = (deg * Math.PI) / 180;
+          const tx = bx + d * len * Math.cos(t);
+          const ty = by - len * Math.sin(t);
+          const mx = bx + d * len * Math.cos(t) * 0.6;
+          const my = by - len * Math.sin(t) * 0.6;
+          const body = solid(a, tube([[bx, by, 1.8], [mx, my, 1.5], [tx, ty, 0.9]]), () => a.coat.tail, OUT);
+          const tip = solid(a, tube([[mx, my, 1.5], [tx, ty, 0.9]]), () => GOLD_L, null);
+          return [...body, ...tip];
+        });
+      };
+      const base = a.side ? a.minX + 2 : a.cx;
+      const by = a.maxY - 4;
+      if (a.side) return [...fan(base, by, -1)];
+      return [...fan(a.cx - 10, by, -1), ...fan(a.cx + 10, by, 1)];
     },
   },
-  // two curved bone horns on the head
+  // two curved bone horns, one on each side of the head (never a hat)
   horns: {
     layer: "front",
     paint: (a) => {
-      const shapes: Shape = a.side
-        ? tube([[a.cx - 2, a.hTop + 2, 2.4], [a.cx - 4, a.hTop - 4, 1.8], [a.cx - 8, a.hTop - 10, 0.8]])
-        : any(
-            tube([[a.cx - 8, a.hTop + 2, 2.4], [a.cx - 12, a.hTop - 3, 1.8], [a.cx - 15, a.hTop - 9, 0.8]]),
-            tube([[a.cx + 8, a.hTop + 2, 2.4], [a.cx + 12, a.hTop - 3, 1.8], [a.cx + 15, a.hTop - 9, 0.8]]),
-          );
-      return solid(a, shapes, () => BONE);
+      // each horn leaves the side of the head, bends outward and curls up; the two never touch
+      const horn = (d: 1 | -1): Shape =>
+        tube([
+          [a.cx + d * 10, a.hTop + 6, 2.4],
+          [a.cx + d * 17, a.hTop + 1, 2],
+          [a.cx + d * 20, a.hTop - 5, 1.5],
+          [a.cx + d * 18, a.hTop - 12, 0.8],
+        ]);
+      const shapes: Shape = a.side ? tube([[a.cx - 2, a.hTop + 2, 2.6], [a.cx - 4, a.hTop - 4, 2], [a.cx - 8, a.hTop - 10, 1]]) : any(horn(-1), horn(1));
+      return solid(a, shapes, (_x, y) => (y < a.hTop - 3 ? "#fffaf0" : BONE));
     },
   },
-  // dragon wings: a leathery membrane with scalloped edges and bony ribs, drawn by hand (one per side)
+  // dragon wings: a leathery membrane with bony fingers, its outer tips burning orange (one per side)
   dragonwings: {
     layer: "behind",
     paint: (a) => {
-      const rows = [
-        "...........o......",
-        "..........orr.....",
-        "........oorrro....",
-        "......oorrrrrro...",
-        "....oorrrrrrrrro..",
-        "..oorrrrrrrrrrrro.",
-        ".oorrrrrrrrrrrrrro",
-        "oorrrrrrrrrrrrrrro",
-        ".oorrrrrrrrrrrrro.",
-        "..ooorrrrrrrrrro..",
-        "....oooorrroooo...",
-      ];
-      const pal = { o: DRAGON_E, r: DRAGON, l: DRAGON_L };
-      const root = { x: a.cx, y: a.neck + 6, ax: 1, ay: 10 };
-      return a.side ? art(rows, pal, { ...root, x: a.cx - 4 }) : [...art(rows, pal, root), ...art(rows, pal, { ...root, dir: -1 })];
+      // a big leathery wing per side: bony fingers out from the wrist, and the membrane between them
+      // scalloped (its outer edge dips in between two finger tips). Far from the wrist it burns orange.
+      const angles = [74, 46, 20];
+      const len = [34, 44, 40];
+      const sides = ([-1, 1] as const).map((d) => {
+        const bx = a.side ? a.cx - 4 : a.cx + d * 8;
+        const by = a.neck + 4;
+        const tips = angles.map((deg, i) => {
+          const r = (deg * Math.PI) / 180;
+          return [bx + d * len[i] * Math.cos(r), by - len[i] * Math.sin(r)] as [number, number];
+        });
+        const membrane: Shape = (x, y) => {
+          for (let i = 0; i < tips.length - 1; i++) {
+            const p = tips[i];
+            const q = tips[i + 1];
+            // the scallop: the middle of the outer edge is pulled in toward the wrist
+            const mx0 = (p[0] + q[0]) / 2;
+            const my0 = (p[1] + q[1]) / 2;
+            const mx = mx0 + (bx - mx0) * 0.3;
+            const my = my0 + (by - my0) * 0.3;
+            if (inTri(x, y, [bx, by], p, [mx, my]) || inTri(x, y, [bx, by], [mx, my], q)) return true;
+          }
+          return false;
+        };
+        const ribs = any(...tips.map((t) => tube([[bx, by, 1.2], [t[0], t[1], 0.9]])));
+        return { membrane, ribs, bx, by, d };
+      });
+      const all = any(...sides.map((s) => any(s.membrane, s.ribs)));
+      return solid(
+        a,
+        all,
+        (x, y) => {
+          const s = sides.find((q) => q.membrane(x, y) || q.ribs(x, y))!;
+          if (s.ribs(x, y)) return BONE;
+          const far = Math.hypot(x - s.bx, y - s.by) > 30;
+          return far ? ((x + y) % 2 ? FIRE : FIRE_L) : DRAGON;
+        },
+        DRAGON_E,
+      );
     },
   },
-  // dragon scales: a lattice of dark green dots on the body
+  // dragon scales: a lattice of green scales with a light edge on the body
   scales: {
     layer: "front",
     paint: (a) =>
       dots(a, (put) => {
-        for (let y = a.neck + 2; y <= a.maxY; y++)
-          for (let x = a.minX; x <= a.maxX; x++) if (a.filled(x, y) && y % 3 === 0 && (x + ((y >> 1) & 1) * 2) % 4 === 0) put(x, y, SCALE);
+        // rows of scales on the body: a dark edge line every third dot, a light spot in each scale
+        for (let y = a.neck + 2; y <= a.maxY - 8; y++)
+          for (let x = a.minX; x <= a.maxX; x++) {
+            if (!a.filled(x, y)) continue;
+            // not on the chest plate (the breastplate is worn over the chest): only on the bare sides and back
+            if (!a.side && y <= a.maxY - 9 && Math.abs(x - a.cx) <= 11) continue;
+            const off = ((y - a.neck) >> 2) % 2 ? 2 : 0;
+            if (y % 3 === 0) put(x, y, SCALE);
+            else if ((x + off) % 4 === 1 && y % 3 === 1) put(x, y, "#9ee6c8");
+          }
       }),
   },
   // flames curling up at the paws and the back
@@ -414,10 +517,10 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
           null,
         );
       return [
-        ...flame(a.minX - 3, a.maxY + 1, 4, 12),
-        ...flame(a.maxX + 3, a.maxY + 1, 4, 12),
-        ...flame(a.minX - 5, a.minY + 10, 3, 9),
-        ...flame(a.maxX + 5, a.minY + 8, 3, 9),
+        ...flame(a.minX - 3, a.maxY + 1, 5, 16),
+        ...flame(a.maxX + 3, a.maxY + 1, 5, 16),
+        ...flame(a.minX - 6, a.minY + 12, 4, 12),
+        ...flame(a.maxX + 6, a.minY + 10, 4, 12),
       ];
     },
   },
@@ -435,32 +538,47 @@ const PAINT: Record<string, { layer: "behind" | "front"; paint: Paint }> = {
       ];
     },
   },
-  // a galaxy: a golden aura and a band of stars round the whole cat
+  // a galaxy: a closed golden aura and a band of stars round the whole cat, kept inside the frame
   cosmos: {
     layer: "behind",
     paint: (a) => {
-      const cx = (a.minX + a.maxX) / 2;
-      const rx = (a.maxX - a.minX) / 2 + 14;
-      const ry = (a.maxY - a.minY) / 2 + 12;
-      const aura: Shape = (x, y) => ell(cx, a.mid, rx, ry)(x, y) && !ell(cx, a.mid, rx - 3, ry - 3)(x, y);
-      const band: Shape = (x, y) => ell(cx, a.mid, rx + 6, ry + 5)(x, y) && !ell(cx, a.mid, rx + 3, ry + 2)(x, y);
+      // a closed ring centred on the frame, so it is never cut off by the frame's edges
+      const cx = a.W / 2;
+      const cy = a.H / 2;
+      const ry0 = Math.min(cy - 3, a.H - 3 - cy);
+      const rx0 = Math.min(cx - 3, a.W - 3 - cx);
+      const aura: Shape = (x, y) => ell(cx, cy, rx0, ry0)(x, y) && !ell(cx, cy, rx0 - 3, ry0 - 3)(x, y);
+      const band: Shape = (x, y) => ell(cx, cy, rx0 - 1, ry0 - 1)(x, y) && !ell(cx, cy, rx0 - 4, ry0 - 4)(x, y);
       return [
         ...solid(a, aura, () => AURA_GOLD, null),
         ...solid(a, band, (x, y) => ((x * 7 + y * 13) % 11 === 0 ? STAR : (x + y) % 2 ? GALAXY : GALAXY_L), null),
       ];
     },
   },
-  // four stars circling the cat on an orbit
+  // star-spangled fur: a scatter of bright star dots over the body (never on the face)
+  starfur: {
+    layer: "front",
+    paint: (a) =>
+      dots(a, (put) => {
+        for (let y = a.neck + 3; y <= a.maxY - 3; y++)
+          for (let x = a.minX; x <= a.maxX; x++) {
+            if (!a.filled(x, y) || a.filled(x, y - 1) === false) continue;
+            if ((x * 5 + y * 3) % 13 === 0) put(x, y, STAR);
+          }
+      }),
+  },
+  // four stars circling the cat on an orbit, inside the frame
   orbit: {
     layer: "front",
     paint: (a) =>
       dots(a, (put) => {
-        const rx = (a.maxX - a.minX) / 2 + 10;
-        const ry = (a.maxY - a.minY) / 2 + 8;
         const cx = (a.minX + a.maxX) / 2;
+        const cy = (a.minY + a.maxY) / 2;
+        const rx = Math.min(cx - 6, a.W - 6 - cx, (a.maxX - a.minX) / 2 + 10);
+        const ry = Math.min(cy - 6, a.H - 6 - cy, (a.maxY - a.minY) / 2 + 8);
         for (const deg of [30, 150, 250, 320]) {
           const r = (deg * Math.PI) / 180;
-          spark(put, cx + rx * Math.cos(r), a.mid + ry * Math.sin(r), true);
+          spark(put, cx + rx * Math.cos(r), cy + ry * Math.sin(r), true);
         }
       }),
   },
