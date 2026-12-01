@@ -5,7 +5,7 @@ import { memo, useEffect, useState, type CSSProperties } from "react";
 import type { Agent, Role, Task } from "../../lib/api";
 import { FH, FW, K, type Row } from "./pixel/art";
 import { WALK_FRAMES } from "./pixel/walk";
-import { catName, coatKey, coatOf } from "./pixel/coats";
+import { catName, coatKey, coatOf, enhanceLevelOf } from "./pixel/coats";
 import type { Feel } from "./pixel/faces";
 import { strip } from "./pixel/render";
 import { critterState, POSE_OF, STATE_WORD, type CritterState, type Pose } from "./state";
@@ -119,7 +119,7 @@ function PixelCat({ name, role, state, pose, size, flip, dir, label, className, 
   const row: Row = pose === "walk" ? (dir ?? "side") : MOTION[pose].row;
   const m = pose === "walk" && row === "side" ? SIDE_WALK : MOTION[pose];
   const feel = feelOf(state, name);
-  const { url, n, ms } = useDecoded(strip(coat, row, m.frames, feel), m.frames.length, m.ms);
+  const { url, n, ms } = useDecoded(strip(coat, row, m.frames, feel, enhanceLevelOf(coat.id)), m.frames.length, m.ms);
   // whole pixels only: each dot of the drawing is s × s screen pixels. `size` is how tall the cat
   // should look; the drawn cat is about 20 of the frame's FH dots (the rest is room for the signs)
   const s = Math.max(1, Math.round(size / 20));
