@@ -3,6 +3,25 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// ── CPU ───────────────────────────────────────────────
+
+/// Is this an Intel build translated by Rosetta on an Apple chip Mac?
+pub fn under_rosetta() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn sysctlbyname(name: *const std::ffi::c_char, old: *mut std::ffi::c_void, old_len: *mut usize, new: *mut std::ffi::c_void, new_len: usize) -> std::ffi::c_int;
+        }
+        let mut translated: std::ffi::c_int = 0;
+        let mut len = std::mem::size_of_val(&translated);
+        // fails on Macs without Rosetta (the name doesn't exist there): not translated
+        let ok = unsafe { sysctlbyname(c"sysctl.proc_translated".as_ptr(), (&raw mut translated).cast(), &mut len, std::ptr::null_mut(), 0) } == 0;
+        return ok && translated == 1;
+    }
+    #[allow(unreachable_code)]
+    false
+}
+
 // ── PATH ──────────────────────────────────────────────
 //
 // GUI apps start with a minimal PATH, and tools installed while Prism runs (Git, Claude Code, …)
