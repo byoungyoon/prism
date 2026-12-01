@@ -274,7 +274,7 @@ export function EnhanceStage({ coat, from, res, reduce, onClose }: { coat: Coat;
       exit={{ opacity: 0 }}
     >
       {/* 어둠: 긴장 때부터 어두워지고, +20 성공은 한 번 완전히 암전한다 */}
-      <motion.div aria-hidden="true" className="absolute inset-0 bg-black" initial={{ opacity: 0 }} animate={{ opacity: legend && showResult ? [0.85, 1, 0.9] : 0.85 }} transition={{ duration: 0.4 }} />
+      <motion.div aria-hidden="true" className="absolute inset-0 bg-black" initial={{ opacity: 0 }} animate={{ opacity: legend && showResult ? [0.94, 1, 0.96] : 0.94 }} transition={{ duration: 0.4 }} />
 
       {/* 번쩍임: 성공은 하얗게 한 번, 파괴는 빨갛게 두 번 (초당 3번을 넘지 않게) */}
       {motionOn && outcome === "success" && (

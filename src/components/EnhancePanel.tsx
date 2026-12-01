@@ -19,7 +19,7 @@ type Run = { coat: Coat; from: number; res: Enhanced | null };
 function Preview({ url, max }: { url: string; max: number }) {
   return (
     <span className="flex items-center justify-center rounded-[16px]" style={{ width: max + 24, height: max + 24, background: "var(--chip)" }}>
-      <img src={url} alt="" draggable={false} className="max-h-full max-w-full object-contain" style={{ width: "auto", height: "auto", maxWidth: max, maxHeight: max, imageRendering: "pixelated" }} />
+      <img src={url} alt="" draggable={false} className="object-contain" style={{ width: max, height: max, imageRendering: "pixelated" }} />
     </span>
   );
 }
