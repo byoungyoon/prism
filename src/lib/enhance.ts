@@ -54,7 +54,7 @@ export const ENHANCE_DECOR: readonly (readonly string[])[] = [
   ["scales"], // +17 비늘
   ["fire"], // +18 불꽃
   ["halo"], // +19 고리
-  ["cosmos", "orbit"], // +20 은하와 궤도별
+  ["cosmos", "starfur", "orbit"], // +20 은하 고리, 별빛 무늬, 궤도별
 ];
 
 /** 강화 단계를 0..ENHANCE_MAX 정수로 맞춘다 */
