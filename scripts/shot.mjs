@@ -19,7 +19,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildScenario, SCENARIO_NAMES, GACHA_INFO, dashMock } from "./shot/scenarios.mjs";
+import { buildScenario, SCENARIO_NAMES, GACHA_INFO, ENHANCE_INFO, dashMock } from "./shot/scenarios.mjs";
 import { PERF_INIT, runPerf } from "./shot/perf.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -66,6 +66,16 @@ const SCREENS = {
   "shop-new": "뽑기 결과: 새 고양이 (-s gacha --wait 2600)",
   "shop-dup": "뽑기 결과: 이미 가진 고양이 (-s gacha-dup --wait 2600)",
   "shop-earn": "상점 '츄르 받는 법' 탭",
+  "shop-enhance-locked": "강화 탭 잠금: 12종 중 일부만 모은 상태 (-s enhance-locked)",
+  "shop-enhance": "강화 탭: 열림, 고양이 고르기·지금 단계 그림·다음 단계·확률 (-s enhance)",
+  "shop-enhance-tension": "강화하기를 누른 직후: 어두워지고 고양이가 떨리고 빛 알갱이가 모이는 중 (-s enhance --wait 700)",
+  "shop-enhance-success": "강화 성공(일반 +4): 번쩍임·빛기둥·파티클·칭호가 찍히는 중 (-s enhance --wait 1100)",
+  "shop-enhance-evolve": "진화 성공(+7 → +8): 하얗게 빛나며 모습이 바뀌는 중 (-s enhance-evolve --wait 2000)",
+  "shop-enhance-legend": "전설 성공(+19 → +20): 암전 뒤 금빛 폭발·회전 광선·파티클 비 (-s enhance-legend --wait 1300)",
+  "shop-enhance-fail": "실패(+9 그대로): 회색으로 쿵, 금 가는 효과, '실패…' 흔들림 (-s enhance-fail --wait 1000)",
+  "shop-enhance-destroy": "파괴(+13 → +0): 빨갛게 번쩍, 그림 조각이 흩어지는 중 (-s enhance-destroy --wait 900)",
+  "shop-enhance-done": "강화 결과를 닫은 뒤: 단계와 칭호가 반영된 강화 탭 (-s enhance --wait 2600)",
+  "office-enhance": "사무실·휴게실: 강화 단계가 고양이 그림에 반영된 모습 (-s enhance-office)",
   reward: "츄르를 받은 순간: 잔액 옆에 '+N 출석' 표시",
   gift: "업데이트 보상을 받은 순간: 잔액 옆 '+250 업데이트 보상'과 안내 문구",
   arrange: "꾸민 휴게실: 소품 몇 개를 마우스로 끌어다 옮긴 모습",
@@ -231,6 +241,19 @@ function fakeApi(cmd, args, data) {
     case "task_merge_check": {
       const files = data.results?.[args.taskId]?.files.length;
       return files ? { into: "main", commits: 1, files } : null;
+    }
+    case "enhance_info":
+      return ENHANCE_INFO;
+    case "enhance_cat": {
+      // 실제 규칙을 흉내 낸다: 잔액이 모자라면 거절, 아니면 20츄르 차감. 결과(성공·실패·파괴)는 시나리오의 enhanceNext
+      const p = data.prefs;
+      const from = p.enhance?.[args.coat] ?? 0;
+      if (from >= ENHANCE_INFO.maxLevel) throw new Error("이미 최고 단계예요");
+      if (p.churu < ENHANCE_INFO.price) throw new Error(`츄르가 ${ENHANCE_INFO.price - p.churu}개 모자라요 (강화 ${ENHANCE_INFO.price}츄르, 있는 츄르 ${p.churu}개)`);
+      const outcome = data.enhanceNext ?? "success";
+      const to = outcome === "success" ? from + 1 : outcome === "destroy" ? 0 : from;
+      data.prefs = { ...p, churu: p.churu - ENHANCE_INFO.price, enhance: { ...p.enhance, [args.coat]: to } };
+      return { coat: args.coat, outcome, from, to, prefs: data.prefs };
     }
     case "gacha_info":
       return GACHA_INFO;
@@ -645,6 +668,16 @@ async function openScreen(page, screen, o, data) {
     // 뽑기 연출: 버튼을 누른 뒤 --wait 만큼 기다렸다 찍는다 (흔들리는 중은 짧게, 결과는 연출이 끝난 뒤)
     if (screen === "shop-earn") await page.getByRole("tab", { name: "츄르 받는 법" }).click();
     if (["shop-roll", "shop-new", "shop-dup"].includes(screen)) await page.getByRole("button", { name: /고양이 뽑기/ }).click();
+    if (screen.startsWith("shop-enhance")) {
+      // 강화 탭을 열고, 연출 화면은 '강화하기'를 누른다 (--wait 뒤에 찍는다). 결과를 닫은 뒤 화면은 shop-enhance-done
+      await page.getByRole("tab", { name: /^강화/ }).click();
+      if (!["shop-enhance", "shop-enhance-locked"].includes(screen)) await page.getByRole("button", { name: /^강화하기/ }).click();
+      if (screen === "shop-enhance-done") {
+        await page.waitForTimeout(o.wait);
+        await page.getByRole("button", { name: "확인", exact: true }).click();
+        await page.getByRole("dialog", { name: "고양이 강화" }).waitFor({ state: "detached", timeout: 5000 }).catch(() => {});
+      }
+    }
   }
   if (screen === "reward") await page.evaluate(() => window.__app.getState().showReward({ kind: "attend", amount: 80, streak: 7 }));
   if (screen === "gift") {
