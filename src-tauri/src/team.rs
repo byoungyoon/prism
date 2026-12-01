@@ -3492,25 +3492,29 @@ impl TeamManager {
         let cfg = team.project.team.clone();
         let a = team.agent(aid).cloned().ok_or("no agent")?;
         let task = a.task_id.as_deref().and_then(|t| team.tasks.iter().find(|x| x.id == t)).cloned();
-        let mut system = match a.role.as_str() {
-            "lead" => prompts::lead(cfg.managers.max > 0, cfg.auto_merge),
-            "mgr" => prompts::manager(task.as_ref().map(|t| t.id.as_str()).unwrap_or("?")),
-            _ => prompts::worker(),
-        };
         // what the user wrote down for every AI: shared, then this team's (latest saved, not the
         // copy the team clocked in with)
         let team_notes = self.app.try_state::<Projects>().and_then(|p| p.get(&team.project.id)).map(|p| p.knowledge).unwrap_or_default();
-        system += &prompts::knowledge(&crate::projects::shared_knowledge(&self.app), &team_notes);
-        // safe mode: the 총괄 works in a copy; it should describe that the way the user sees it
-        if let (Some(home), Some(work), "lead") = (team.home.as_deref(), team.branch.as_deref(), a.role.as_str()) {
-            system += &prompts::workspace(home, work);
-        }
+        let shared_notes = crate::projects::shared_knowledge(&self.app);
         // 총괄 and 팀장 may read every worker's folder (never write it): the workers' files live there
         let workers_dir = worktrees_dir(&team.project.path);
         let reads_workers = matches!(a.role.as_str(), "lead" | "mgr");
-        if reads_workers {
-            system += &prompts::team_files(&workers_dir.to_string_lossy(), &team.run);
-        }
+        let workers_dir_s = workers_dir.to_string_lossy().into_owned();
+        // safe mode: the 총괄 works in a copy; it should describe that the way the user sees it
+        let workspace = match (team.home.as_deref(), team.branch.as_deref()) {
+            (Some(home), Some(work)) if a.role == "lead" => Some((home, work)),
+            _ => None,
+        };
+        let system = prompts::system(&prompts::Scope {
+            role: &a.role,
+            can_use_managers: cfg.managers.max > 0,
+            auto_merge: cfg.auto_merge,
+            task_id: task.as_ref().map(|t| t.id.as_str()).unwrap_or("?"),
+            knowledge: (&shared_notes, &team_notes),
+            workspace,
+            workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
+            run: &team.run,
+        });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh
         let home = team.homes.get(&a.kind).cloned().flatten();
@@ -3521,6 +3525,13 @@ impl TeamManager {
             _ => true,
         });
         let session_id = resume.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        // figcraft·deckcraft add a long tool list, so only members doing design or slide work get them:
+        // a 작업자 when its card (or its folder, for a resumed card) has such work; a 팀장·총괄 when
+        // any card of the team does, since they supervise all of them
+        let design_tools = match a.role.as_str() {
+            "worker" => task.as_ref().is_some_and(card_is_design) || !engine_files_of(Some(std::path::Path::new(&a.cwd)), &design_exts()).is_empty(),
+            _ => team.tasks.iter().any(card_is_design),
+        };
         // a fresh session gets its task card (and, for a reused 작업자, a line about its last card);
         // a resumed one already has it
         let handoff = team.agent_mut(aid).and_then(|x| x.handoff.take());
@@ -3550,6 +3561,7 @@ impl TeamManager {
             extra_read_roots: if reads_workers { vec![workers_dir.to_string_lossy().into_owned()] } else { vec![] },
             attach_dir: Some(attachments_dir(&team.project.path).to_string_lossy().into_owned()),
             home,
+            design_tools,
         })?;
 
         let env: Vec<(String, String)> = [("PRISM_AGENT".to_string(), aid.to_string()), ("PRISM_PROJECT".to_string(), pid.clone())]
@@ -5176,7 +5188,11 @@ impl TeamManager {
         let role = teams.get(pid).and_then(|t| t.agent(aid)).map(|a| a.role.clone()).unwrap_or_default();
         let can_mgr = teams.get(pid).map(|t| t.project.team.managers.max > 0).unwrap_or(false);
         drop(teams);
+        Self::prism_tools(&role, can_mgr)
+    }
 
+    /// The prism tools one role sees ("lead" | "mgr" | "worker"); nothing else is listed to it.
+    pub fn prism_tools(role: &str, can_mgr: bool) -> Vec<Value> {
         let strs = json!({ "type": "array", "items": { "type": "string" } });
         let to_enum: Vec<&str> = if role == "lead" && can_mgr { vec!["manager", "worker"] } else { vec!["worker"] };
         let delegate = json!({
@@ -5204,13 +5220,13 @@ impl TeamManager {
             "name": "report", "description": "맡은 작업 카드의 결과를 상위에 보고한다.",
             "inputSchema": { "type": "object", "properties": {
                 "status": { "type": "string", "enum": ["done", "failed"] },
-                "summary": { "type": "string", "description": "3줄 이내 요약. 첫 두 줄은 무엇이 바뀌었는지 개발을 모르는 사람도 알 수 있게" },
-                "check": { "type": "string", "enum": ["passed", "failed", "none"], "description": "테스트·빌드·타입 검사 결과. 돌리지 않았으면 none" },
-                "shots": { "type": "array", "items": { "type": "string" }, "description": "바뀐 화면을 찍은 이미지 파일 경로 (네 작업 폴더 안, 최대 4장). 화면이 안 바뀌었으면 생략" }
+                "summary": { "type": "string", "description": "3줄 이내. 첫 두 줄은 무엇이 바뀌었는지 쉬운 말로" },
+                "check": { "type": "string", "enum": ["passed", "failed", "none"], "description": "테스트·빌드 결과. 안 돌렸으면 none" },
+                "shots": { "type": "array", "items": { "type": "string" }, "description": "바뀐 화면 이미지 경로 (작업 폴더 안, 최대 4장)" }
             }, "required": ["status", "summary"] }
         });
         let progress = json!({
-            "name": "progress", "description": "맡은 작업 카드가 어디까지 됐는지 알린다. 사용자 화면의 진행 막대와 남은 시간에 바로 반영된다. 단계가 바뀔 때마다(파악 → 구현 → 테스트 → 마무리) 짧게 부르고, 한 단계가 길어지면 5분쯤마다 다시 부른다. 즉시 반환된다.",
+            "name": "progress", "description": "맡은 카드의 진행 상황을 알린다 (사용자 화면의 진행 막대·남은 시간에 반영). 즉시 반환된다.",
             "inputSchema": { "type": "object", "properties": {
                 "percent": { "type": "integer", "minimum": 0, "maximum": 100, "description": "지금까지 된 정도 (0~100). 다 끝났을 때만 100" },
                 "note": { "type": "string", "description": "지금 하는 일 한마디, 쉬운 말로 (예: 화면 고치는 중)" }
@@ -5250,7 +5266,7 @@ impl TeamManager {
                 "reason": { "type": "string", "description": "한 줄 이유 (기록용)" }
             }, "required": ["decision"] }
         });
-        match role.as_str() {
+        match role {
             "lead" => vec![delegate, list, message, complete, restart, decide, approve],
             "mgr" => vec![delegate, list, message, complete, restart, report, progress, escalate, decide, approve],
             "worker" => vec![report, progress, escalate, approve],
@@ -6632,6 +6648,16 @@ const ENGINE_FILES_SKIP: &[&str] = &[".git", "node_modules", "target", ".prism",
 pub fn task_engine_files(teams: Teams<'_>, project_id: String, task_id: String, exts: Vec<String>) -> Result<Vec<EngineFile>, String> {
     let spot = teams.task_spot(&project_id, &task_id)?;
     Ok(engine_files_of(spot.worktree.as_deref(), &exts))
+}
+
+/// Whether a card is design or slide work (see `launch::is_design_work`).
+fn card_is_design(t: &Task) -> bool {
+    crate::launch::is_design_work(&format!("{} {} {} {}", t.title, t.goal, t.files.join(" "), t.done_when.join(" ")))
+}
+
+/// Design file types a 작업자 may already have in its folder (a resumed design card has no words to go by).
+fn design_exts() -> Vec<String> {
+    ["figcraft", "deckcraft", "pptx", "potx"].iter().map(|e| e.to_string()).collect()
 }
 
 fn engine_files_of(wt: Option<&std::path::Path>, exts: &[String]) -> Vec<EngineFile> {
