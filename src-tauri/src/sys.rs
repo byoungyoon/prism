@@ -436,6 +436,31 @@ pub fn changes(cwd: &str) -> Vec<Change> {
         .collect()
 }
 
+/// What in `cwd` isn't committed, as paths from the repo's top (`.prism/` left out). Read with `-z`,
+/// so Korean names and spaces come through as they are.
+pub struct Unsaved {
+    /// Tracked files whose edits aren't staged.
+    pub edited: Vec<String>,
+    /// Files with staged changes.
+    pub staged: Vec<String>,
+    /// New files git doesn't track yet.
+    pub untracked: Vec<String>,
+}
+
+pub fn unsaved(cwd: &str) -> Unsaved {
+    Unsaved {
+        edited: paths(cwd, &["diff", "--name-only", "--no-renames", "-z"]),
+        staged: paths(cwd, &["diff", "--cached", "--name-only", "--no-renames", "-z"]),
+        untracked: paths(cwd, &["ls-files", "--others", "--exclude-standard", "-z"]),
+    }
+}
+
+/// The paths a `-z` git listing names (`.prism/` left out).
+pub fn paths(cwd: &str, args: &[&str]) -> Vec<String> {
+    let Ok(out) = git(cwd, args) else { return vec![] };
+    out.split('\0').filter(|p| !p.is_empty() && !p.starts_with(".prism/")).map(String::from).collect()
+}
+
 pub fn diff(cwd: &str, path: &str) -> String {
     let tracked = git(cwd, &["diff", "HEAD", "--", path]).unwrap_or_default();
     if !tracked.is_empty() {

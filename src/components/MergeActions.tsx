@@ -362,7 +362,8 @@ export function MergeAllButton({ project, tasks }: { project: Project; tasks: Ta
     try {
       const r = await mergeInOrder(project.id, tasks.map((t) => t.id));
       const ok = r.notes.filter((n) => n.result === "merged").length;
-      setMsg(r.stoppedAt ? `${ok}장 적용하고 ${r.stoppedAt}에서 멈췄어요` : `${ok}장을 적용했어요`);
+      const why = r.stoppedAt ? r.notes[r.notes.length - 1]?.message : "";
+      setMsg(r.stoppedAt ? `${ok}장 적용하고 ${r.stoppedAt}에서 멈췄어요. ${why}` : `${ok}장을 적용했어요`);
     } catch (e) {
       setError(e);
     } finally {
