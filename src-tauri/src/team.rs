@@ -1949,12 +1949,13 @@ mod auto_allow_tests {
         assert!(many.starts_with("[Prism 허락 요청 #12, #13] W1이(가) 연달아 2건을 올렸어요:"), "{many}");
         assert!(many.contains("- #13 Edit src/a.rs"), "{many}");
         assert!(many.contains("decide_permission(request_ids: [12, 13], decision:"), "{many}");
+    }
+
     #[test]
     fn requests_from_several_members_of_one_boss_share_one_message() {
         let text = super::permission_batch_text(&[(12, "W1".into(), "Bash".into(), "npm i".into()), (13, "W2".into(), "Edit".into(), "src/a.rs".into())]);
         assert!(text.starts_with("[Prism 허락 요청 #12, #13] 팀원 여럿이 연달아 2건을 올렸어요:"), "{text}");
         assert!(text.contains("- #12 W1 Bash npm i") && text.contains("- #13 W2 Edit src/a.rs"), "{text}");
-    }
     }
 }
 
