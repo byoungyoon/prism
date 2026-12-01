@@ -35,6 +35,8 @@ pub struct Ctx<'a> {
     pub attach_dir: Option<String>,
     /// account home (CLAUDE_CONFIG_DIR / CODEX_HOME / …); None = the CLI's default
     pub home: Option<String>,
+    /// design work: also attach figcraft and deckcraft (their tool lists are long, so others get none)
+    pub design_tools: bool,
 }
 
 pub struct Launch {
@@ -99,6 +101,22 @@ fn installed_engines() -> Vec<(&'static str, PathBuf)> {
         .into_iter()
         .filter_map(|(name, cli)| cli.map(|p| (name, p)))
         .collect()
+}
+
+/// Words that make a card design or slide work (case ignored). Such members get figcraft and deckcraft.
+const DESIGN_WORDS: &[&str] = &[
+    "디자인", "시안", "목업", "와이어프레임", "피그마", "figma", "figcraft", "슬라이드", "발표", "프레젠테이션", "덱", "deckcraft", "pptx", "ppt", "로고", "아이콘", "일러스트", "포스터", "배너", "썸네일",
+];
+
+/// Whether a card (its title, goal, files, done-when…) is design or slide work.
+pub fn is_design_work(text: &str) -> bool {
+    let t = text.to_lowercase();
+    DESIGN_WORDS.iter().any(|w| t.contains(w))
+}
+
+/// The engines this member gets: the installed ones when it does design work, none otherwise.
+fn engines_for(c: &Ctx) -> Vec<(&'static str, PathBuf)> {
+    if c.design_tools { installed_engines() } else { vec![] }
 }
 
 /// An engine's MCP server (`<cli> mcp`). Writes only inside the agent's folder; reads inside that
@@ -207,7 +225,7 @@ fn claude(c: &Ctx) -> Result<Launch, String> {
     // structured mode: events come over stdout, approvals through our MCP `approve` tool,
     // so no hooks or status line are needed
     let settings = json!({});
-    std::fs::write(&mcp_path, json!({ "mcpServers": claude_mcp_servers(c, &installed_engines()) }).to_string()).map_err(|e| e.to_string())?;
+    std::fs::write(&mcp_path, json!({ "mcpServers": claude_mcp_servers(c, &engines_for(c)) }).to_string()).map_err(|e| e.to_string())?;
     std::fs::write(&settings_path, settings.to_string()).map_err(|e| e.to_string())?;
 
     // --allowedTools and --mcp-config are variadic: put them first, one argv entry per rule,
@@ -298,7 +316,7 @@ fn codex(c: &Ctx) -> Result<Launch, String> {
         "-c".into(), format!("developer_instructions={}", toml_str(c.system)),
         "-c".into(), format!("projects.{}.trust_level=\"trusted\"", toml_str(c.cwd)),
     ];
-    for (name, _cli) in installed_engines() {
+    for (name, _cli) in engines_for(c) {
         shared.extend(codex_engine_config(c, name));
     }
     if !c.model.is_empty() {
@@ -481,7 +499,7 @@ mod figcraft_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None,
+            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
         }
     }
 
@@ -542,7 +560,7 @@ mod deckcraft_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None,
+            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
         }
     }
 
@@ -620,7 +638,7 @@ mod read_root_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: extra.iter().map(|s| s.to_string()).collect(), attach_dir: None, home: None,
+            resume: None, cwd, extra_read_roots: extra.iter().map(|s| s.to_string()).collect(), attach_dir: None, home: None, design_tools: false,
         }
     }
 
@@ -695,5 +713,135 @@ mod read_root_tests {
         assert!(!codex_thread_exists(Some(&h), ""));
         let other = home.join("other");
         assert!(!codex_thread_exists(Some(&other.to_string_lossy()), "01a21143-4c81-7633-99ad-705c573b63af"));
+    }
+}
+
+/// Token budget: what Prism sends each role when it starts (system prompt, prism tool list, engine
+/// tool lists, first message). `cargo test token_budget_report -- --nocapture` prints the table.
+/// Tokens are estimated as characters / 4; Korean counts a little higher in practice, so it is
+/// shown separately.
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+    use crate::prompts;
+    use crate::team::TeamManager;
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    use serde_json::Value;
+
+    fn hangul(s: &str) -> usize {
+        s.chars().filter(|c| ('\u{AC00}'..='\u{D7A3}').contains(c) || ('\u{3131}'..='\u{318E}').contains(c)).count()
+    }
+
+    /// Tools/list of an engine CLI as the model would see it (None when it isn't installed).
+    fn engine_tools(cli: Option<PathBuf>) -> Option<String> {
+        let cli = cli?;
+        let dir = std::env::temp_dir().join("prism-budget");
+        std::fs::create_dir_all(&dir).ok()?;
+        let root = dir.to_string_lossy().into_owned();
+        let mut child = Command::new(&cli)
+            .args(["mcp", "--automation-read-root", &root, "--automation-write-root", &root])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let mut stdin = child.stdin.take()?;
+        let msgs = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"budget","version":"0"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+        ];
+        for m in msgs {
+            writeln!(stdin, "{m}").ok()?;
+        }
+        drop(stdin);
+        let out = child.wait_with_output().ok()?;
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|line| {
+            let v: Value = serde_json::from_str(line).ok()?;
+            (v.get("id") == Some(&json!(2))).then(|| v["result"]["tools"].to_string())
+        })
+    }
+
+    /// Which engine servers a member gets: both, for Claude members doing design work (what the
+    /// launch rule gives them); Antigravity gets none either way.
+    fn attached(kind: &str, design: bool) -> Vec<&'static str> {
+        if kind == "claude" && design { vec!["figcraft", "deckcraft"] } else { vec![] }
+    }
+
+    #[test]
+    fn token_budget_report() {
+        let card = prompts::task_card(
+            "T-1",
+            "로그인 버튼 색 바꾸기",
+            "로그인 화면의 확인 버튼을 파란색으로 바꿔 주세요. 다른 화면은 건드리지 마세요.",
+            &["src/login.tsx".to_string()],
+            &["npm test 통과".to_string()],
+            Some("prism/c217/t-1"),
+        );
+        let engine_sizes: Vec<(&str, Option<String>)> = vec![
+            ("figcraft", engine_tools(figcraft_cli())),
+            ("deckcraft", engine_tools(deckcraft_cli())),
+        ];
+        let mut rows = vec![];
+        for (kind, design) in [("claude", false), ("claude", true), ("antigravity", false)] {
+            for role in ["lead", "mgr", "worker"] {
+                let workers_dir = "/Users/me/proj/.prism/worktrees";
+                let system = prompts::system(&prompts::Scope {
+                    role,
+                    can_use_managers: true,
+                    auto_merge: false,
+                    task_id: "T-1",
+                    knowledge: ("", ""),
+                    workspace: (role == "lead").then_some(("/Users/me/proj", "prism/c217/t-1")),
+                    workers_dir: matches!(role, "lead" | "mgr").then_some(workers_dir),
+                    run: "ab12",
+                });
+                let prism = TeamManager::prism_tools(role, true).len();
+                let prism_json = serde_json::to_string(&TeamManager::prism_tools(role, true)).unwrap();
+                let engines: String = attached(kind, design)
+                    .iter()
+                    .filter_map(|name| engine_sizes.iter().find(|(n, _)| n == name).and_then(|(_, t)| t.clone()))
+                    .collect();
+                let first = if role == "lead" { String::new() } else { card.clone() };
+                let mode = if design { "디자인" } else { "일반" };
+                let total_text = format!("{system}{prism_json}{engines}{first}");
+                rows.push((kind, role, system.clone(), prism, prism_json.clone(), engines.clone(), first.clone(), total_text.clone()));
+                println!(
+                    "[budget] {kind:<11} {mode:<4} {role:<6} system {:>5}자(한글 {:>5}) | prism도구 {prism}개 {:>5}자 | 엔진도구 {:>6}자 | 첫메시지 {:>4}자 | 합계 {:>6}자(한글 {:>5}) ≈ {:>5}토큰",
+                    system.chars().count(),
+                    hangul(&system),
+                    prism_json.chars().count(),
+                    engines.chars().count(),
+                    first.chars().count(),
+                    total_text.chars().count(),
+                    hangul(&total_text),
+                    total_text.chars().count() / 4,
+                );
+            }
+        }
+        // the engines' own tool lists are only measurable where the CLIs are installed
+        for (name, t) in &engine_sizes {
+            println!("[budget] engine {name}: {} 자", t.as_ref().map_or(0, |s| s.chars().count()));
+        }
+        assert!(!rows.is_empty());
+    }
+
+    #[test]
+    fn only_design_work_gets_the_design_engines() {
+        assert!(is_design_work("로그인 화면 시안 만들기"));
+        assert!(is_design_work("발표 슬라이드 3장 (deckcraft)"));
+        assert!(is_design_work("Figma 파일 정리"));
+        assert!(!is_design_work("로그인 버튼 색 바꾸기 npm test 통과"));
+        assert!(!is_design_work("API 응답 캐시 추가 src/api.rs"));
+        let dir = std::env::temp_dir();
+        let mut c = Ctx {
+            kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir: &dir,
+            model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s", resume: None,
+            cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
+        };
+        assert!(engines_for(&c).is_empty(), "normal work gets no design engines");
+        c.design_tools = true;
+        assert_eq!(engines_for(&c).len(), installed_engines().len());
     }
 }
