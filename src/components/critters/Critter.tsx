@@ -3,11 +3,11 @@
 // colorKey) its coat. No role props: a role shows as its name tag.
 import { memo, useEffect, useState, type CSSProperties } from "react";
 import type { Agent, Role, Task } from "../../lib/api";
-import { FH, FW, K, type Row } from "./pixel/art";
+import { K, type Row } from "./pixel/art";
 import { WALK_FRAMES } from "./pixel/walk";
-import { catName, coatKey, coatOf } from "./pixel/coats";
+import { catName, coatKey, coatOf, enhanceLevelOf } from "./pixel/coats";
 import type { Feel } from "./pixel/faces";
-import { strip } from "./pixel/render";
+import { frameSize, strip } from "./pixel/render";
 import { critterState, POSE_OF, STATE_WORD, type CritterState, type Pose } from "./state";
 import "./critters.css";
 
@@ -119,13 +119,16 @@ function PixelCat({ name, role, state, pose, size, flip, dir, label, className, 
   const row: Row = pose === "walk" ? (dir ?? "side") : MOTION[pose].row;
   const m = pose === "walk" && row === "side" ? SIDE_WALK : MOTION[pose];
   const feel = feelOf(state, name);
-  const { url, n, ms } = useDecoded(strip(coat, row, m.frames, feel), m.frames.length, m.ms);
+  const level = enhanceLevelOf(coat.id);
+  const { url, n, ms } = useDecoded(strip(coat, row, m.frames, feel, level), m.frames.length, m.ms);
   // whole pixels only: each dot of the drawing is s × s screen pixels. `size` is how tall the cat
   // should look; the drawn cat is about 20 of the frame's FH dots (the rest is room for the signs)
   const s = Math.max(1, Math.round(size / 20));
+  // a frame of an enhanced cat is bigger (its wings, aura…): it grows sideways and upward, the floor stays
+  const { fw, fh } = frameSize(level);
   const style: CSSProperties = {
-    width: FW * s,
-    height: FH * s,
+    width: (fw * s) / K,
+    height: (fh * s) / K,
     backgroundImage: `url(${url})`,
     backgroundSize: `${n * 100}% 100%`,
     animationDuration: `${ms}ms`,
@@ -136,13 +139,13 @@ function PixelCat({ name, role, state, pose, size, flip, dir, label, className, 
   };
   return (
     <span
-      className={`critter px-cat cr-${state} cr-pose-${pose} cr-r-${role}${className ? ` ${className}` : ""}`}
+      className={`critter px-cat cr-${state} cr-pose-${pose} cr-r-${role}${level >= 10 ? ` cr-ench cr-ench-${level >= 20 ? 3 : level >= 15 ? 2 : 1}` : ""}${className ? ` ${className}` : ""}`}
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
       // 우클릭으로 털색을 바꿀 수 있는 팀원 (CoatMenu.tsx)
       data-coat-key={member}
-      style={{ width: FW * s, height: FH * s }}
+      style={{ width: (fw * s) / K, height: (fh * s) / K }}
     >
       <span className={`cr-whole${flip && row !== "front" && row !== "back" ? " px-flip" : ""}`}>
         <span className={`cr-body px-sprite${n > 1 ? ` px-run-${n}` : ""}`} style={style} />
