@@ -430,7 +430,12 @@ export const useApp = create<AppState>((set, get) => {
       };
       await reload();
       // remote: after a reconnect (or dropped updates) fetch everything again
-      if (isRemote) onResync(() => void reload());
+      if (isRemote)
+        onResync(() => {
+          // 끊긴 사이에 바뀐 츄르·산 물건도 다시 읽는다
+          void api.prefs().then(applyPrefs).catch(() => {});
+          void reload();
+        });
       const projects = get().projects;
       // teams from the last session: remember them, and clock them in again if the user wants that
       if (!isRemote) {

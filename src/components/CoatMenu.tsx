@@ -2,7 +2,6 @@
 // 상점에서 가진 털색(흰색은 처음부터) 중에서 고르며, '자동으로 되돌리기'로 이름에 따른 자동 배정으로 돌아간다.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useApp } from "../store";
-import { isRemote } from "../lib/transport";
 import { CAT_NAME_MAX, catName, coatKey, coatOf, COATS, givenName } from "./critters/pixel/coats";
 import { CatPicture } from "./ShopSheet";
 
@@ -42,8 +41,6 @@ function catKeyAt(e: MouseEvent): string | null {
 export function CoatMenu() {
   const [at, setAt] = useState<At | null>(null);
   useEffect(() => {
-    // 다른 기기(원격 접속)에서는 저장할 수 없어서 메뉴를 띄우지 않는다 (개발 서버는 화면 캡처 도구가 이 경로를 써서 둔다)
-    if (isRemote && !import.meta.env.DEV) return;
     // 길게 누르기: 우클릭(contextmenu)이 없는 터치 화면(iOS)에서도 열리게
     let press: { id: number; x: number; y: number; timer: number } | null = null;
     const cancel = () => {
