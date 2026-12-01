@@ -12,8 +12,10 @@ pub const MAX_HOLD_MS: u64 = 10 * 60 * 1000;
 #[derive(Clone, Debug)]
 pub struct Report {
     pub task_id: String,
-    /// the whole '[Prism 보고] …' message, as it goes out on its own
+    /// the '[Prism 보고] …' message without its closing instruction (see `hint`)
     pub message: String,
+    /// the instruction that ends the message ("— 확인 후 …"). Reports that carry the same one share it once in a bundle
+    pub hint: String,
     /// sent on its own, the 총괄's answer shows as that card's report (not for a card already closed)
     pub tag: bool,
 }
@@ -58,11 +60,12 @@ impl ReportQueue {
     }
 }
 
-/// One report goes out exactly as it is; several are listed under one header.
+/// One report goes out exactly as it is; several are listed under one header. When they all end with the
+/// same instruction, it is said once at the end instead of after every report.
 fn bundle(mut reports: Vec<Report>) -> Outgoing {
     if reports.len() == 1 {
         let r = reports.remove(0);
-        return Outgoing { cards: if r.tag { vec![r.task_id] } else { vec![] }, message: r.message };
+        return Outgoing { cards: if r.tag { vec![r.task_id] } else { vec![] }, message: format!("{}{}", r.message, r.hint) };
     }
     let mut cards: Vec<String> = vec![];
     for r in &reports {
@@ -70,13 +73,17 @@ fn bundle(mut reports: Vec<Report>) -> Outgoing {
             cards.push(r.task_id.clone());
         }
     }
-    let bodies: Vec<&str> = reports.iter().map(|r| r.message.as_str()).collect();
-    let message = format!(
+    let shared = reports.iter().all(|r| r.hint == reports[0].hint).then(|| reports[0].hint.clone());
+    let bodies: Vec<String> = reports.iter().map(|r| if shared.is_some() { r.message.clone() } else { format!("{}{}", r.message, r.hint) }).collect();
+    let mut message = format!(
         "[Prism 보고 묶음] {}\n보고 {}건이 한꺼번에 왔어요. 카드마다 따로 답하지 말고 전체를 한 번에 2~4줄로 요약하세요. 확인·적용·완료 처리는 각 보고의 안내대로 카드별로 하되, 답하는 방식(줄 수, 적용을 묻는지)은 네 규칙의 '[Prism 보고 묶음]' 항목을 따르세요.\n\n{}",
         cards.join(", "),
         reports.len(),
         bodies.join("\n\n")
     );
+    if let Some(h) = shared {
+        message += &h;
+    }
     Outgoing { message, cards }
 }
 
@@ -84,8 +91,27 @@ fn bundle(mut reports: Vec<Report>) -> Outgoing {
 mod tests {
     use super::*;
 
+    const HINT: &str = " — 확인 후 알려주세요.";
+
     fn report(id: &str) -> Report {
-        Report { task_id: id.into(), message: format!("[Prism 보고] {id} (W1) 완료: 했어요"), tag: true }
+        Report { task_id: id.into(), message: format!("[Prism 보고] {id} (W1) 완료: 했어요"), hint: HINT.into(), tag: true }
+    }
+
+    #[test]
+    fn a_shared_instruction_is_said_once_in_a_bundle() {
+        let mut q = ReportQueue::default();
+        q.push("p", report("T-1"), 0);
+        q.push("p", report("T-2"), 0);
+        let out = q.take_due("p", WINDOW_MS, false, false).expect("due");
+        assert_eq!(out.message.matches(HINT).count(), 1, "{}", out.message);
+        assert!(out.message.ends_with(HINT), "{}", out.message);
+        // different instructions stay with their own report
+        let mut q = ReportQueue::default();
+        q.push("p", report("T-1"), 0);
+        q.push("p", Report { hint: " — 적용할까요?".into(), ..report("T-2") }, 0);
+        let out = q.take_due("p", WINDOW_MS, false, false).expect("due");
+        assert!(out.message.contains(&format!("[Prism 보고] T-1 (W1) 완료: 했어요{HINT}")), "{}", out.message);
+        assert!(out.message.contains("[Prism 보고] T-2 (W1) 완료: 했어요 — 적용할까요?"), "{}", out.message);
     }
 
     #[test]
@@ -111,7 +137,7 @@ mod tests {
         let mut q = ReportQueue::default();
         q.push("p", report("T-1"), 0);
         let out = q.take_due("p", WINDOW_MS, false, false).expect("due");
-        assert_eq!(out, Outgoing { message: report("T-1").message, cards: vec!["T-1".into()] });
+        assert_eq!(out, Outgoing { message: format!("{}{HINT}", report("T-1").message), cards: vec!["T-1".into()] });
         // a card already closed (nothing changed): the answer is a plain line
         q.push("p", Report { tag: false, ..report("T-2") }, 0);
         assert!(q.take_due("p", WINDOW_MS, false, false).expect("due").cards.is_empty());
