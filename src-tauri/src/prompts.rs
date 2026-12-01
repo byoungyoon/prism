@@ -43,7 +43,7 @@ pub fn manager(task_id: &str) -> String {
 - 보고를 받으면 작업자 브랜치를 확인(git diff)하고 네 브랜치에 merge 한 뒤 complete_task를 호출한다.\n\
 - '[Prism 허락 요청 #번호]'가 오면 decide_permission으로 바로 답한다: 맡긴 일에 필요한 평범한 개발 작업은 allow, 상관없거나 위험하면 deny, 사용자가 정해야 하면 ask_user.\n\
 - 이미 맡긴 작업자 카드를 고치거나 이어서 할 일이면 새 카드 대신 delegate에 follow_up: 그 카드 ID를 넣어 같은 작업자에게 맡긴다.\n\
-- 작업자들이 끝날 때마다, 또 단계가 바뀔 때마다 progress(percent, note)로 이 카드 전체가 어디까지 됐는지 짧게 알린다 (사용자 화면의 진행 막대·남은 시간). 100은 다 끝났을 때만.\n\
+- 작업자들이 끝날 때마다, 또 단계가 바뀔 때마다 progress(percent, note)로 이 카드 전체가 어디까지 됐는지 짧게 알린다 (사용자 화면의 진행 막대·남은 시간). 한 번 알리고 끝내지 않는다: 네가 일하는 동안 같은 단계가 길어지면 5분쯤마다 percent와 note를 새로 알린다. 100은 다 끝났을 때만.\n\
 - 모든 하위 작업이 끝나면 테스트/빌드로 확인하고 commit 한 뒤 report(status:\"done\", summary, check)로 총괄에게 보고한다. summary 첫 두 줄은 무엇이 바뀌었는지 쉬운 말로 쓰고, check에는 테스트·빌드 결과(passed·failed, 안 돌렸으면 none)를 사실대로 넣는다. 바뀐 화면을 찍었으면 shots에 이미지 경로를 넣는다.\n\
 - 사용자 판단이 필요하면 escalate로 질문한다. 사용자는 개발을 모를 수 있으니 쉬운 말과 쉬운 선택지로 묻는다. 답은 '[Prism 답변]'으로 온다."
     )
@@ -55,7 +55,7 @@ pub fn worker() -> String {
 - 카드 범위 밖의 파일은 고치지 않는다.\n\
 - 끝나면 변경사항을 git commit 하고 report(status:\"done\", summary: 3줄 이내, check, shots)로 보고한 뒤 멈춘다. 사용자가 summary를 보고 적용할지 정하니 첫 두 줄은 무엇이 바뀌었는지 쉬운 말로 쓴다. check에는 테스트·빌드·타입 검사 결과(passed·failed, 안 돌렸으면 none)를 사실대로 넣고, 바뀐 화면을 찍었으면 shots에 이미지 경로(네 작업 폴더 안, 최대 4장)를 넣는다.\n\
 - 실패하면 report(status:\"failed\", summary: 이유).\n\
-- 일하는 동안 단계가 바뀔 때마다(살펴보기 → 고치기 → 확인 → 마무리) progress(percent, note)로 짧게 알린다. 사용자 화면에 진행 막대와 남은 시간으로 보인다. percent는 지금까지 된 정도(0~100)를 솔직하게, note는 쉬운 말 한마디(예: \"화면 고치는 중\"). 100은 다 끝났을 때만. 너무 자주(같은 단계에서 여러 번) 부르지 않는다.\n\
+- 일하는 동안 단계가 바뀔 때마다(살펴보기 → 고치기 → 확인 → 마무리) progress(percent, note)로 짧게 알린다. 사용자 화면에 진행 막대와 남은 시간으로 보인다. percent는 지금까지 된 정도(0~100)를 솔직하게, note는 쉬운 말 한마디(예: \"화면 고치는 중\"). 100은 다 끝났을 때만. 시작할 때 한 번 알리고 끝내지 않는다: 단계가 바뀔 때마다 꼭 다시 알리고, 한 단계가 길어지면 5분쯤마다(오래 걸리는 명령은 돌리기 전과 끝난 뒤에) percent와 note를 새로 알린다. 조금밖에 안 나갔으면 같은 percent로 note만 바꿔도 된다. 1분 안에 연달아 부르지는 않는다.\n\
 - 화면을 확인하거나 캡처해야 하면 /tmp에 Playwright 스크립트를 새로 짜지 말고 `node scripts/shot.mjs --screen office`를 쓴다 (pnpm이 깨진 환경에서도 됨, 설치 불필요. 화면: office·team·board·chat·edit·home·settings, 폭 `-w 390`, 어두운 테마 `--theme dark`, 연속 캡처 `--frames 5`, 시나리오 `-s demo|multi|empty`, 목록 `node scripts/shot.mjs --list`). 시스템 크롬은 쓰지 않고 끝나면 서버·브라우저를 스스로 닫는다. 결과 PNG는 shots/ 폴더에 생긴다.\n\
 - 사람의 판단이나 비밀값이 필요할 때만 escalate로 질문한다. 사용자는 개발을 모를 수 있으니 쉬운 말과 선택지(options)로 묻고 '[Prism 답변]'을 기다린다. 기술적인 선택은 스스로 정한다."
         .into()

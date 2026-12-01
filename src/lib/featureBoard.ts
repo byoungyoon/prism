@@ -178,15 +178,24 @@ export type Eta = {
   percent: number | null;
   /** 퍼센트 글자: "60%", 짐작이면 "약 40%". 근거가 없으면 null */
   label: string | null;
-  /** "약 5분 남음" · "거의 다 됐어요" · "예상 중" */
+  /** "약 5분 남음" · "예상보다 길어지는 중" · "예상 중" */
   left: string;
   /** 팀원이 알려 준 지금 하는 일 한마디 */
   note: string | null;
-  /** 팀원 보고 없이 지난 카드들로 짐작한 값 */
+  /** 팀원이 알린 값이 아니라 시간으로 짐작한 값 */
   guess: boolean;
 };
 
 const MIN = 60_000;
+/** 예상을 넘긴 막대를 올릴 때 기준으로 삼는 가장 짧은 전체 시간 (시작하자마자 알린 값으로는 막대가 확 뛰지 않게) */
+const SLOWEST = 5 * MIN;
+const OVERDUE = "예상보다 길어지는 중";
+
+/**
+ * 예상 시간(`total`)을 넘긴 뒤의 막대: 알린 값(`from`)에서 시간이 갈수록 점점 느리게 95%로 다가간다.
+ * 알린 값보다 내려가지 않는다.
+ */
+const creep = (from: number, spent: number, total: number) => (spent > total ? Math.max(from, Math.round(from + (95 - from) * (1 - total / spent))) : from);
 const startOf = (t: Pick<Task, "startedAt" | "createdAt">) => t.startedAt ?? t.createdAt;
 
 /** 끝난(보고한) 카드들이 걸린 시간의 가운데 값. 최근 것 위주, 같은 역할(팀장·작업자)이 넉넉하면 그것만 */
@@ -216,6 +225,9 @@ export function leftWords(ms: number): string {
   return r ? `약 ${h}시간 ${r}분 남음` : `약 ${h}시간 남음`;
 }
 
+/** 막대가 한참 남았는데 "곧 끝나요"라고 하지 않는다 */
+const honest = (left: number, percent: number) => (left < 1.5 * MIN && percent < 70 ? "예상 중" : leftWords(left));
+
 /**
  * 진행 중인 카드가 어디쯤이고 얼마나 남았는지. 팀원이 알려 준 퍼센트가 있으면 그것과 걸린 시간으로,
  * 없으면 지난 카드들이 보통 걸린 시간으로 대략 짐작한다. 100%는 팀원이 그렇게 알렸을 때만 보인다.
@@ -227,18 +239,26 @@ export function eta(t: Task, all: Task[], now = Date.now()): Eta | null {
   const p = t.progress;
   const note = p?.note ?? null;
   if (p && p.percent >= 100) return { percent: 100, label: "100%", left: "마무리하는 중", note, guess: false };
+  // 지난 카드들이 보통 걸린 시간
+  const usual = typicalTime(t, all.filter((x) => x.id !== t.id));
   if (p && p.percent > 0) {
     // 알린 때까지 걸린 시간으로 전체를 어림하고, 지금까지 흐른 시간을 뺀다
     const total = Math.max(0, p.at - start) / (p.percent / 100);
     const left = total - spent;
-    return { percent: p.percent, label: `${p.percent}%`, left: left > 0 ? leftWords(left) : "거의 다 됐어요", note, guess: false };
+    // 예상을 넘겼으면 알린 값은 오래된 것: 시간이 흐른 만큼 막대를 천천히 올리고 짐작이라고 밝힌다
+    const percent = left > 0 ? p.percent : creep(p.percent, spent, Math.max(total, usual ?? 0, SLOWEST));
+    const guess = percent > p.percent;
+    return { percent, label: guess ? `약 ${percent}%` : `${percent}%`, left: left > 0 ? honest(left, percent) : OVERDUE, note, guess };
   }
-  // 아직 알린 게 없거나 0%: 지난 카드들이 보통 걸린 시간으로
-  const usual = typicalTime(t, all.filter((x) => x.id !== t.id));
+  // 아직 알린 게 없거나 0%: 보통 걸린 시간으로
   const told = !!p;
   if (!usual) return { percent: told ? 0 : null, label: told ? "0%" : null, left: "예상 중", note, guess: !told };
+  const left = usual - spent;
+  if (told) {
+    const percent = creep(0, spent, Math.max(usual, SLOWEST));
+    return { percent, label: percent > 0 ? `약 ${percent}%` : "0%", left: left > 0 ? honest(left, percent) : OVERDUE, note, guess: percent > 0 };
+  }
   // 짐작은 95%에서 멈춘다: 다 됐다고 말하는 건 팀원뿐
   const guessed = Math.min(95, Math.round((spent / usual) * 100));
-  const left = usual - spent;
-  return { percent: told ? 0 : guessed, label: told ? "0%" : `약 ${guessed}%`, left: left > 0 ? leftWords(left) : "거의 다 됐어요", note, guess: !told };
+  return { percent: guessed, label: `약 ${guessed}%`, left: left > 0 ? honest(left, guessed) : OVERDUE, note, guess: true };
 }

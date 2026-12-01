@@ -18,7 +18,12 @@ export function EtaBar({ task, all, className = "" }: { task: Task; all: Task[];
   const e = eta(task, all, now);
   if (!e) return null;
   const words = [e.label, e.left].filter(Boolean).join(" · ");
-  const why = e.guess ? "팀원이 아직 진행 상황을 알리지 않아 지난 작업들이 걸린 시간으로 짐작했어요" : "팀원이 알려 준 진행 상황이에요";
+  const reported = task.progress?.percent ?? null;
+  const why = !e.guess
+    ? "팀원이 알려 준 진행 상황이에요"
+    : reported == null
+      ? "팀원이 아직 진행 상황을 알리지 않아 지난 작업들이 걸린 시간으로 짐작했어요"
+      : `팀원이 마지막으로 알린 건 ${reported}%예요. 그 뒤로 시간이 지나 짐작해서 보여 드려요`;
   return (
     <div className={`flex min-w-0 items-center gap-2 ${className}`} title={[e.note, why].filter(Boolean).join(" — ")}>
       <span
