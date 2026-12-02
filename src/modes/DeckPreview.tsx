@@ -4,6 +4,7 @@
 // the polling stop while the tab is not on screen. Agent cursors (AgentCursors) show over the board.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { save as pickSavePath } from "@tauri-apps/plugin-dialog";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { api, type DeckHistory, type EngineCall } from "../lib/api";
 import { isRemote } from "../lib/transport";
 import { useApp } from "../store";
@@ -20,6 +21,7 @@ const TICK_MS = 1500;
 const RETRY_MS = 1500;
 const NOTICE_MS = 6000;
 const SAVE_MS = 1000;
+const DRAFT_MS = 300;
 const FLASH_MS = 2000;
 const EMPTY_TEXT = "아직 발표 자료가 없어요. 아래 버튼으로 바로 시작하거나, 직접 만든 pptx를 불러오세요";
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -153,7 +155,12 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const retries = useRef(0); // failed save attempts in a row (the wait grows: 1s, 2s … 15s)
   const holdSave = useRef(false); // a leftover draft is waiting for the choice: nothing is written meanwhile
   const draftChecked = useRef(false);
-  const flushRef = useRef<((p?: string) => Promise<void>) | undefined>(undefined);
+  const flushRef = useRef<((p?: string) => Promise<boolean>) | undefined>(undefined);
+  /** failed writes waiting for a retry, each with the bytes it must write and the project it belongs to */
+  const retryJobs = useRef(new Map<string, { b64: string; snap: Snap; n: number; timer: ReturnType<typeof setTimeout> | undefined }>());
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** closing the window: saves everything waiting (set after flushSave; true when all landed) */
+  const closeRef = useRef<(() => Promise<boolean>) | undefined>(undefined);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const busyRef = useRef(false); // a drag or a typed label on the board
   const pendingLoad = useRef(false); // an outside change came in while busy: load it after
@@ -271,77 +278,127 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     [applyDeck, say],
   );
 
+  /** one write of the deck to a 총괄 folder. A failed write keeps its own bytes (see retryJobs), so
+   *  a retry lands in the project it came from, even after the person has switched projects. */
+  const writeSave = useCallback(async (target: string, b64: string, snap: Snap): Promise<boolean> => {
+    try {
+      // the draft first: if this save never lands, the copy is still there next time
+      await api.deckDraftSave(target, b64).catch(() => undefined);
+      const stamp = await api.leadFileSave(target, MAIN_FILE, b64);
+      retryJobs.current.delete(target);
+      void api.deckDraftClear(target).catch(() => undefined);
+      if (pidRef.current === target) {
+        seenStamp.current = stamp;
+        baseSnap.current = snap;
+        retries.current = 0;
+        refreshHistory();
+      }
+      return true;
+    } catch (e) {
+      const prev = retryJobs.current.get(target);
+      clearTimeout(prev?.timer);
+      const n = (prev?.n ?? 0) + 1;
+      const timer = setTimeout(() => {
+        const job = retryJobs.current.get(target);
+        if (job) void writeSave(target, job.b64, job.snap);
+      }, retryDelay(n));
+      retryJobs.current.set(target, { b64, snap, n, timer });
+      if (pidRef.current === target) {
+        retries.current = n;
+        if (n === 1) setError(`저장하지 못했어요: ${messageOf(e)}`);
+      }
+      return false;
+    }
+  }, [refreshHistory, setError]);
+
   /** saves the edits to the 총괄 folder (the stamp it returns marks our own write) */
   const flushSave = useCallback(
-    async (p?: string) => {
+    async (p?: string): Promise<boolean> => {
       const target = p ?? pidRef.current;
       const d = deckRef.current;
       clearTimeout(saveTimer.current);
-      if (!target || !d || !dirty.current || holdSave.current) return;
+      if (!target || !d || !dirty.current || holdSave.current) return true;
       if (savingRef.current) {
         saveAgain.current = true;
-        return;
+        return false;
       }
       dirty.current = false;
       savingRef.current = true;
       setSaveState("saving");
+      clearTimeout(draftTimer.current); // writeSave writes this same copy as the draft, so the pending one is not needed
       const b64 = toBase64(d.save());
       const snapAtSave = snapshot(d.slides());
-      let saved = false;
-      try {
-        // the draft first: if this save never lands, the copy is still there next time
-        await api.deckDraftSave(target, b64).catch(() => undefined);
-        seenStamp.current = await api.leadFileSave(target, MAIN_FILE, b64);
-        baseSnap.current = snapAtSave;
-        retries.current = 0;
-        saved = true;
-        void api.deckDraftClear(target).catch(() => undefined);
-        refreshHistory();
-      } catch (e) {
-        dirty.current = true; // kept: the next attempt writes the same content
-        retries.current += 1;
-        if (retries.current === 1) setError(`저장하지 못했어요: ${messageOf(e)}`);
+      const saved = await writeSave(target, b64, snapAtSave);
+      savingRef.current = false;
+      if (!saved) {
+        dirty.current = true; // kept: the retry writes the same bytes
         setSaveState("retrying");
-        saveTimer.current = setTimeout(() => void flushSave(target), retryDelay(retries.current));
-      } finally {
-        savingRef.current = false;
+        return false;
       }
-      if (!saved) return;
+      if (pidRef.current !== target) return true;
       if (saveAgain.current || dirty.current) {
         saveAgain.current = false;
         setSaveState("pending");
         saveTimer.current = setTimeout(() => void flushSave(target), SAVE_MS);
       } else {
         setSaveState("saved");
-        if (pendingLoad.current && pidRef.current === target) {
+        if (pendingLoad.current) {
           pendingLoad.current = false;
           void loadFromFile(target);
         }
       }
+      return true;
     },
-    [loadFromFile, refreshHistory, setError],
+    [loadFromFile, writeSave],
   );
   flushRef.current = flushSave;
 
-  /** an edit on the board: saved after a short pause */
+  // closing: the edits and every waiting retry are written (a few tries); true only when all landed
+  closeRef.current = async () => {
+    for (let i = 0; i < 3; i++) {
+      if (pidRef.current && dirty.current) await flushSave(pidRef.current);
+      for (const [target, job] of [...retryJobs.current]) {
+        clearTimeout(job.timer);
+        await writeSave(target, job.b64, job.snap);
+      }
+      if (!dirty.current && retryJobs.current.size === 0) return true;
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    return !dirty.current && retryJobs.current.size === 0;
+  };
+
+  /** the unsaved copy of the deck, written 300ms after the last edit (so an app quit keeps the edit) */
+  const scheduleDraft = useCallback(() => {
+    clearTimeout(draftTimer.current);
+    draftTimer.current = setTimeout(() => {
+      const p = pidRef.current;
+      const d = deckRef.current;
+      if (!p || !d || holdSave.current) return;
+      void api.deckDraftSave(p, toBase64(d.save())).catch(() => undefined);
+    }, DRAFT_MS);
+  }, []);
+
+  /** an edit on the board: saved after a short pause; the draft copy follows after 300ms */
   const scheduleSave = useCallback(() => {
     dirty.current = true;
     setSaveState("pending");
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => void flushSave(), SAVE_MS);
-  }, [flushSave]);
+    if (!busyRef.current) scheduleDraft();
+  }, [flushSave, scheduleDraft]);
 
   /** the board reports a drag or a label being typed: outside changes wait for the release */
   const onBusy = useCallback(
     (b: boolean) => {
       busyRef.current = b;
+      if (!b && dirty.current) scheduleDraft();
       const p = pidRef.current;
       if (!b && pendingLoad.current && p && !dirty.current && !savingRef.current) {
         pendingLoad.current = false;
         void loadFromFile(p);
       }
     },
-    [loadFromFile],
+    [loadFromFile, scheduleDraft],
   );
 
   // the file's own changes: a watch (lead-file://changed), else polling the stamp; stops off screen
@@ -460,6 +517,42 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
       window.removeEventListener("pagehide", closing);
     };
   }, [flushSave]);
+
+  // closing the window: a waiting save is written first, then the close goes on (the app's own
+  // "working members" question still applies: the second close event passes through it)
+  useEffect(() => {
+    const pending = () => dirty.current || retryJobs.current.size > 0;
+    if (isRemote || !("__TAURI_INTERNALS__" in window)) {
+      const before = (e: BeforeUnloadEvent) => {
+        if (!pending()) return;
+        e.preventDefault();
+        e.returnValue = "";
+      };
+      window.addEventListener("beforeunload", before);
+      return () => window.removeEventListener("beforeunload", before);
+    }
+    let alive = true;
+    let un: (() => void) | undefined;
+    void getCurrentWindow()
+      .onCloseRequested(async (event) => {
+        if (!pending()) return; // nothing waiting: the close goes on as usual
+        event.preventDefault();
+        const ok = (await closeRef.current?.()) ?? false;
+        if (ok) {
+          await getCurrentWindow().close();
+        } else {
+          setError("저장하지 못해서 창을 닫지 않았어요. 저장되면 다시 닫아 주세요");
+        }
+      })
+      .then((u) => {
+        if (alive) un = u;
+        else u();
+      });
+    return () => {
+      alive = false;
+      un?.();
+    };
+  }, [setError]);
 
   /** the leftover draft: 복구 applies it as the person's unsaved edits (saved next), 버리기 drops it */
   const answerDraft = async (restore: boolean) => {
