@@ -2,15 +2,20 @@
 // (docs/engines-deckcraft.md, branch prism/c217/t-23). The frame runs with `?host=parent`: a save
 // then hands the file to this page instead of downloading it, and that save is what clears the
 // engine's unsaved mark. Opening puts the bytes in a new tab, so a reload closes the old one first.
+import { api } from "../lib/api";
 import { fromBase64, toBase64 } from "./bytes";
 import type { EngineDef } from "./types";
 
-interface DeckcraftApi {
+export interface DeckcraftApi {
   execute(command: string, params?: object): Promise<unknown>;
   docInspect(params?: object): Promise<unknown>;
+  /** UI state; `window` [w, h] and `slideRect` [x, y, w, h] are in the engine's points */
+  uiInspect(params?: object): Promise<unknown>;
+  /** the whole engine screen: base64 PNG in `png` (or `data`) with its pixel size */
+  screenshot(params?: object): Promise<unknown>;
 }
 
-const apiOf = (frame: Window): DeckcraftApi | undefined => (frame as Window & { deckcraft?: DeckcraftApi }).deckcraft;
+export const apiOf = (frame: Window): DeckcraftApi | undefined => (frame as Window & { deckcraft?: DeckcraftApi }).deckcraft;
 
 /** the file name each frame was loaded with */
 const names = new WeakMap<Window, string>();
@@ -19,6 +24,26 @@ function need(frame: Window): DeckcraftApi {
   const dc = apiOf(frame);
   if (!dc) throw new Error("편집 엔진이 아직 준비되지 않았어요");
   return dc;
+}
+
+/** The web build draws text only with its own fonts (Inter, BIZ UDPGothic: no Hangul), so Korean
+ * came out as boxes. This computer's Korean fonts (Apple SD Gothic Neo, 맑은 고딕, 나눔고딕…) are
+ * read once by the app and added to each frame with `font.add` before its first file opens; any
+ * text a slide's own font can't draw then falls back to them. A failure only leaves the boxes. */
+let koreanFonts: Promise<{ name: string; b64: string }[]> | undefined;
+const fontsAdded = new WeakSet<Window>();
+
+async function addKoreanFonts(frame: Window, dc: DeckcraftApi): Promise<void> {
+  if (fontsAdded.has(frame)) return;
+  fontsAdded.add(frame);
+  koreanFonts ??= api.koreanFonts().catch(() => {
+    koreanFonts = undefined; // try again with the next frame
+    return [];
+  });
+  for (const f of await koreanFonts) {
+    // "already added" (same face twice) and an engine without font.add are both fine
+    await dc.execute("font.add", { data: f.b64 }).catch(() => undefined);
+  }
 }
 
 /** `.deckcraft` keeps the native format; a PowerPoint name saves as .pptx */
@@ -36,6 +61,7 @@ export const deckcraft: EngineDef = {
 
   async load(frame, bytes, name) {
     const dc = need(frame);
+    await addKoreanFonts(frame, dc);
     // nothing to close on the first load; later loads replace the copy shown
     await dc.execute("file.close").catch(() => undefined);
     await dc.execute("file.openBytes", { name, data: toBase64(bytes) });
