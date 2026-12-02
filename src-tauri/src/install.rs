@@ -123,9 +123,10 @@ fn bundle_version(bundle: &Path) -> Option<String> {
     (plist_value(&text, "CFBundleIdentifier")? == BUNDLE_ID).then(|| plist_value(&text, "CFBundleShortVersionString"))?
 }
 
-/// `ps -xwwo pid=,command=` → (pid, bundle) of every running Prism app, without `me` and without
-/// the helper processes (`--mcp-bridge`, the same program run by an agent).
-fn parse_ps(text: &str, me: u32) -> Vec<(u32, PathBuf)> {
+/// `ps -xwwo pid=,command=` → (pid, bundle) of every running Prism app, without the processes in
+/// `skip` (this one, and the one that started it) and without the helper processes (`--mcp-bridge`,
+/// the same program run by an agent).
+fn parse_ps(text: &str, skip: &[u32]) -> Vec<(u32, PathBuf)> {
     text.lines()
         .filter_map(|line| {
             let (pid, command) = line.trim_start().split_once(char::is_whitespace)?;
@@ -133,7 +134,7 @@ fn parse_ps(text: &str, me: u32) -> Vec<(u32, PathBuf)> {
             let command = command.trim_start();
             let at = command.find(EXE_IN_BUNDLE)?;
             let args = &command[at + EXE_IN_BUNDLE.len()..];
-            if pid == me || !(args.is_empty() || args.starts_with(' ')) || args.contains("--mcp-bridge") {
+            if skip.contains(&pid) || !(args.is_empty() || args.starts_with(' ')) || args.contains("--mcp-bridge") {
                 return None;
             }
             // the program itself, not a command that merely mentions its path
@@ -182,7 +183,12 @@ fn same_program(_pid: u32, _bundle: &Path) -> bool {
 
 fn other_prisms() -> Vec<Running> {
     let Some(ps) = output("/bin/ps", &["-xwwo", "pid=,command="]) else { return vec![] };
-    parse_ps(&ps, std::process::id())
+    // a restart (after an update, or the notice's own button) starts this process from the old one,
+    // which is still on its way out: that one is not "an old Prism left running"
+    let mut skip = vec![std::process::id()];
+    #[cfg(unix)]
+    skip.push(std::os::unix::process::parent_id());
+    parse_ps(&ps, &skip)
         .into_iter()
         .filter_map(|(pid, bundle)| {
             let there = bundle.join("Contents/Info.plist").exists();
@@ -209,17 +215,95 @@ fn my_bundle() -> Option<PathBuf> {
     bundle_of(&std::env::current_exe().ok()?)
 }
 
+/// `path` with symbolic links (and macOS's /private, /System/Volumes/Data…) resolved, when it can be.
+fn real(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Where the app really is. macOS may run an app from a hidden read-only copy ("App Translocation")
+/// even when it sits in Applications — e.g. copied there with its download mark still on — so ask
+/// macOS for the original place.
+fn real_place(bundle: &Path) -> PathBuf {
+    if bundle.to_string_lossy().contains("/AppTranslocation/")
+        && let Some(original) = translocation::original(bundle)
+    {
+        return real(&original);
+    }
+    real(bundle)
+}
+
+#[cfg(target_os = "macos")]
+mod translocation {
+    use std::ffi::c_void;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::{Path, PathBuf};
+
+    type CFTypeRef = *const c_void;
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFURLCreateFromFileSystemRepresentation(alloc: CFTypeRef, buffer: *const u8, len: isize, is_dir: u8) -> CFTypeRef;
+        fn CFURLGetFileSystemRepresentation(url: CFTypeRef, resolve: u8, buffer: *mut u8, max: isize) -> u8;
+        fn CFRelease(cf: CFTypeRef);
+    }
+
+    #[link(name = "Security", kind = "framework")]
+    unsafe extern "C" {
+        fn SecTranslocateIsTranslocatedURL(path: CFTypeRef, translocated: *mut bool, error: *mut CFTypeRef) -> u8;
+        fn SecTranslocateCreateOriginalPathForURL(path: CFTypeRef, error: *mut CFTypeRef) -> CFTypeRef;
+    }
+
+    /// The place a translocated app was opened from; None when it isn't translocated or can't be told.
+    pub fn original(bundle: &Path) -> Option<PathBuf> {
+        let bytes = bundle.as_os_str().as_bytes();
+        // SAFETY: every CF object created here is released; buffers are sized and checked
+        unsafe {
+            let url = CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 1);
+            if url.is_null() {
+                return None;
+            }
+            let mut translocated = false;
+            let mut error = std::ptr::null();
+            let mut found = None;
+            if SecTranslocateIsTranslocatedURL(url, &mut translocated, &mut error) != 0 && translocated {
+                let original = SecTranslocateCreateOriginalPathForURL(url, &mut error);
+                if !original.is_null() {
+                    let mut buf = vec![0u8; 4096];
+                    if CFURLGetFileSystemRepresentation(original, 1, buf.as_mut_ptr(), buf.len() as isize) != 0 {
+                        let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+                        found = Some(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..end])));
+                    }
+                    CFRelease(original);
+                }
+            }
+            if !error.is_null() {
+                CFRelease(error);
+            }
+            CFRelease(url);
+            found
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod translocation {
+    pub fn original(_bundle: &std::path::Path) -> Option<std::path::PathBuf> {
+        None
+    }
+}
+
 fn gather(bundle: &Path) -> Facts {
-    let home = std::env::home_dir().unwrap_or_default();
+    let home = real(&std::env::home_dir().unwrap_or_default());
+    let place = real_place(bundle);
     let installed = applications_dirs(&home)
         .into_iter()
         .map(|d| d.join("Prism.app"))
-        .filter(|p| p != bundle)
+        .filter(|p| real(p) != place)
         .find_map(|p| bundle_version(&p).map(|v| (p, v)));
     Facts {
         mine: MINE.to_string(),
         on_disk: bundle_version(bundle),
-        outside: outside_applications(bundle, &home),
+        outside: outside_applications(&place, &home),
         installed,
         others: other_prisms(),
     }
@@ -227,8 +311,15 @@ fn gather(bundle: &Path) -> Facts {
 
 fn current_issue() -> Option<(Issue, PathBuf, Facts)> {
     let bundle = my_bundle()?;
-    let facts = gather(&bundle);
-    let (kind, other) = decide(&facts)?;
+    let mut facts = gather(&bundle);
+    let (mut kind, mut other) = decide(&facts)?;
+    // another Prism that is only closing (an update's restart, the button's switch) is gone in a
+    // moment: look again before saying it's left running
+    if matches!(kind, Kind::OldRunning | Kind::NewerRunning) {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        facts = gather(&bundle);
+        (kind, other) = decide(&facts)?;
+    }
     let issue = Issue { kind, version: facts.mine.clone(), other, place: facts.outside };
     Some((issue, bundle, facts))
 }
@@ -414,6 +505,29 @@ mod tests {
     }
 
     #[test]
+    fn the_process_that_restarted_this_one_is_not_counted() {
+        let ps = "  10 /Applications/Prism.app/Contents/MacOS/prism\n  11 /Applications/Prism.app/Contents/MacOS/prism\n";
+        assert_eq!(parse_ps(ps, &[11, 10]), vec![]);
+    }
+
+    #[test]
+    fn the_same_app_reached_by_another_path_is_still_installed() {
+        let dir = std::env::temp_dir().join(format!("prism-real-{}", uuid::Uuid::new_v4()));
+        let apps = dir.join("Applications");
+        fake_app(&apps.join("Prism.app"), BUNDLE_ID, "0.3.9");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&apps, dir.join("link")).unwrap();
+            assert_eq!(real_place(&dir.join("link/Prism.app")), real(&apps.join("Prism.app")));
+        }
+        // not translocated: its own place
+        assert_eq!(real_place(&apps.join("Prism.app")), real(&apps.join("Prism.app")));
+        // asking macOS about an app that isn't translocated says so
+        assert_eq!(translocation::original(&apps.join("Prism.app")), None);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_development_build_is_not_checked() {
         assert_eq!(bundle_of(Path::new("/w/target/debug/prism")), None);
         assert_eq!(bundle_of(Path::new("/Applications/Prism.app/Contents/MacOS/prism")), Some("/Applications/Prism.app".into()));
@@ -429,7 +543,7 @@ mod tests {
                   15 /Applications/Prism.app/Contents/MacOS/prism-helper\n\
                   99 /Applications/Prism.app/Contents/MacOS/prism\n";
         assert_eq!(
-            parse_ps(ps, 99),
+            parse_ps(ps, &[99, 1]),
             vec![(10, PathBuf::from("/Applications/Prism.app")), (11, PathBuf::from("/Volumes/Prism 1/Prism.app"))]
         );
     }
@@ -487,7 +601,7 @@ mod tests {
         let pid = child.id();
         std::thread::sleep(std::time::Duration::from_millis(500));
         let ps = output("/bin/ps", &["-xwwo", "pid=,command="]).unwrap();
-        assert!(parse_ps(&ps, std::process::id()).contains(&(pid, bundle.clone())), "found in the real process list");
+        assert!(parse_ps(&ps, &[std::process::id()]).contains(&(pid, bundle.clone())), "found in the real process list");
         assert!(running_inode(pid).is_some());
         assert!(same_program(pid, &bundle));
         let newer = dir.join("newer");
