@@ -25,6 +25,8 @@ pub enum Event {
     Text(String),
     /// what the agent is thinking right now (reasoning it streams before acting)
     Thought(String),
+    /// a tool it ran has returned its result
+    ToolEnd,
     /// a tool the agent decided to use
     Tool { name: String, input: Value },
     TurnEnd { result: Option<String>, cost: Option<f64>, error: bool },
@@ -231,6 +233,9 @@ impl Claude {
                                 _ => {}
                             }
                         }
+                    }
+                    Some("user") if v.pointer("/message/content").and_then(Value::as_array).is_some_and(|c| c.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))) => {
+                        sink(Event::ToolEnd);
                     }
                     Some("result") => {
                         busy.store(false, std::sync::atomic::Ordering::SeqCst);
