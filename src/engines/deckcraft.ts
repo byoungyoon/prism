@@ -6,12 +6,16 @@ import { api } from "../lib/api";
 import { fromBase64, toBase64 } from "./bytes";
 import type { EngineDef } from "./types";
 
-interface DeckcraftApi {
+export interface DeckcraftApi {
   execute(command: string, params?: object): Promise<unknown>;
   docInspect(params?: object): Promise<unknown>;
+  /** UI state; `window` [w, h] and `slideRect` [x, y, w, h] are in the engine's points */
+  uiInspect(params?: object): Promise<unknown>;
+  /** the whole engine screen: base64 PNG in `png` (or `data`) with its pixel size */
+  screenshot(params?: object): Promise<unknown>;
 }
 
-const apiOf = (frame: Window): DeckcraftApi | undefined => (frame as Window & { deckcraft?: DeckcraftApi }).deckcraft;
+export const apiOf = (frame: Window): DeckcraftApi | undefined => (frame as Window & { deckcraft?: DeckcraftApi }).deckcraft;
 
 /** the file name each frame was loaded with */
 const names = new WeakMap<Window, string>();

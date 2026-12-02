@@ -79,6 +79,7 @@ const SCREENS = {
   "name-long": "너무 긴 이름을 적고 Enter를 눌렀을 때",
   "name-hold": "터치로 고양이를 길게 눌러 메뉴를 띄운 모습",
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
+  "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 미리보기 오른쪽; -s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -612,15 +613,25 @@ async function openScreen(page, screen, o, data) {
     if (screen === "board") await phoneTab("보드").click();
     if (screen === "chat") await phoneTab("총괄").click();
   }
-  if (screen === "mode-menu" || screen === "pptx-mode") {
+  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region") {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
     await tabs.waitFor();
-    if (screen === "pptx-mode") {
+    if (screen === "pptx-mode" || screen === "pptx-region") {
       await tabs.getByRole("tab", { name: /PPTX/ }).click();
       // 폭이 좁으면 미리보기 탭으로 간 뒤에 기다린다 (그 전엔 영역이 숨어 있다)
       if (narrow) await page.getByRole("tabpanel", { name: "PPTX 탭" }).getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
       await page.getByRole("region", { name: "발표 자료 미리보기" }).waitFor({ timeout: 5000 });
+    }
+    if (screen === "pptx-region") {
+      // 미리보기가 준비돼야 '영역 지정' 버튼이 생긴다 (엔진이 설치돼 있어야 함)
+      await page.getByRole("button", { name: "영역 지정" }).click({ timeout: 20000 });
+      const box = await page.getByRole("region", { name: "영역 지정" }).boundingBox();
+      await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
+      await page.mouse.down();
+      await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.45, { steps: 6 });
+      await page.mouse.up();
+      await page.getByRole("textbox", { name: "이 영역에 시킬 일" }).fill("여기 글씨 크게");
     }
   }
   if (screen.startsWith("account")) {
