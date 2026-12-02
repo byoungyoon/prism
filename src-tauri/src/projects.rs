@@ -148,9 +148,6 @@ pub struct Settings {
     /// 토큰 말고 츄르를 받은 기록 (같은 보상을 두 번 주지 않으려고 날짜·카드를 적어 둔다)
     #[serde(default)]
     pub rewards: RewardLog,
-    /// 고양이 강화 단계: 털색 id("grey" 등, "cat:" 없음) → 0..=ENHANCE_MAX. 없으면 0
-    #[serde(default)]
-    pub enhance: BTreeMap<String, u8>,
 }
 
 /// 보상 지급 기록. 날짜(`*_day`)는 이 컴퓨터의 현지 날짜를 하루 단위 번호로 적은 것 (`today`). 0이면 받은 적 없음.
@@ -202,7 +199,6 @@ impl Default for Settings {
             cat_names: BTreeMap::new(),
             churu_rest: 0,
             rewards: RewardLog::default(),
-            enhance: BTreeMap::new(),
         }
     }
 }
@@ -467,21 +463,16 @@ pub struct GachaPulled {
     pub prefs: Settings,
 }
 
-/// 0..n 사이의 값을 치우침 없이 고른다 (나누어떨어지지 않는 구간의 난수는 버리고 다시 뽑는다).
-pub fn roll_mod(n: u32, rand: &mut dyn FnMut() -> u32) -> u32 {
-    let limit = u32::MAX - u32::MAX % n;
-    loop {
-        let x = rand();
-        if x < limit {
-            return x % n;
-        }
-    }
-}
-
 /// 뽑기 1회 난수 `rand`(0..=u32::MAX)로 고양이 id를 고른다. 가중치대로, 치우침 없이 (범위 밖 값은 버리고 다시 뽑는다).
 pub fn pick_cat(rand: &mut dyn FnMut() -> u32) -> &'static str {
     let total: u32 = GACHA_CATS.iter().map(|c| c.2).sum();
-    let r = roll_mod(total, rand);
+    let limit = u32::MAX - u32::MAX % total;
+    let r = loop {
+        let x = rand();
+        if x < limit {
+            break x % total;
+        }
+    };
     let mut acc = 0;
     for (id, _, w) in GACHA_CATS {
         acc += w;
@@ -538,109 +529,7 @@ pub fn gacha_info_value() -> GachaInfo {
     }
 }
 
-// ── 고양이 강화 ──
-
-/// 강화 1회 가격 (츄르). 실패·파괴여도 환급은 없다.
-pub const ENHANCE_PRICE: u64 = 20;
-/// 강화 최고 단계 (+20)
-pub const ENHANCE_MAX: u8 = 20;
-
-/// 강화 확률표. 인덱스 = 지금 단계 L (L → L+1). (성공%, 파괴%)
-/// 파괴%는 전체 시도 기준 (성공과 겹치지 않는다). 나머지는 실패해서 단계 그대로.
-/// 파괴되면 그 고양이의 단계만 0이 되고, 고양이는 그대로 가진다.
-pub const ENHANCE_RATES: [(u32, u32); 20] = [
-    (100, 0), (95, 0), (90, 0), (85, 0), (80, 0), (75, 0), (70, 0), (65, 0), (60, 0), (55, 0), (50, 0), (45, 0),
-    (40, 3), (36, 4), (32, 5), (28, 6), (24, 7), (20, 8), (16, 9), (12, 10),
-];
-
-/// 강화 대상 털색 12종 = 흰 고양이 + 뽑기 11종
-pub fn enhance_coats() -> Vec<&'static str> {
-    std::iter::once("white").chain(GACHA_CATS.iter().map(|c| c.0)).collect()
-}
-
-#[derive(Serialize, Clone, Copy, PartialEq, Debug)]
-#[serde(rename_all = "lowercase")]
-pub enum EnhanceOutcome {
-    Success,
-    Fail,
-    Destroy,
-}
-
-/// 강화 결과 (Rust enhance_cat). from·to는 강화 전후 단계.
-#[derive(Serialize, Clone)]
-#[serde(rename_all = "camelCase")]
-pub struct Enhanced {
-    pub coat: String,
-    pub outcome: EnhanceOutcome,
-    pub from: u8,
-    pub to: u8,
-    pub prefs: Settings,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EnhanceRate {
-    /// 지금 단계 (이 단계에서 +1 시도)
-    pub level: u8,
-    pub success: u32,
-    pub destroy: u32,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct EnhanceInfo {
-    pub price: u64,
-    pub max_level: u8,
-    pub rates: Vec<EnhanceRate>,
-}
-
-pub fn enhance_info_value() -> EnhanceInfo {
-    EnhanceInfo {
-        price: ENHANCE_PRICE,
-        max_level: ENHANCE_MAX,
-        rates: ENHANCE_RATES
-            .iter()
-            .enumerate()
-            .map(|(i, (success, destroy))| EnhanceRate { level: i as u8, success: *success, destroy: *destroy })
-            .collect(),
-    }
-}
-
-/// 강화 한 번 (순수 계산). 성공하면 `(결과, 전 단계, 후 단계)`.
-/// Err (차감·변경 없음): 없는 털색 · 12종을 다 모으지 않음 · 이미 +20 · 츄르 모자람.
-/// 통과하면 20츄르를 빼고 난수 한 번으로 성공/실패/파괴를 정한다.
-pub fn enhance_roll(s: &mut Settings, coat: &str, rand: &mut dyn FnMut() -> u32) -> Result<(EnhanceOutcome, u8, u8), String> {
-    let coats = enhance_coats();
-    if !coats.contains(&coat) {
-        return Err("없는 털색이에요".into());
-    }
-    let have = coats.iter().filter(|c| s.owned.iter().any(|x| *x == format!("cat:{c}"))).count();
-    if have < coats.len() {
-        return Err(format!("고양이 {}종을 모두 모아야 강화할 수 있어요 (아직 {}종 남았어요)", coats.len(), coats.len() - have));
-    }
-    let from = s.enhance.get(coat).copied().unwrap_or(0);
-    if from >= ENHANCE_MAX {
-        return Err("이미 +20이라 더 강화할 수 없어요".into());
-    }
-    if s.churu < ENHANCE_PRICE {
-        return Err(format!("츄르가 {}개 모자라요 (강화 {}츄르, 있는 츄르 {}개)", ENHANCE_PRICE - s.churu, ENHANCE_PRICE, s.churu));
-    }
-    s.churu -= ENHANCE_PRICE;
-    let (success, destroy) = ENHANCE_RATES[from as usize];
-    let r = roll_mod(100, rand);
-    let (outcome, to) = if r < destroy {
-        s.enhance.insert(coat.to_string(), 0);
-        (EnhanceOutcome::Destroy, 0)
-    } else if r < destroy + success {
-        s.enhance.insert(coat.to_string(), from + 1);
-        (EnhanceOutcome::Success, from + 1)
-    } else {
-        (EnhanceOutcome::Fail, from)
-    };
-    Ok((outcome, from, to))
-}
-
-/// 난수 한 개 (uuid v4의 앞 4바이트). 뽑기·강화 명령만 쓴다.
+/// 난수 한 개 (uuid v4의 앞 4바이트). 뽑기 명령만 쓴다.
 fn random_u32() -> u32 {
     let b = uuid::Uuid::new_v4();
     let a = b.as_bytes();
@@ -826,17 +715,6 @@ impl Projects {
         };
         self.save_prefs();
         Ok(GachaPulled { cat, is_new, prefs: snap })
-    }
-
-    /// 고양이 강화 한 번. 계산·차감·단계 변경·저장을 한 잠금 안에서 하고, 결과를 돌려준다. 실패하면 아무것도 안 바뀐다.
-    pub fn enhance(&self, coat: &str, rand: &mut dyn FnMut() -> u32) -> Result<Enhanced, String> {
-        let (outcome, from, to, snap) = {
-            let mut p = self.prefs.lock().unwrap();
-            let (outcome, from, to) = enhance_roll(&mut p, coat, rand)?;
-            (outcome, from, to, p.clone())
-        };
-        self.save_prefs();
-        Ok(Enhanced { coat: coat.to_string(), outcome, from, to, prefs: snap })
     }
 
     fn save_prefs(&self) {
@@ -1184,20 +1062,6 @@ pub fn gacha_info() -> GachaInfo {
     gacha_info_value()
 }
 
-/// 고양이 강화 확률표 (강화 가격·최고 단계·단계별 성공%·파괴%)
-#[tauri::command]
-pub fn enhance_info() -> EnhanceInfo {
-    enhance_info_value()
-}
-
-/// 고양이 강화 1회 (`coat`는 털색 id, 예 "grey"). 결과와 저장된 Settings를 돌려주고 "prefs" 이벤트를 보낸다.
-#[tauri::command]
-pub fn enhance_cat(app: AppHandle, projects: State<'_, Projects>, coat: String) -> Result<Enhanced, String> {
-    let r = projects.enhance(&coat, &mut random_u32)?;
-    let _ = app.emit("prefs", &r.prefs);
-    Ok(r)
-}
-
 #[tauri::command]
 pub fn prefs_clear_restart(projects: State<'_, Projects>) -> Settings {
     projects.prefs.lock().unwrap().restart = None;
@@ -1485,159 +1349,6 @@ mod churu_tests {
             assert_eq!(found, ids.to_vec(), "{tier}");
             assert!(info.cats.iter().filter(|c| c.tier == *tier).all(|c| c.percent == *percent), "{tier}");
         }
-    }
-
-    fn all_coats_owned(s: &mut Settings) {
-        for c in enhance_coats() {
-            let id = format!("cat:{c}");
-            if !s.owned.contains(&id) {
-                s.owned.push(id);
-            }
-        }
-    }
-
-    #[test]
-    fn enhance_table_has_twenty_levels_with_the_agreed_numbers() {
-        let success: Vec<u32> = ENHANCE_RATES.iter().map(|r| r.0).collect();
-        assert_eq!(success, vec![100, 95, 90, 85, 80, 75, 70, 65, 60, 55, 50, 45, 40, 36, 32, 28, 24, 20, 16, 12]);
-        let destroy: Vec<u32> = ENHANCE_RATES.iter().map(|r| r.1).collect();
-        assert_eq!(destroy, vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 4, 5, 6, 7, 8, 9, 10]);
-        assert_eq!(enhance_coats().len(), 12);
-        let info = enhance_info_value();
-        assert_eq!((info.price, info.max_level, info.rates.len()), (20, 20, 20));
-        assert_eq!((info.rates[0].level, info.rates[0].success, info.rates[0].destroy), (0, 100, 0));
-        assert_eq!((info.rates[19].level, info.rates[19].success, info.rates[19].destroy), (19, 12, 10));
-    }
-
-    #[test]
-    fn enhance_is_locked_until_all_twelve_coats_are_owned() {
-        let mut s = fresh();
-        s.churu = 100;
-        s.owned.push("cat:grey".into());
-        let err = enhance_roll(&mut s, "white", &mut || 0).unwrap_err();
-        assert!(err.contains("10종 남았어요"), "{err}");
-        assert_eq!(s.churu, 100);
-        assert!(s.enhance.is_empty());
-    }
-
-    #[test]
-    fn enhance_refuses_unknown_coat_max_level_and_short_balance_without_change() {
-        let mut s = fresh();
-        all_coats_owned(&mut s);
-        s.churu = 19;
-        assert!(enhance_roll(&mut s, "없는털", &mut || 0).unwrap_err().contains("없는 털색"));
-        assert!(enhance_roll(&mut s, "grey", &mut || 0).unwrap_err().contains("1개 모자라요"));
-        assert_eq!(s.churu, 19);
-        assert!(s.enhance.is_empty());
-        s.churu = 1_000;
-        s.enhance.insert("grey".into(), 20);
-        assert!(enhance_roll(&mut s, "grey", &mut || 0).unwrap_err().contains("+20"));
-        assert_eq!(s.churu, 1_000);
-        assert_eq!(s.enhance["grey"], 20);
-    }
-
-    #[test]
-    fn enhance_success_charges_twenty_and_levels_up() {
-        let mut s = fresh();
-        all_coats_owned(&mut s);
-        s.churu = 40;
-        // L0 성공 100%: 어떤 난수든 성공
-        let r = enhance_roll(&mut s, "grey", &mut || 0).unwrap();
-        assert_eq!(r, (EnhanceOutcome::Success, 0, 1));
-        assert_eq!(s.churu, 20);
-        assert_eq!(s.enhance["grey"], 1);
-    }
-
-    #[test]
-    fn enhance_fail_keeps_level_and_still_charges() {
-        let mut s = fresh();
-        all_coats_owned(&mut s);
-        s.churu = 40;
-        s.enhance.insert("grey".into(), 1); // L1 성공 95% → 95~99가 실패
-        assert_eq!(enhance_roll(&mut s, "grey", &mut || 95).unwrap(), (EnhanceOutcome::Fail, 1, 1));
-        assert_eq!(s.churu, 20);
-        assert_eq!(s.enhance["grey"], 1);
-        assert_eq!(enhance_roll(&mut s, "grey", &mut || 94).unwrap(), (EnhanceOutcome::Success, 1, 2));
-        assert_eq!(s.churu, 0);
-    }
-
-    #[test]
-    fn enhance_destroy_boundary_at_plus_12_resets_only_that_coat() {
-        // L12: 파괴 3%, 성공 40% → 0~2 파괴, 3~42 성공, 43~99 실패
-        let base = |churu: u64| {
-            let mut s = fresh();
-            all_coats_owned(&mut s);
-            s.churu = churu;
-            s.enhance.insert("grey".into(), 12);
-            s.enhance.insert("ginger".into(), 7);
-            s
-        };
-        let mut s = base(20);
-        assert_eq!(enhance_roll(&mut s, "grey", &mut || 2).unwrap(), (EnhanceOutcome::Destroy, 12, 0));
-        assert_eq!(s.enhance["grey"], 0);
-        assert_eq!(s.enhance["ginger"], 7); // 다른 고양이는 그대로
-        assert!(s.owned.iter().any(|x| x == "cat:grey")); // 고양이는 그대로 가진다
-        assert_eq!(s.churu, 0);
-
-        assert_eq!(enhance_roll(&mut base(20), "grey", &mut || 3).unwrap(), (EnhanceOutcome::Success, 12, 13));
-        assert_eq!(enhance_roll(&mut base(20), "grey", &mut || 42).unwrap(), (EnhanceOutcome::Success, 12, 13));
-        assert_eq!(enhance_roll(&mut base(20), "grey", &mut || 43).unwrap(), (EnhanceOutcome::Fail, 12, 12));
-    }
-
-    #[test]
-    fn enhance_never_destroys_below_plus_12() {
-        // +0~+11은 파괴 0%: 가장 작은 난수(0)여도 성공이고, 가장 큰 구간(99)이라도 파괴되지 않는다
-        for lv in 0..12u8 {
-            let mut s = fresh();
-            all_coats_owned(&mut s);
-            s.churu = 20;
-            s.enhance.insert("grey".into(), lv);
-            let (o, _, _) = enhance_roll(&mut s, "grey", &mut || 0).unwrap();
-            assert_eq!(o, EnhanceOutcome::Success, "+{lv}");
-            let mut s = fresh();
-            all_coats_owned(&mut s);
-            s.churu = 20;
-            s.enhance.insert("grey".into(), lv);
-            let (o, _, _) = enhance_roll(&mut s, "grey", &mut || 99).unwrap();
-            assert_ne!(o, EnhanceOutcome::Destroy, "+{lv}");
-        }
-    }
-
-    #[test]
-    fn enhance_cannot_go_past_twenty() {
-        let mut s = fresh();
-        all_coats_owned(&mut s);
-        s.churu = 1_000;
-        s.enhance.insert("grey".into(), 19);
-        // L19 파괴 10%: 난수 10은 성공 구간(10~21)
-        assert_eq!(enhance_roll(&mut s, "grey", &mut || 10).unwrap(), (EnhanceOutcome::Success, 19, 20));
-        assert!(enhance_roll(&mut s, "grey", &mut || 0).is_err());
-        assert_eq!(s.enhance["grey"], 20);
-        assert_eq!(s.churu, 980);
-    }
-
-    #[test]
-    fn enhance_old_settings_file_loads_with_no_levels() {
-        let s: Settings = serde_json::from_str(r#"{"churu":5,"owned":["cat:white"]}"#).unwrap();
-        assert!(s.enhance.is_empty());
-        assert_eq!(s.churu, 5);
-    }
-
-    #[test]
-    fn enhance_survives_save_and_reload() {
-        let dir = std::env::temp_dir().join(format!("prism-enhance-{}", uuid::Uuid::new_v4()));
-        let file = dir.join("settings.json");
-        let mut s = fresh();
-        all_coats_owned(&mut s);
-        s.churu = 40;
-        let ps = Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(s) };
-        let r = ps.enhance("grey", &mut || 0).unwrap();
-        assert_eq!((r.outcome, r.from, r.to), (EnhanceOutcome::Success, 0, 1));
-        assert_eq!(r.prefs.churu, 20);
-        let saved: Settings = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
-        assert_eq!(saved.enhance["grey"], 1);
-        assert_eq!(saved.churu, 20);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

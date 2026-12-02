@@ -1,4 +1,4 @@
-// 핸드폰(원격 접속)에서도 츄르를 쓸 수 있어야 한다: 상점·뽑기·강화·고양이 꾸미기 명령이
+// 핸드폰(원격 접속)에서도 츄르를 쓸 수 있어야 한다: 상점·뽑기·고양이 꾸미기 명령이
 // api.ts가 부르는 이름과 인자 그대로 원격 목록(remote.rs dispatch)에 있는지 본다.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -12,8 +12,6 @@ const COMMANDS = {
   shop_buy: ["id"],
   gacha_info: [],
   gacha_pull: [],
-  enhance_info: [],
-  enhance_cat: ["coat"],
   prefs_set_coat: ["member", "coat"],
   prefs_set_cat_name: ["member", "name"],
 };
