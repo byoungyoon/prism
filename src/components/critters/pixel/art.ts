@@ -384,12 +384,10 @@ const MAKERS: Record<Row, (i: number) => Frame> = { front: frontFrame, side: sid
 /** frame `i` of a row (0–3; the side walk has 0–7) */
 export const frameOf = (row: Row, i: number): Frame => MAKERS[row](i);
 
-/** the frame at one letter per drawing dot (its own size): any filled dot of each K × K block */
+/** the frame at one letter per drawing dot, FW × FH: any filled dot of each K × K block */
 export function letters(f: Frame): string[][] {
   const at = f.fine;
-  const rows = at.length / K;
-  const cols = at[0].length / K;
-  return Array.from({ length: rows }, (_, y) =>
-    Array.from({ length: cols }, (_, x) => [at[y * K][x * K], at[y * K][x * K + 1], at[y * K + 1][x * K], at[y * K + 1][x * K + 1]].find((c) => c !== ".") ?? "."),
+  return Array.from({ length: FH }, (_, y) =>
+    Array.from({ length: FW }, (_, x) => [at[y * K][x * K], at[y * K][x * K + 1], at[y * K + 1][x * K], at[y * K + 1][x * K + 1]].find((c) => c !== ".") ?? "."),
   );
 }

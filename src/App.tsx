@@ -1,12 +1,10 @@
 import { useEffect, useState } from "react";
 import { isRemote, onConnection } from "./lib/transport";
 import { AnimatePresence, motion } from "motion/react";
-import { useApp, useShownTeams, waitsForMe, type View } from "./store";
+import { useApp, type View } from "./store";
 import { TopBar } from "./components/TopBar";
-import { LeadChat } from "./components/LeadChat";
-import { UnifiedChat } from "./components/UnifiedChat";
-import { TaskBoard } from "./components/TaskBoard";
-import { CenterOffice } from "./components/office/CenterOffice";
+import { ModeScreen } from "./modes/ModeScreen";
+import { syncWorkMode } from "./modes/store";
 import { AccountSheet } from "./components/AccountSheet";
 import { Onboarding } from "./components/Onboarding";
 import { UpdateBanner } from "./components/UpdateBanner";
@@ -27,15 +25,6 @@ const page = {
   exit: { opacity: 0, scale: 0.985 },
   transition: { type: "spring" as const, stiffness: 260, damping: 28 },
 };
-
-/** Center of the 관제탑: every team's reports (the 작업 보드 on the right shows the floors). */
-function CenterPanel() {
-  return (
-    <div className="relative flex min-w-0 flex-[999_1_480px] flex-col">
-      <CenterOffice />
-    </div>
-  );
-}
 
 /** Keep the app exactly as tall as what's visible: on a phone the on-screen keyboard covers the
  * bottom of the layout viewport, which would hide the chat input. */
@@ -58,85 +47,12 @@ function useVisibleHeight() {
     };
   }, []);
 }
-
-function useNarrow() {
-  const q = "(max-width: 820px)";
-  const [narrow, setNarrow] = useState(() => window.matchMedia(q).matches);
-  useEffect(() => {
-    const m = window.matchMedia(q);
-    const on = () => setNarrow(m.matches);
-    m.addEventListener("change", on);
-    return () => m.removeEventListener("change", on);
-  }, []);
-  return narrow;
-}
-
-/** The left side: one conversation. A single team gets its 총괄 chat; several share one timeline
- * where "@팀이름" picks who gets each order. */
-function LeadColumn() {
-  const many = useShownTeams().length > 1;
-  return many ? <UnifiedChat /> : <LeadChat />;
-}
-
-const PHONE_TABS = [
-  { id: "chat", label: "총괄" },
-  { id: "feed", label: "사무실" },
-  { id: "board", label: "보드" },
-] as const;
-
-function MainView() {
-  const { left, right } = useApp(useShallow((s) => ({ left: s.left, right: s.right })));
-  const narrow = useNarrow();
-  const [tab, setTab] = useState<(typeof PHONE_TABS)[number]["id"]>("chat");
-  // a clicked notification: the 허락 칸 sits in the chat tab
-  const askFocus = useApp((s) => s.askFocus);
-  useEffect(() => {
-    // only a fresh click: an old one (nothing to scroll to) mustn't move the tab later
-    if (askFocus && Date.now() - askFocus.at < 3000) setTab("chat");
-  }, [askFocus]);
-  const pending = useShownTeams().reduce(
-    (n, { team }) => n + team.chat.filter(waitsForMe).length,
-    0,
-  );
-
-  return narrow ? (
-      <div className="relative flex min-h-0 min-w-0 flex-auto flex-col gap-2 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-        <div role="tablist" aria-label="화면" className="glass flex max-w-full gap-0.5 self-center rounded-full p-1">
-          {PHONE_TABS.map((t) => {
-            const on = tab === t.id;
-            return (
-              <button key={t.id} role="tab" aria-selected={on} onClick={() => setTab(t.id)} className="relative flex min-h-10 items-center gap-1.5 rounded-full border-0 bg-transparent px-5 text-[13.5px] font-medium" style={{ color: on ? "#2B2520" : "var(--text)" }}>
-                {on && <motion.span layoutId="phone-tab" className="absolute inset-0 rounded-full" style={{ background: "var(--amber)" }} />}
-                <span className="relative">{t.label}</span>
-                {t.id === "feed" && pending > 0 && (
-                  <span className="relative rounded-full px-1.5 text-[11px] font-semibold" style={{ background: "var(--block)", color: "#fff" }}>
-                    {pending}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-        {/* panels fill the phone width */}
-        <div className="flex min-h-0 min-w-0 flex-auto flex-col [&>section]:max-w-none [&>section]:min-w-0 [&>section]:flex-auto">
-          {tab === "chat" ? <LeadColumn /> : tab === "feed" ? <CenterOffice /> : <TaskBoard />}
-        </div>
-      </div>
-    ) : (
-    <div className="relative flex min-h-0 flex-auto gap-3 p-3">
-      {left && <LeadColumn />}
-      <CenterPanel />
-      {right && <TaskBoard />}
-    </div>
-    );
-}
-
 function Screen({ view }: { view: View }) {
   switch (view.name) {
     case "home":
       return <HomeScreen />;
     case "main":
-      return <MainView />;
+      return <ModeScreen />;
     case "agent":
       return <AgentScreen id={view.id} />;
     case "settings":
@@ -235,6 +151,10 @@ export default function App() {
   useEffect(() => {
     void init();
   }, [init]);
+
+  useEffect(() => {
+    void syncWorkMode();
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;

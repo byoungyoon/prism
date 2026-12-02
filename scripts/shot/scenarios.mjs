@@ -196,20 +196,6 @@ export const GACHA_INFO = {
 /** 뽑기 시연용: 고양이 탭에 일부만 가진 상태 (흰·회색·치즈·고등어·은색 고등어) */
 const PARTIAL_OWNED = ["cat:white", "cat:grey", "cat:cream", "cat:ginger", "cat:silver"];
 
-/** 고양이 강화 확률표 (Rust enhance_info 와 같은 모양). 한 번에 20츄르. +12부터 파괴가 생긴다. 실패 = 100 - 성공 - 파괴 */
-export const ENHANCE_INFO = {
-  price: 20,
-  maxLevel: 20,
-  rates: Array.from({ length: 20 }, (_, level) => ({
-    level,
-    success: Math.max(20, 92 - level * 4),
-    destroy: level >= 12 ? Math.min(30, (level - 11) * 3) : 0,
-  })),
-};
-
-/** 강화 시연: 털색별 단계 (사무실·휴게실 반영 확인용). 흰 고양이는 강화 기본 대상이라 +3 */
-const ENHANCE_LEVELS = { white: 3, grey: 8, cream: 12, ginger: 16, silver: 20, black: 5, siamese: 10, tuxedo: 14 };
-
 /** 상점 물건 전부 (src/lib/shop.ts 의 id와 같아야 한다). demo는 전부 보유 상태로 찍는다. */
 const ALL_OWNED = [
   "cat:white", "cat:grey", "cat:cream", "cat:ginger", "cat:bicolor", "cat:silver", "cat:black", "cat:calico", "cat:brown", "cat:siamese", "cat:pink", "cat:tuxedo",
@@ -443,19 +429,16 @@ const SCENARIOS = {
   },
 
   // 고양이 뽑기 시연 (fresh 사무실 위에): gacha = 츄르 넉넉, 새 고양이가 나옴 / gacha-dup = 같은 고양이가 나옴 / gacha-legend = 레전더리(샴)가 나옴 / gacha-poor = 츄르 부족
+  // PPTX 모드: 데모팀의 적용 대기 카드(T-21)가 발표 자료(.pptx)를 가지고 있다 (미리보기 화면용)
+  pptx: (now) => {
+    const d = SCENARIOS.history(now);
+    d.results["T-21"].live = [{ path: "shots/fixtures/발표자료.pptx", size: 52340 }];
+    return d;
+  },
   "gacha": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:calico" }),
   "gacha-dup": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:grey" }),
   "gacha-legend": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:siamese" }),
   "gacha-poor": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(120, PARTIAL_OWNED), gachaNext: "cat:calico" }),
-
-  // 고양이 강화 시연 (fresh 사무실 위에). enhanceNext = 다음 강화 결과 (success·fail·destroy). 흰 고양이를 강화한다.
-  "enhance-locked": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(500, PARTIAL_OWNED) }), // 다 모으기 전: 잠김 + 남은 수
-  "enhance": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, ALL_OWNED), enhance: { white: 3 } }, enhanceNext: "success" }), // 열림, +3 → +4
-  "enhance-evolve": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, ALL_OWNED), enhance: { white: 7 } }, enhanceNext: "success" }), // +7 → +8 진화
-  "enhance-legend": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, ALL_OWNED), enhance: { white: 19 } }, enhanceNext: "success" }), // +19 → +20 전설
-  "enhance-fail": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, ALL_OWNED), enhance: { white: 9 } }, enhanceNext: "fail" }), // 실패: 단계 그대로
-  "enhance-destroy": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, ALL_OWNED), enhance: { white: 13 } }, enhanceNext: "destroy" }), // 파괴: +0으로
-  "enhance-office": (now) => ({ ...SCENARIOS.demo(now), prefs: { ...prefs(0, ALL_OWNED), enhance: ENHANCE_LEVELS } }), // 강화 단계가 사무실 고양이에 반영된 모습
 
   // 팀이 없을 때: 홈 화면(프로젝트 목록만)
   empty: (now) => ({

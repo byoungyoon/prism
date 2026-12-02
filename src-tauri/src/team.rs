@@ -3525,6 +3525,8 @@ impl TeamManager {
             (Some(home), Some(work)) if a.role == "lead" => Some((home, work)),
             _ => None,
         };
+        // the app-wide work mode ("default" | "pptx"): PPTX adds the 총괄's note and gives everyone the design tools
+        let work_mode = self.app.try_state::<Projects>().map(|p| p.work_mode()).unwrap_or_else(|| "default".into());
         let system = prompts::system(&prompts::Scope {
             role: &a.role,
             can_use_managers: cfg.managers.max > 0,
@@ -3534,6 +3536,7 @@ impl TeamManager {
             workspace,
             workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
             run: &team.run,
+            pptx: work_mode == "pptx",
         });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh
@@ -3548,10 +3551,13 @@ impl TeamManager {
         // figcraft·deckcraft add a long tool list, so only members doing design or slide work get them:
         // a 작업자 when its card (or its folder, for a resumed card) has such work; a 팀장·총괄 when
         // any card of the team does, since they supervise all of them
-        let design_tools = match a.role.as_str() {
-            "worker" => task.as_ref().is_some_and(card_is_design) || !engine_files_of(Some(std::path::Path::new(&a.cwd)), &design_exts()).is_empty(),
-            _ => team.tasks.iter().any(card_is_design),
-        };
+        let design_tools = wants_design_tools(
+            &work_mode,
+            &a.role,
+            task.as_ref().is_some_and(card_is_design),
+            || !engine_files_of(Some(std::path::Path::new(&a.cwd)), &design_exts()).is_empty(),
+            || team.tasks.iter().any(card_is_design),
+        );
         // a fresh session gets its task card (and, for a reused 작업자, a line about its last card);
         // a resumed one already has it
         let handoff = team.agent_mut(aid).and_then(|x| x.handoff.take());
@@ -4130,6 +4136,25 @@ impl TeamManager {
     /// "총괄 대화 새로 시작": the 총괄 writes a short hand-over memo, then its session ends and a new one
     /// (same folder and branch) starts with that memo and the card list as its first message. Cards,
     /// workers and their folders stay; the chat history stays on screen with a divider.
+    /// The work mode was switched. A 총괄 that is at work on its team gets a new conversation, the same way
+    /// the 새 대화 button does it, so it picks up the new tools and instructions. One that is busy keeps its
+    /// conversation (it gets the change the next time it starts); teams without a running 총괄 are untouched.
+    pub fn work_mode_changed(&self) {
+        let pids: Vec<String> = self.teams.lock().unwrap().keys().cloned().collect();
+        for pid in pids {
+            let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/lead"));
+            if !alive {
+                continue;
+            }
+            let mut teams = self.teams.lock().unwrap();
+            if let Some(team) = teams.get_mut(&pid) {
+                if let Err(e) = self.start_renew(team, false) {
+                    team.log(format!("작업 모드를 바꿨지만 총괄을 새로 시작하지 못했다: {e}"), None);
+                }
+            }
+        }
+    }
+
     pub fn lead_renew(&self, pid: &str) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
@@ -6707,6 +6732,25 @@ pub fn task_engine_files(teams: Teams<'_>, project_id: String, task_id: String, 
     Ok(engine_files_of(spot.worktree.as_deref(), &exts))
 }
 
+/// Whether a member gets the design tools (figcraft·deckcraft). In the PPTX work mode every member does;
+/// otherwise a 작업자 gets them for its own card (or a folder with design files), and a 팀장·총괄 when any
+/// card of the team is design work. The checks come in as closures so they only run when needed.
+fn wants_design_tools(
+    work_mode: &str,
+    role: &str,
+    task_is_design: bool,
+    folder_has_engine_files: impl FnOnce() -> bool,
+    team_has_design: impl FnOnce() -> bool,
+) -> bool {
+    if work_mode == "pptx" {
+        return true;
+    }
+    match role {
+        "worker" => task_is_design || folder_has_engine_files(),
+        _ => team_has_design(),
+    }
+}
+
 /// Whether a card is design or slide work (see `launch::is_design_work`).
 fn card_is_design(t: &Task) -> bool {
     crate::launch::is_design_work(&format!("{} {} {} {}", t.title, t.goal, t.files.join(" "), t.done_when.join(" ")))
@@ -7920,3 +7964,32 @@ mod history_tests {
     }
 }
 
+
+#[cfg(test)]
+mod work_mode_tests {
+    use super::wants_design_tools;
+
+    #[test]
+    fn pptx_mode_gives_every_member_the_design_tools() {
+        for role in ["lead", "mgr", "worker"] {
+            assert!(wants_design_tools("pptx", role, false, || false, || false), "{role}");
+        }
+    }
+
+    #[test]
+    fn default_mode_keeps_the_old_rules() {
+        // a 작업자: its own card, or design files in its folder
+        assert!(wants_design_tools("default", "worker", true, || false, || false));
+        assert!(wants_design_tools("default", "worker", false, || true, || false));
+        assert!(!wants_design_tools("default", "worker", false, || false, || true));
+        // a 팀장·총괄: any card of the team
+        assert!(wants_design_tools("default", "lead", false, || false, || true));
+        assert!(!wants_design_tools("default", "mgr", false, || false, || false));
+    }
+
+    #[test]
+    fn unknown_mode_text_counts_as_default() {
+        assert!(!wants_design_tools("PPTX", "worker", false, || false, || false));
+        assert!(!wants_design_tools("", "lead", false, || false, || false));
+    }
+}
