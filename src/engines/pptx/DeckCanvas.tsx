@@ -1,0 +1,725 @@
+// Figma-style board for a Deck: every slide is a frame stacked on an endless board. Wheel pans,
+// ⌘/ctrl+wheel zooms, drags select, move (with snapping), resize (8 handles), draw and edit text.
+// All edits go through the Deck: a drag only previews (ghost boxes) and writes once on release.
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent as RKeyboardEvent,
+  type MouseEvent as RMouseEvent,
+  type PointerEvent as RPointerEvent,
+  type ReactNode,
+} from "react";
+import { FALLBACK_FONTS, findShape, EMU_PX, type Box, type Deck, type Slide } from "./model";
+import { SlideView } from "./SlideView";
+import {
+  boardToScreen,
+  boxFromPoints,
+  boxToScreenRect,
+  centerView,
+  fitView,
+  frameAt,
+  handlePoint,
+  hitTop,
+  layoutFrames,
+  mapInto,
+  marqueeIds,
+  pxPerEmu,
+  resizeBox,
+  roundBox,
+  screenToBoard,
+  snapMove,
+  snapTol,
+  unionBox,
+  zoomAt,
+  type Frame,
+  type Guide,
+  type Handle,
+  type Tool,
+  type View,
+} from "./canvasMath";
+
+export interface Selection {
+  slide: number;
+  ids: number[];
+}
+
+/** the text box being typed in; `fresh` = made by the text tool just now (empty ones are dropped) */
+export interface Editing {
+  slide: number;
+  id: number;
+  fresh?: boolean;
+}
+
+export interface CanvasApi {
+  /** a shape's (or, with id null, a slide frame's) screen rectangle inside the canvas */
+  boxToScreen(slideIndex: number, id: number | null): DOMRect | null;
+  viewport: View;
+}
+
+export interface CanvasHandle {
+  fit(): void;
+  focusSlide(index: number): void;
+  /** zooms by a factor around the middle of the canvas */
+  zoomBy(factor: number): void;
+}
+
+export interface DeckCanvasProps {
+  deck: Deck;
+  onChange(): void;
+  selection: Selection;
+  onSelect(sel: Selection): void;
+  editing: Editing | null;
+  onEditing(e: Editing | null): void;
+  tool: Tool;
+  onTool(t: Tool): void;
+  /** drawn above the canvas (agent cursors go here); pointer events pass through */
+  overlay?: (api: CanvasApi) => ReactNode;
+  /** a marquee was released on a slide: its rectangle in slide coordinates (EMU) */
+  onRegionSelect?: (slide: number, box: Box) => void;
+}
+
+/** the operation in progress; the pointer handlers update it, release commits it */
+type Op =
+  | { kind: "pan" }
+  | { kind: "move"; slide: number; moved: boolean; items: { id: number; box: Box }[]; delta: { x: number; y: number }; guides: Guide[] }
+  | { kind: "resize"; slide: number; moved: boolean; handle: Handle; union: Box; items: { id: number; box: Box }[]; next: Box }
+  | { kind: "marquee"; slide: number; moved: boolean; a: { x: number; y: number }; b: { x: number; y: number }; rect: Box }
+  | { kind: "create"; slide: number; moved: boolean; tool: Exclude<Tool, "select">; a: { x: number; y: number }; b: { x: number; y: number } };
+
+const DRAG_PX = 3;
+const DEFAULT_SIZE = { w: 3000000, h: 1000000 };
+const TOOL_KIND = { text: "text", rect: "rect", ellipse: "ellipse" } as const;
+const CURSOR: Record<Handle, string> = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", ne: "nesw-resize", sw: "nesw-resize", nw: "nwse-resize", se: "nwse-resize" };
+const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
+/** the arrange order for ⌘] ⌘[ ⇧⌘] ⇧⌘[ */
+const ARRANGE = { forward: "forward", backward: "backward", front: "front", back: "back" } as const;
+
+export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function DeckCanvas(props, ref) {
+  const { deck, onChange, selection, onSelect, editing, onEditing, tool, onTool, overlay, onRegionSelect } = props;
+  const box = useRef<HTMLDivElement>(null);
+  const [size, setSize] = useState({ w: 0, h: 0 });
+  const [view, setView] = useState<View>({ panX: 0, panY: 0, zoom: 1 });
+  const viewRef = useRef(view);
+  viewRef.current = view;
+  const [op, setOp] = useState<Op | null>(null);
+  const spaceRef = useRef(false);
+  const [spaceDown, setSpaceDown] = useState(false);
+  const fitted = useRef(false);
+
+  const slides: Slide[] = deck.slides();
+  const frames = layoutFrames(slides.map((s) => ({ width: s.width, height: s.height })));
+  const k = pxPerEmu(view);
+
+  // ── viewport ──
+
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => setSize({ w: el.clientWidth, h: el.clientHeight });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (fitted.current || !size.w || !size.h) return;
+    fitted.current = true;
+    setView(fitView(frames, size.w, size.h));
+  });
+
+  // wheel must be a non-passive native listener to stop the page from scrolling
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const r = el.getBoundingClientRect();
+      const sx = e.clientX - r.left;
+      const sy = e.clientY - r.top;
+      if (e.ctrlKey || e.metaKey) setView((v) => zoomAt(v, sx, sy, Math.exp(-e.deltaY * 0.003)));
+      else if (e.shiftKey && !e.deltaX) setView((v) => ({ ...v, panX: v.panX - e.deltaY }));
+      else setView((v) => ({ ...v, panX: v.panX - e.deltaX, panY: v.panY - e.deltaY }));
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, []);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      fit: () => setView(fitView(frames, size.w, size.h)),
+      focusSlide: (i: number) => {
+        const f = frames[i];
+        if (f) setView((v) => centerView(v, f, size.w, size.h));
+      },
+      zoomBy: (factor: number) => setView((v) => zoomAt(v, size.w / 2, size.h / 2, factor)),
+    }),
+    // frames are rebuilt each render; the size is what matters
+    [frames.length, size.w, size.h, slides.map((s) => `${s.width}x${s.height}`).join()],
+  );
+
+  // ── geometry helpers ──
+
+  const local = (e: { clientX: number; clientY: number }) => {
+    const r = box.current!.getBoundingClientRect();
+    return { sx: e.clientX - r.left, sy: e.clientY - r.top };
+  };
+  const toBoard = (e: { clientX: number; clientY: number }) => {
+    const { sx, sy } = local(e);
+    return screenToBoard(viewRef.current, sx, sy);
+  };
+  /** a board point as slide coordinates (EMU) of a frame */
+  const toSlide = (f: Frame, b: { x: number; y: number }) => ({ x: b.x - f.x, y: b.y - f.y });
+
+  /** the drag preview of the selected shapes (slide coordinates), or null when nothing is dragged */
+  const ghostOf = (o: Op | null): Map<number, Box> | null => {
+    if (!o || (o.kind !== "move" && o.kind !== "resize")) return null;
+    const m = new Map<number, Box>();
+    for (const it of o.items) {
+      const b = o.kind === "move" ? { ...it.box, x: it.box.x + o.delta.x, y: it.box.y + o.delta.y } : mapInto(o.union, o.next, it.box);
+      m.set(it.id, b);
+    }
+    return m;
+  };
+  const ghostOn = (slide: number) => (op && (op.kind === "move" || op.kind === "resize") && op.slide === slide ? ghostOf(op) : null);
+
+  /** the box a shape is drawn at now: its drag preview if it has one */
+  const boxNow = (slide: number, id: number): Box | null => {
+    const s = slides[slide];
+    if (!s) return null;
+    const g = ghostOn(slide)?.get(id);
+    if (g) return g;
+    return findShape(s, id)?.shape ?? null;
+  };
+
+  const boxToScreen = (slideIndex: number, id: number | null): DOMRect | null => {
+    const f = frames[slideIndex];
+    if (!f) return null;
+    let b: Box = f;
+    if (id != null) {
+      const sb = boxNow(slideIndex, id);
+      if (sb) b = { x: f.x + sb.x, y: f.y + sb.y, w: sb.w, h: sb.h };
+    }
+    const r = boxToScreenRect(viewRef.current, b);
+    return new DOMRect(r.x, r.y, r.w, r.h);
+  };
+
+  // ── pointer: one drag at a time, tracked on window so leaving the canvas is fine ──
+
+  /** runs one drag: `step` turns the pointer into the next op; `end` commits the last one */
+  const track = (first: Op, step: (e: PointerEvent, prev: Op) => Op, end: (last: Op) => void) => {
+    let cur = first;
+    setOp(first);
+    const move = (e: PointerEvent) => {
+      cur = step(e, cur);
+      setOp(cur);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      setOp(null);
+      end(cur);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  /** the first screen point of a drag, as a board point */
+  const startPoint = (e: { clientX: number; clientY: number }) => toBoard(e);
+
+  const movedEnough = (e: { clientX: number; clientY: number }, from: { clientX: number; clientY: number }) => Math.hypot(e.clientX - from.clientX, e.clientY - from.clientY) > DRAG_PX;
+
+  const beginPan = (e: RPointerEvent) => {
+    const v0 = viewRef.current;
+    const x0 = e.clientX;
+    const y0 = e.clientY;
+    const move = (ev: PointerEvent) => setView({ ...v0, panX: v0.panX + ev.clientX - x0, panY: v0.panY + ev.clientY - y0 });
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+  };
+
+  const onPointerDown = (e: RPointerEvent<HTMLDivElement>) => {
+    box.current?.focus({ preventScroll: true });
+    if (e.button === 1 || spaceRef.current) {
+      e.preventDefault();
+      beginPan(e);
+      return;
+    }
+    if (e.button !== 0) return;
+    const b = toBoard(e);
+    const f = frameAt(frames, b.x, b.y);
+    const p = f ? toSlide(f, b) : null;
+
+    if (tool !== "select") {
+      if (!f || !p) return;
+      beginCreate(e, f, p, tool);
+      return;
+    }
+    if (!f || !p) {
+      // empty board: clears the selection and pans
+      if (!e.shiftKey) onSelect({ slide: selection.slide, ids: [] });
+      beginPan(e);
+      return;
+    }
+    const slide = slides[f.index];
+    const hit = hitTop(slide, p.x, p.y);
+    if (!hit) {
+      // empty frame: marquee select on this slide
+      const base = e.shiftKey && selection.slide === f.index ? selection.ids : [];
+      if (!e.shiftKey || selection.slide !== f.index) onSelect({ slide: f.index, ids: [] });
+      beginMarquee(e, f, p, base);
+      return;
+    }
+    let ids = selection.slide === f.index ? selection.ids : [];
+    if (e.shiftKey) {
+      ids = ids.includes(hit.id) ? ids.filter((x) => x !== hit.id) : [...ids, hit.id];
+      onSelect({ slide: f.index, ids });
+      if (!ids.includes(hit.id)) return;
+    } else if (!ids.includes(hit.id)) {
+      ids = [hit.id];
+      onSelect({ slide: f.index, ids });
+    }
+    beginMove(e, f, ids);
+  };
+
+  function beginCreate(e: RPointerEvent, f: Frame, p: { x: number; y: number }, t: Exclude<Tool, "select">) {
+    const start = { x: p.x, y: p.y };
+    const first: Op = { kind: "create", slide: f.index, moved: false, tool: t, a: start, b: start };
+    track(
+      first,
+      (ev, prev) => {
+        if (prev.kind !== "create") return prev;
+        const q = toSlide(f, toBoard(ev));
+        return { ...prev, b: q, moved: prev.moved || movedEnough(ev, e) };
+      },
+      (last) => {
+        if (last.kind !== "create") return;
+        const kind = TOOL_KIND[last.tool];
+        const r = last.moved ? roundBox(boxFromPoints(last.a, last.b)) : roundBox({ x: last.a.x, y: last.a.y, ...DEFAULT_SIZE });
+        const id = deck.addShape(f.index, kind, r, "");
+        onChange();
+        onSelect({ slide: f.index, ids: [id] });
+        if (last.tool === "text") onEditing({ slide: f.index, id, fresh: true });
+        onTool("select");
+      },
+    );
+  }
+
+  function beginMarquee(e: RPointerEvent, f: Frame, p: { x: number; y: number }, base: number[]) {
+    const slide = slides[f.index];
+    const first: Op = { kind: "marquee", slide: f.index, moved: false, a: p, b: p, rect: { x: p.x, y: p.y, w: 0, h: 0 } };
+    track(
+      first,
+      (ev, prev) => {
+        if (prev.kind !== "marquee") return prev;
+        const q = toSlide(f, toBoard(ev));
+        const rect = boxFromPoints(prev.a, q);
+        onSelect({ slide: f.index, ids: [...base, ...marqueeIds(slide.shapes, rect).filter((id) => !base.includes(id))] });
+        return { ...prev, b: q, rect, moved: prev.moved || movedEnough(ev, e) };
+      },
+      (last) => {
+        if (last.kind === "marquee" && last.moved) onRegionSelect?.(f.index, last.rect);
+      },
+    );
+  }
+
+  function beginMove(e: RPointerEvent, f: Frame, ids: number[]) {
+    const slide = slides[f.index];
+    const items = slide.shapes.filter((s) => ids.includes(s.id)).map((s) => ({ id: s.id, box: { x: s.x, y: s.y, w: s.w, h: s.h } }));
+    if (!items.length) return;
+    const union = unionBox(items.map((i) => i.box))!;
+    const others = slide.shapes.filter((s) => !ids.includes(s.id)).map((s) => ({ x: s.x, y: s.y, w: s.w, h: s.h }));
+    const start = startPoint(e);
+    const first: Op = { kind: "move", slide: f.index, moved: false, items, delta: { x: 0, y: 0 }, guides: [] };
+    track(
+      first,
+      (ev, prev) => {
+        if (prev.kind !== "move") return prev;
+        const now = toBoard(ev);
+        let dx = now.x - start.x;
+        let dy = now.y - start.y;
+        if (ev.shiftKey) {
+          if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
+          else dx = 0;
+        }
+        const moving = { x: union.x + dx - f.x, y: union.y + dy - f.y, w: union.w, h: union.h };
+        const snap = snapMove(moving, others, slide, snapTol(viewRef.current));
+        const moved = prev.moved || movedEnough(ev, e);
+        return { ...prev, moved, delta: { x: dx + snap.dx, y: dy + snap.dy }, guides: moved ? snap.guides : [] };
+      },
+      (last) => {
+        if (last.kind !== "move" || !last.moved) return;
+        const { x, y } = last.delta;
+        deck.batch(() => {
+          for (const it of last.items) deck.setBox(f.index, it.id, roundBox({ ...it.box, x: it.box.x + x, y: it.box.y + y }));
+        });
+        onChange();
+      },
+    );
+  }
+
+  function beginResize(e: RPointerEvent, handle: Handle) {
+    const f = frames[selection.slide];
+    const slide = slides[selection.slide];
+    if (!f || !slide) return;
+    const items = slide.shapes.filter((s) => selection.ids.includes(s.id)).map((s) => ({ id: s.id, box: { x: s.x, y: s.y, w: s.w, h: s.h } }));
+    const union = unionBox(items.map((i) => i.box));
+    if (!union) return;
+    const start = startPoint(e);
+    const first: Op = { kind: "resize", slide: selection.slide, moved: false, handle, union, items, next: union };
+    track(
+      first,
+      (ev, prev) => {
+        if (prev.kind !== "resize") return prev;
+        const now = toBoard(ev);
+        const next = resizeBox(union, handle, now.x - start.x, now.y - start.y, ev.shiftKey);
+        return { ...prev, next, moved: prev.moved || movedEnough(ev, e) };
+      },
+      (last) => {
+        if (last.kind !== "resize" || !last.moved) return;
+        deck.batch(() => {
+          for (const it of last.items) deck.setBox(selection.slide, it.id, roundBox(mapInto(last.union, last.next, it.box)));
+        });
+        onChange();
+      },
+    );
+  }
+
+  const onDoubleClick = (e: RMouseEvent<HTMLDivElement>) => {
+    const b = toBoard(e);
+    const f = frameAt(frames, b.x, b.y);
+    if (!f || tool !== "select") return;
+    const hit = hitTop(slides[f.index], b.x - f.x, b.y - f.y);
+    if (hit && hit.textable && (hit.kind === "text" || hit.kind === "shape")) {
+      onSelect({ slide: f.index, ids: [hit.id] });
+      onEditing({ slide: f.index, id: hit.id });
+    }
+  };
+
+  // ── keyboard: only while the canvas itself has focus (inputs elsewhere are never touched) ──
+
+  const onKeyDown = (e: RKeyboardEvent<HTMLDivElement>) => {
+    const t = e.target as HTMLElement;
+    if (t !== box.current) return; // typing in the text editor or any field inside
+    if (e.code === "Space") {
+      spaceRef.current = true;
+      setSpaceDown(true);
+      e.preventDefault();
+      return;
+    }
+    const mod = e.metaKey || e.ctrlKey;
+    const sel = selection.slide;
+    const ids = selection.ids;
+    const key = e.key.toLowerCase();
+    const cur = slides[sel];
+    const run = (fn: () => void) => {
+      e.preventDefault();
+      try {
+        fn();
+      } catch (err) {
+        console.warn(err);
+      }
+    };
+
+    if (e.key === "Escape") {
+      run(() => {
+        if (tool !== "select") onTool("select");
+        else if (ids.length) onSelect({ slide: sel, ids: [] });
+      });
+      return;
+    }
+    if (mod && (key === "z" || key === "y")) {
+      const redo = key === "y" || e.shiftKey;
+      run(() => {
+        if (redo) deck.redo();
+        else deck.undo();
+        onChange();
+        // the selection may name shapes that the step back removed
+        const left = deck.slides()[sel]?.shapes.map((s) => s.id) ?? [];
+        onSelect({ slide: sel, ids: ids.filter((id) => left.includes(id)) });
+      });
+      return;
+    }
+    if (mod && key === "a") {
+      if (cur) run(() => onSelect({ slide: sel, ids: cur.shapes.map((s) => s.id) }));
+      return;
+    }
+    if (mod && key === "d") {
+      if (!ids.length) return;
+      run(() => {
+        const copies = deck.duplicateShapes(sel, ids);
+        onChange();
+        onSelect({ slide: sel, ids: copies });
+      });
+      return;
+    }
+    if (mod && (e.code === "BracketRight" || e.code === "BracketLeft") && cur) {
+      if (!ids.length) return;
+      const how = e.code === "BracketRight" ? (e.shiftKey ? ARRANGE.front : ARRANGE.forward) : e.shiftKey ? ARRANGE.back : ARRANGE.backward;
+      // keep the order of the selection: move the top-most first when going backwards
+      const order = cur.shapes.filter((s) => ids.includes(s.id)).map((s) => s.id);
+      if (how === "backward" || how === "back") order.reverse();
+      run(() => {
+        for (const id of order) deck.arrange(sel, id, how);
+        onChange();
+      });
+      return;
+    }
+    if (mod) return;
+
+    if (e.key === "Delete" || e.key === "Backspace") {
+      if (!ids.length) return;
+      run(() => {
+        deck.deleteShapes(sel, ids);
+        onSelect({ slide: sel, ids: [] });
+        onChange();
+      });
+      return;
+    }
+    if (e.key.startsWith("Arrow") && ids.length && cur) {
+      const d = (e.shiftKey ? 10 : 1) * EMU_PX;
+      const dx = e.key === "ArrowLeft" ? -d : e.key === "ArrowRight" ? d : 0;
+      const dy = e.key === "ArrowUp" ? -d : e.key === "ArrowDown" ? d : 0;
+      run(() => {
+        deck.batch(() => {
+          for (const s of cur.shapes.filter((x) => ids.includes(x.id))) deck.setBox(sel, s.id, { x: s.x + dx, y: s.y + dy, w: s.w, h: s.h });
+        });
+        onChange();
+      });
+      return;
+    }
+    if (e.key === "Enter" && ids.length === 1 && cur) {
+      const s = cur.shapes.find((x) => x.id === ids[0]);
+      if (s?.textable && (s.kind === "text" || s.kind === "shape")) run(() => onEditing({ slide: sel, id: s.id }));
+      return;
+    }
+    if (e.shiftKey && key === "1") return run(() => fitNow());
+    if (!e.shiftKey && (key === "v" || key === "t" || key === "r" || key === "o")) {
+      run(() => onTool(key === "v" ? "select" : key === "t" ? "text" : key === "r" ? "rect" : "ellipse"));
+    }
+  };
+
+  const fitNow = () => setView(fitView(frames, size.w, size.h));
+
+  // ── render ──
+
+  const selFrame = frames[selection.slide];
+  const selSlide = slides[selection.slide];
+  const selBoxes = selSlide && selFrame && tool === "select" && !editing ? selection.ids.map((id) => boxNow(selection.slide, id)).filter((b): b is Box => !!b) : [];
+  const selUnion = unionBox(selBoxes);
+  const selScreen = selUnion && selFrame ? boxToScreenRect(view, { x: selFrame.x + selUnion.x, y: selFrame.y + selUnion.y, w: selUnion.w, h: selUnion.h }) : null;
+  const marquee = op?.kind === "marquee" && op.moved && selFrame ? op.rect : null;
+  const create = op?.kind === "create" && op.moved ? boxFromPoints(op.a, op.b) : null;
+  const editTarget = editing ? slides[editing.slide]?.shapes.find((s) => s.id === editing.id) ?? null : null;
+  const guides = op?.kind === "move" ? op.guides : [];
+
+  const frameBox = (f: Frame): Box => boxToScreenRect(view, f);
+  const dropFrame = (r: Box) => r.x + r.w < 0 || r.y + r.h < 0 || r.x > size.w || r.y > size.h;
+
+  return (
+    <div
+      ref={box}
+      tabIndex={0}
+      className="relative size-full select-none overflow-hidden bg-[#e9e4dc] outline-none"
+      style={{ cursor: spaceDown ? "grab" : tool === "select" ? undefined : "crosshair" }}
+      onPointerDown={onPointerDown}
+      onDoubleClick={onDoubleClick}
+      onKeyDown={onKeyDown}
+      onKeyUp={(e) => {
+        if (e.code === "Space") {
+          spaceRef.current = false;
+          setSpaceDown(false);
+        }
+      }}
+      onBlur={() => {
+        spaceRef.current = false;
+        setSpaceDown(false);
+      }}
+    >
+      {frames.map((f) => {
+        const r = frameBox(f);
+        const onScreen = !dropFrame(r);
+        const active = f.index === selection.slide;
+        const g = ghostOn(f.index);
+        return (
+          <div key={f.index} className="absolute" style={{ left: r.x, top: r.y, width: r.w, height: r.h }}>
+            <div className="pointer-events-none absolute -top-5 left-0 whitespace-nowrap text-[11px]" style={{ color: active ? "var(--text)" : "var(--done)", fontWeight: active ? 600 : 400 }}>
+              {`슬라이드 ${f.index + 1}`}
+            </div>
+            <div
+              className="absolute inset-0 overflow-hidden bg-white"
+              style={{ boxShadow: active ? "0 0 0 2px var(--navy)" : "0 1px 4px rgba(0,0,0,0.12)" }}
+            >
+              {onScreen && (
+                <SlideView
+                  slide={slides[f.index]}
+                  scale={k}
+                  ghost={g}
+                  editing={editing?.slide === f.index ? editing.id : null}
+                />
+              )}
+            </div>
+          </div>
+        );
+      })}
+
+      {guides.map((g, i) => {
+        const f = frames[selection.slide];
+        if (!f) return null;
+        const p = boardToScreen(view, f.x + (g.axis === "x" ? g.at : 0), f.y + (g.axis === "y" ? g.at : 0));
+        const style: CSSProperties =
+          g.axis === "x"
+            ? { left: p.x, top: 0, width: 1, height: size.h }
+            : { left: 0, top: p.y, width: size.w, height: 1 };
+        return <div key={i} className="pointer-events-none absolute" style={{ ...style, background: "var(--amber)" }} />;
+      })}
+
+      {selScreen &&
+        selFrame &&
+        selBoxes.map((b, i) => {
+          const r = boxToScreenRect(view, { x: selFrame.x + b.x, y: selFrame.y + b.y, w: b.w, h: b.h });
+          return (
+            <div
+              key={i}
+              className="pointer-events-none absolute"
+              style={{ left: r.x, top: r.y, width: r.w, height: r.h, outline: "1.5px solid var(--navy)", outlineOffset: -1 }}
+            />
+          );
+        })}
+
+      {selScreen &&
+        !op &&
+        HANDLES.map((h) => {
+          const p = handlePoint(selScreen, h);
+          return (
+            <div
+              key={h}
+              data-handle={h}
+              className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-[2px] border"
+              style={{ left: p.x, top: p.y, cursor: CURSOR[h], background: "#fff", borderColor: "var(--navy)" }}
+              onPointerDown={(e) => {
+                e.stopPropagation();
+                if (e.button === 0) beginResize(e, h);
+              }}
+            />
+          );
+        })}
+
+      {marquee && selFrame && (
+        <div
+          className="pointer-events-none absolute"
+          style={{
+            ...rectStyle(boxToScreenRect(view, { x: selFrame.x + marquee.x, y: selFrame.y + marquee.y, w: marquee.w, h: marquee.h })),
+            border: "1px solid var(--navy)",
+            background: "rgba(47,62,102,0.08)",
+          }}
+        />
+      )}
+      {create && op?.kind === "create" && (
+        <div
+          className="pointer-events-none absolute"
+          style={{
+            ...rectStyle(boxToScreenRect(view, { x: frames[op.slide].x + create.x, y: frames[op.slide].y + create.y, w: create.w, h: create.h })),
+            border: "1px dashed var(--navy)",
+          }}
+        />
+      )}
+
+      {editing && editTarget && frames[editing.slide] && (
+        <TextEditor
+          key={`${editing.slide}:${editing.id}`}
+          initial={editTarget.text}
+          rect={boxToScreenRect(view, { x: frames[editing.slide].x + editTarget.x, y: frames[editing.slide].y + editTarget.y, w: editTarget.w, h: editTarget.h })}
+          fontPx={Math.max(8, (editTarget.paras[0]?.runs[0]?.size ?? 18) * 12700 * k)}
+          align={editTarget.paras[0]?.align ?? "l"}
+          color={editTarget.paras[0]?.runs[0]?.color ?? "#2b2520"}
+          onDone={(text) => {
+            if (!text && editing.fresh) {
+              // a text box made and left empty is dropped, as in Figma
+              deck.deleteShapes(editing.slide, [editing.id]);
+              onChange();
+            } else if (text !== editTarget.text) {
+              deck.setText(editing.slide, editing.id, text);
+              onChange();
+            }
+            onEditing(null);
+          }}
+        />
+      )}
+
+      {overlay && <div className="pointer-events-none absolute inset-0">{overlay({ boxToScreen, viewport: view })}</div>}
+
+      {!size.w && <div className="absolute inset-0 grid place-items-center text-[12px] text-[var(--done)]">캔버스 준비 중…</div>}
+    </div>
+  );
+});
+
+function rectStyle(r: Box): CSSProperties {
+  return { left: r.x, top: r.y, width: r.w, height: r.h };
+}
+
+/** the text box's own editor: an overlay textarea over the box, IME-safe (Enter during composition is ignored) */
+function TextEditor({
+  initial,
+  rect,
+  fontPx,
+  align,
+  color,
+  onDone,
+}: {
+  initial: string;
+  rect: Box;
+  fontPx: number;
+  align: "l" | "ctr" | "r" | "just";
+  color: string;
+  onDone(text: string): void;
+}) {
+  const [v, setV] = useState(initial);
+  const finished = useRef(false);
+  const finish = (text: string) => {
+    if (finished.current) return;
+    finished.current = true;
+    onDone(text);
+  };
+  return (
+    <textarea
+      autoFocus
+      value={v}
+      spellCheck={false}
+      onChange={(e) => setV(e.target.value)}
+      onPointerDown={(e) => e.stopPropagation()}
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === "Escape" || ((e.metaKey || e.ctrlKey) && e.key === "Enter")) {
+          e.preventDefault();
+          finish(v);
+        }
+      }}
+      onBlur={() => finish(v)}
+      className="pointer-events-auto absolute resize-none border border-[var(--navy)] bg-white/95 p-0 outline-none"
+      style={{
+        left: rect.x,
+        top: rect.y,
+        width: Math.max(rect.w, 40),
+        height: Math.max(rect.h, fontPx * 1.4),
+        fontSize: fontPx,
+        lineHeight: 1.2,
+        fontFamily: FALLBACK_FONTS,
+        color,
+        textAlign: align === "ctr" ? "center" : align === "r" ? "right" : align === "just" ? "justify" : "left",
+        whiteSpace: "pre-wrap",
+        wordBreak: "keep-all",
+      }}
+    />
+  );
+}
