@@ -466,20 +466,23 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const lead = team?.agents.find((a) => a.role === "lead");
+  // PPTX 탭: 총괄과 따로인 자기 AI와 자기 대화 (팀이 출근해 있으면 말할 수 있고, AI는 첫 말에 켜진다)
+  const ai = pptx ? (team?.deck ?? undefined) : lead;
   const live = !!lead && lead.status !== "off";
   const queued = team?.tasks.filter((t) => t.stage === "queued").length ?? 0;
-  const chat = team?.chat ?? [];
+  const chat = (pptx ? team?.deckChat : team?.chat) ?? [];
+  const asks = team?.chat ?? [];
   // 적용을 기다리는 카드 (보고가 채팅에 있는 것만) — 2장 이상이면 한 카드로 묶어 보여준다
   const batched = batchedIds(chat); // 보고 묶음 카드에 이미 있는 것은 빼고
   const pending = (team?.tasks ?? []).filter((t) => t.stage === "review" && !batched.has(t.id) && !redoOf(team?.tasks ?? [], t.id) && chat.some((m) => m.kind === "report" && m.taskIds[0] === t.id));
   const lastPendingMsgId = [...chat].reverse().find((m) => m.kind === "report" && pending.some((t) => t.id === m.taskIds[0]))?.id;
-  const pendingPerms = chat.filter((m) => m.permission && !m.permission.answer && !m.permission.decider).length;
+  const pendingPerms = asks.filter((m) => m.permission && !m.permission.answer && !m.permission.decider).length;
   // 팀원의 질문(escalation)은 PPTX 모드에서 보이지 않으니 세지도 않는다
   const waiting = pendingPerms + (pptx ? 0 : chat.filter((m) => m.escalation && !m.escalation.answer).length);
   const active = !multi || projectId === current;
   // turns since the last "여기서부터 새 대화" divider
   const sinceDivider = chat.length - 1 - chat.map((m) => m.kind).lastIndexOf("divider");
-  const longChat = live && sinceDivider >= LONG_CHAT;
+  const longChat = !pptx && live && sinceDivider >= LONG_CHAT;
   // what the current filter shows, newest RECENT_STEP of it drawn (older on request)
   // PPTX 모드: 보고·팀원 질문 카드는 팀 전용이라 뺀다 (말풍선·입력창·허락 질문은 그대로)
   const teamOnly = (m: ChatMsg) => pptx && (m.kind === "report" || m.kind === "escalation");
@@ -589,19 +592,21 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
     const text = draft.trim();
     if ((!text && !files.length) || !live) return;
     const body = (text || "첨부한 파일을 확인해줘.") + (files.length ? `${ATTACH_MARK}${files.join(", ")}` : "");
-    void sendToLead(body, projectId ?? undefined);
+    if (pptx) {
+      if (projectId) api.sendToDeck(projectId, body).catch(setError);
+    } else void sendToLead(body, projectId ?? undefined);
     setDraft("");
     setFiles([]);
   };
 
-  const leadStatus = lead ? STATUS[lead.status] : STATUS.off;
-  const leadLine = !lead ? "출근 전" : lead.status === "work" ? "생각하는 중" : lead.status === "off" ? "퇴근" : "지시 받는 중";
+  const leadStatus = ai ? STATUS[ai.status] : live ? STATUS.wait : STATUS.off;
+  const leadLine = !live ? (lead ? "퇴근" : "출근 전") : !ai ? "지시 받는 중" : ai.status === "work" ? "생각하는 중" : ai.status === "off" ? "쉬는 중 · 말하면 이어서 해요" : "지시 받는 중";
 
   return (
     <section
       ref={sectionRef}
       data-critter-anchor={`lead:${projectId}`}
-      aria-label={multi ? `${project?.name ?? ""} 총괄 채팅` : "총괄 채팅"}
+      aria-label={pptx ? "PPTX 채팅" : multi ? `${project?.name ?? ""} 총괄 채팅` : "총괄 채팅"}
       className={`glass flex min-w-0 flex-col overflow-hidden rounded-2xl transition-shadow ${multi ? "min-h-[240px] flex-[1_1_0]" : "max-w-[460px] flex-[1_1_400px]"}`}
       style={multi ? { boxShadow: active ? "0 0 0 1.5px var(--amber), var(--shadow-sm)" : "var(--shadow-sm), var(--hi)" } : undefined}
       onPointerDown={openTeam}
@@ -653,7 +658,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
           <span className="flex min-w-0 items-center gap-1.5 text-xs whitespace-nowrap text-ink-2">
             <span className={`${leadStatus.cls} size-[7px] shrink-0 rounded-full`} style={{ background: leadStatus.color }} />
             <span className="truncate">
-              {[multi ? null : lead ? modelLabel(lead.model) : null, leadLine, queued > 0 && !pptx ? `대기 ${queued}` : null].filter(Boolean).join(" · ")}
+              {[multi ? null : (ai ?? lead) ? modelLabel((ai ?? lead)!.model) : null, leadLine, queued > 0 && !pptx ? `대기 ${queued}` : null].filter(Boolean).join(" · ")}
             </span>
           </span>
         </div>
@@ -665,7 +670,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
       <div ref={scrollRef} className="flex flex-auto flex-col gap-3 overflow-y-auto p-3.5">
         {chat.length === 0 && (
           <p className="m-auto max-w-[220px] text-center text-[13px] leading-relaxed text-ink-2">
-            총괄에게 하고 싶은 일을 말해보세요.
+            {pptx ? "만들고 싶은 발표 자료를 말해보세요." : "총괄에게 하고 싶은 일을 말해보세요."}
             {!pptx && (
               <>
                 <br />
@@ -744,8 +749,8 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
               );
             })}
         </AnimatePresence>
-        {lead?.status === "work" && <LiveWork agent={lead} />}
-        {lead?.stuck && projectId && <StuckBar reason={lead.stuck} projectId={projectId} agentId={lead.id} />}
+        {ai?.status === "work" && <LiveWork agent={ai} />}
+        {ai?.stuck && projectId && <StuckBar reason={ai.stuck} projectId={projectId} agentId={ai.id} />}
       </div>
 
       <AnimatePresence>
@@ -793,7 +798,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
           </svg>
         </button>
         <input
-          aria-label="총괄에게 지시하기"
+          aria-label={pptx ? "발표 자료 AI에게 말하기" : "총괄에게 지시하기"}
           value={draft}
           disabled={!live}
           onChange={(e) => setDraft(e.target.value)}
@@ -801,8 +806,8 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
           }}
-          placeholder={live ? (multi ? "지시하기" : "총괄에게 지시하기") : "출근하면 지시할 수 있어요"}
-          title={live ? "계속 말해도 돼요. 총괄이 순서대로 처리해요" : undefined}
+          placeholder={live ? (pptx ? "발표 자료에 대해 말하기" : multi ? "지시하기" : "총괄에게 지시하기") : "출근하면 지시할 수 있어요"}
+          title={live ? (pptx ? "계속 말해도 돼요. 순서대로 처리해요" : "계속 말해도 돼요. 총괄이 순서대로 처리해요") : undefined}
           className="min-h-[34px] min-w-0 flex-auto border-0 bg-transparent text-[13.5px] outline-none disabled:opacity-60"
         />
         <button

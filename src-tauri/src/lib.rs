@@ -324,6 +324,7 @@ pub fn run() {
             team::attach_bytes,
             team::team_get,
             team::lead_send,
+            team::deck_send,
             team::lead_renew,
             team::task_follow_up,
             team::team_branches,
