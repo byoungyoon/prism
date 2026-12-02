@@ -228,6 +228,11 @@ function fakeApi(cmd, args, data) {
       return data.results?.[args.taskId]?.live?.length ? "1" : "missing";
     case "task_file_bytes":
       return { b64: fs.readFileSync(path.join(ROOT, args.path)).toString("base64"), stamp: "1" };
+    // 총괄 폴더의 발표자료.pptx (시나리오의 leadFile 파일이 있으면 있는 것)
+    case "lead_file_stamp":
+      return data.leadFile && fs.existsSync(path.join(ROOT, data.leadFile)) ? "1" : "missing";
+    case "lead_file_bytes":
+      return { b64: fs.readFileSync(path.join(ROOT, data.leadFile)).toString("base64"), stamp: "1" };
     case "task_diff":
       return `@@ -1,2 +1,2 @@\n-  font-size: 13px;\n+  font-size: 15px;\n   line-height: 1.5;`;
     case "task_merge_check": {

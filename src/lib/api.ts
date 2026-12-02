@@ -572,6 +572,10 @@ export const api = {
   sendToLead: (projectId: string, text: string) => call<void>("lead_send", { projectId, text }),
   /** end the 총괄's conversation and start a fresh one: it writes a hand-over memo first (cards and workers stay) */
   renewLead: (projectId: string) => call<void>("lead_renew", { projectId }),
+  /** a file in the 총괄 folder (path relative to it): raw bytes (base64) + stamp */
+  leadFileBytes: (projectId: string, path: string) => call<{ b64: string; stamp: string }>("lead_file_bytes", { projectId, path }),
+  /** "mtimeNs:size" | "git:<sha>" | "missing" (the 총괄 folder's file) */
+  leadFileStamp: (projectId: string, path: string) => call<string>("lead_file_stamp", { projectId, path }),
   /** one order to several teams: the batch keeps track of them and makes a summary when all are done */
   batchCreate: (projectIds: string[], text: string) => call<Batch>("batch_create", { projectIds, text }),
   batchList: () => call<Batch[]>("batch_list"),
