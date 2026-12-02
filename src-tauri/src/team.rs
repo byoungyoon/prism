@@ -2165,7 +2165,22 @@ pub struct TeamManager {
     missed: Mutex<HashMap<String, Vec<String>>>,
     /// facts for the 총괄 that need no answer (the user applied/undid a card): said with its next wake, not on their own
     notes: Mutex<HashMap<String, Vec<String>>>,
+    /// "project/card" whose member couldn't start because its CLI wasn't found (being updated) →
+    /// when that first happened. The card stays queued and is tried again (see `CLI_WAIT_MS`)
+    cli_waits: Mutex<HashMap<String, u64>>,
     watchdog: std::sync::Once,
+}
+
+/// How long a card waits for a missing CLI (one updating itself) before it fails.
+const CLI_WAIT_MS: u64 = 3 * 60_000;
+
+/// What the card shows while it waits for its CLI to come back.
+const CLI_WAIT_NOTE: &str = "AI 프로그램이 업데이트 중이에요. 잠시 뒤 다시 시도해요";
+
+/// A member couldn't start: keep its card queued and try again later (`true`), or fail it.
+/// Only a missing CLI is waited for, and only up to `CLI_WAIT_MS` from the first miss.
+fn keeps_waiting(err: &str, first_miss: Option<u64>, now: u64) -> bool {
+    crate::structured::cli_missing(err) && first_miss.is_none_or(|t| now.saturating_sub(t) < CLI_WAIT_MS)
 }
 
 /// What's said to a member that was mid-work when the app went away.
@@ -2893,7 +2908,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -4588,6 +4603,24 @@ impl TeamManager {
         });
     }
 
+    /// Cards waiting for a CLI that was updating itself (see `keeps_waiting`): try starting them again.
+    fn retry_cli_waits(&self) {
+        let waiting: HashSet<String> = self.cli_waits.lock().unwrap().keys().filter_map(|k| k.split('/').next()).map(String::from).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let mut teams = self.teams.lock().unwrap();
+        for pid in waiting {
+            match teams.get_mut(&pid) {
+                Some(team) => {
+                    self.process_queue(team);
+                    self.emit(team);
+                }
+                None => self.cli_waits.lock().unwrap().retain(|k, _| !k.starts_with(&format!("{pid}/"))),
+            }
+        }
+    }
+
     /// Members mid-turn with no sign of life for a long time: tell the person (once per silence)
     /// so they can stop and restart it instead of watching "작업 중" forever.
     fn check_stalls(&self) {
@@ -4597,6 +4630,7 @@ impl TeamManager {
         self.check_no_reply(now);
         self.close_idle_reviewers(now);
         self.check_faults(now);
+        self.retry_cli_waits();
         let running: std::collections::HashSet<String> = self.drivers.lock().unwrap().keys().cloned().collect();
         let mut teams = self.teams.lock().unwrap();
         for team in teams.values_mut() {
@@ -5472,6 +5506,7 @@ impl TeamManager {
                 let t = team.tasks.iter().find(|t| t.id == id).unwrap();
                 match &t.assignee {
                     Some(a) => format!("{id} 배정 → {} ({}). 끝나면 '[Prism 보고]'가 옵니다. 기다리지 말고 다음 일을 하세요.", team.name_of(a), team.agent(a).map(|x| x.model.clone()).unwrap_or_default()),
+                    None if t.summary.as_deref() == Some(CLI_WAIT_NOTE) => format!("{id} 대기 중: {CLI_WAIT_NOTE}. Prism이 알아서 다시 시작하니 같은 카드를 새로 만들지 마세요."),
                     None => format!("{id} 대기열에 들어갔어요 (동시 실행 한도). 자리가 나면 자동 배정됩니다."),
                 }
             }
@@ -5860,7 +5895,11 @@ impl TeamManager {
             match made {
                 Ok(aid) => {
                     let name = team.name_of(&aid);
+                    let waited = self.cli_waits.lock().unwrap().remove(&format!("{}/{tid}", team.project.id)).is_some();
                     if let Some(t) = team.task_mut(&tid) {
+                        if waited {
+                            t.summary = None;
+                        }
                         t.assignee = Some(aid);
                         t.who = Some(name.clone());
                         t.stage = "running".into();
@@ -5871,6 +5910,23 @@ impl TeamManager {
                     team.log(format!("{tid}이(가) {name}에게 배정됐다."), None);
                 }
                 Err(e) => {
+                    let key = format!("{}/{tid}", team.project.id);
+                    let now = now_ms();
+                    let first = self.cli_waits.lock().unwrap().get(&key).copied();
+                    if keeps_waiting(&e, first, now) {
+                        // the CLI is updating itself: the card waits (queued) and the watchdog tries again
+                        self.cli_waits.lock().unwrap().entry(key).or_insert(now);
+                        self.start_watchdog();
+                        if let Some(t) = team.task_mut(&tid) {
+                            t.summary = Some(CLI_WAIT_NOTE.into());
+                            t.updated_at = now;
+                        }
+                        if first.is_none() {
+                            team.log(format!("{tid}: {CLI_WAIT_NOTE}"), None);
+                        }
+                        continue;
+                    }
+                    self.cli_waits.lock().unwrap().remove(&key);
                     if let Some(t) = team.task_mut(&tid) {
                         t.stage = "failed".into();
                         t.summary = Some(format!("에이전트 시작 실패: {e}"));
@@ -5885,6 +5941,9 @@ impl TeamManager {
 }
 
 fn start_failed_notice(tid: &str, why: &str) -> String {
+    if crate::structured::cli_missing(why) {
+        return format!("[Prism 고장 알림] {tid}의 작업자를 시작하지 못해 카드가 실패했어요: {why}\nAI 프로그램(CLI)을 찾지 못했어요. 지금 같은 카드를 다시 만들어도 같은 이유로 실패하니 새로 만들지 말고, 사용자에게 쉬운 말로 알려 프로그램 설치·업데이트를 확인해 달라고 하세요.");
+    }
     format!("[Prism 고장 알림] {tid}의 작업자를 시작하지 못해 카드가 실패했어요: {why}\n원인을 확인한 뒤 필요하면 다시 맡기고, 해결할 수 없으면 사용자에게 쉬운 말로 알려주세요.")
 }
 
@@ -8140,5 +8199,27 @@ mod work_mode_tests {
     fn unknown_mode_text_counts_as_default() {
         assert!(!wants_design_tools("PPTX", "worker", false, || false, || false));
         assert!(!wants_design_tools("", "lead", false, || false, || false));
+    }
+}
+
+#[cfg(test)]
+mod cli_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_cli_is_waited_for_a_while_other_failures_are_not() {
+        let missing = "Claude 프로그램을 찾지 못했어요 — Claude가 업데이트 중일 수 있어요. 잠시 뒤 다시 시도해요";
+        assert!(keeps_waiting(missing, None, 1_000));
+        assert!(keeps_waiting(missing, Some(1_000), 1_000 + CLI_WAIT_MS - 1));
+        assert!(!keeps_waiting(missing, Some(1_000), 1_000 + CLI_WAIT_MS));
+        assert!(!keeps_waiting("작업 폴더가 없어요: /x", None, 1_000));
+        assert!(!keeps_waiting("codex 실행 실패: Permission denied", None, 1_000));
+    }
+
+    #[test]
+    fn a_boss_is_told_not_to_remake_a_card_whose_cli_is_missing() {
+        let n = start_failed_notice("T-4", "Claude 프로그램을 찾지 못했어요 — …");
+        assert!(n.contains("새로 만들지 말고"), "{n}");
+        assert!(!start_failed_notice("T-4", "다른 이유").contains("새로 만들지 말고"));
     }
 }

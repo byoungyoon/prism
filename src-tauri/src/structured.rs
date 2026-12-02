@@ -128,7 +128,67 @@ pub struct Spawn {
     pub env: Vec<(String, String)>,
 }
 
+/// Waits between tries when the program isn't there: a CLI updating itself (Claude Code swaps
+/// `~/.local/bin/claude` to a new version and deletes the old one) is gone only for a moment.
+const MISSING_RETRY: [std::time::Duration; 3] =
+    [std::time::Duration::from_millis(200), std::time::Duration::from_millis(600), std::time::Duration::from_millis(1500)];
+
+/// Words a start failure carries when the program itself couldn't be found (see `cli_missing`).
+const MISSING_MARK: &str = "프로그램을 찾지 못했어요";
+
+/// Whether a start error means the CLI wasn't found (being updated, or uninstalled) — worth
+/// waiting for and trying again rather than failing the card.
+pub fn cli_missing(err: &str) -> bool {
+    err.contains(MISSING_MARK)
+}
+
+/// The name people know a CLI by, for messages.
+fn cli_label(program: &str) -> String {
+    let name = std::path::Path::new(program).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| program.into());
+    match name.as_str() {
+        "claude" => "Claude".into(),
+        "codex" => "Codex".into(),
+        "agy" => "Antigravity".into(),
+        "gemini" => "Gemini".into(),
+        _ => name,
+    }
+}
+
+/// Starts the process. The program is looked up again on every try (never a remembered, resolved
+/// path), so a CLI that updated itself is found at its new version. When it isn't there (ENOENT),
+/// the search path is re-read and it is tried again a few times, briefly.
 fn spawn(s: &Spawn) -> Result<Child, String> {
+    spawn_with(s, &MISSING_RETRY)
+}
+
+fn spawn_with(s: &Spawn, waits: &[std::time::Duration]) -> Result<Child, String> {
+    // ENOENT also comes from a missing working folder: that one waiting won't fix
+    if !s.cwd.is_empty() && !std::path::Path::new(&s.cwd).is_dir() {
+        return Err(format!("작업 폴더가 없어요: {}", s.cwd));
+    }
+    let mut tries = waits.iter();
+    let mut refreshed = false;
+    loop {
+        match spawn_once(s) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let Some(wait) = tries.next() else {
+                    let who = cli_label(&s.program);
+                    return Err(format!("{who} {MISSING_MARK} — {who}가 업데이트 중일 수 있어요. 잠시 뒤 다시 시도해요 ({}: {e})", s.program));
+                };
+                std::thread::sleep(*wait);
+                // installed somewhere new (or PATH changed): read the search path again, once
+                if !refreshed && !std::path::Path::new(&s.program).is_absolute() && sys::which(&s.program).is_none() {
+                    sys::refresh_path();
+                    refreshed = true;
+                }
+            }
+            Err(e) => return Err(format!("{} 실행 실패: {e}", s.program)),
+            Ok(c) => return Ok(c),
+        }
+    }
+}
+
+fn spawn_once(s: &Spawn) -> std::io::Result<Child> {
     let mut cmd = sys::command(&s.program);
     cmd.args(&s.args).current_dir(&s.cwd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // run as a top-level session even if Prism itself was launched from inside one
@@ -141,7 +201,7 @@ fn spawn(s: &Spawn) -> Result<Child, String> {
     for (k, v) in &s.env {
         cmd.env(k, v);
     }
-    cmd.spawn().map_err(|e| format!("{} 실행 실패: {e}", s.program))
+    cmd.spawn()
 }
 
 /// Waits for a driver's process to end without holding its lock (a blocking `wait()` under the
@@ -1191,5 +1251,94 @@ mod token_tests {
         *codex.current.lock().unwrap() = Some("hi".into());
         assert!(codex.start_over());
         assert!(!codex.start_over(), "no saved conversation left: report the error");
+    }
+}
+
+/// Claude Code updating itself while Prism runs: `~/.local/bin/claude` is a link to
+/// `…/versions/<ver>`; the update points it at a new version and deletes the old file.
+#[cfg(all(test, unix))]
+mod cli_update_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
+
+    fn version(dir: &Path, name: &str) -> PathBuf {
+        let f = dir.join("versions").join(name);
+        std::fs::create_dir_all(f.parent().unwrap()).unwrap();
+        std::fs::write(&f, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f
+    }
+
+    fn relink(link: &Path, to: &Path) {
+        let tmp = link.with_extension("new");
+        let _ = std::fs::remove_file(&tmp);
+        symlink(to, &tmp).unwrap();
+        std::fs::rename(&tmp, link).unwrap();
+    }
+
+    fn run(link: &Path, waits: &[Duration]) -> Result<Option<i32>, String> {
+        let s = Spawn { program: link.to_string_lossy().into_owned(), args: vec![], cwd: ".".into(), env: vec![] };
+        let mut c = spawn_with(&s, waits)?;
+        Ok(c.wait().unwrap().code())
+    }
+
+    fn setup() -> (PathBuf, PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("prism-cli-{}", uuid::Uuid::new_v4()));
+        let v1 = version(&dir, "1.0.0");
+        let link = dir.join("bin").join("claude");
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        relink(&link, &v1);
+        (dir, v1, link)
+    }
+
+    #[test]
+    fn updated_cli_is_found_at_its_new_version() {
+        let (dir, v1, link) = setup();
+        assert_eq!(run(&link, &[]).unwrap(), Some(0));
+        // the update: new version in, link moved, old version deleted
+        let v2 = version(&dir, "2.0.0");
+        relink(&link, &v2);
+        std::fs::remove_file(&v1).unwrap();
+        assert_eq!(run(&link, &[]).unwrap(), Some(0));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn start_mid_update_waits_and_tries_again() {
+        let (dir, v1, link) = setup();
+        // mid-update: the old version is gone, the link not yet moved
+        std::fs::remove_file(&v1).unwrap();
+        let v2 = dir.join("versions").join("2.0.0");
+        let (l2, d2) = (link.clone(), dir.clone());
+        let fixer = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            let v = version(&d2, "2.0.0");
+            relink(&l2, &v);
+        });
+        let waits = [Duration::from_millis(100), Duration::from_millis(300), Duration::from_millis(600)];
+        assert_eq!(run(&link, &waits).unwrap(), Some(0));
+        fixer.join().unwrap();
+        assert!(v2.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn still_missing_says_so_in_plain_words() {
+        let (dir, v1, link) = setup();
+        std::fs::remove_file(&v1).unwrap();
+        let err = run(&link, &[Duration::from_millis(10)]).unwrap_err();
+        assert!(cli_missing(&err), "{err}");
+        assert!(err.starts_with("Claude 프로그램을 찾지 못했어요"), "{err}");
+        assert!(err.contains("업데이트 중"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn missing_work_folder_is_not_taken_for_a_missing_cli() {
+        let s = Spawn { program: "sh".into(), args: vec![], cwd: "/no/such/prism/folder".into(), env: vec![] };
+        let err = spawn_with(&s, &[Duration::from_millis(10)]).unwrap_err();
+        assert!(!cli_missing(&err), "{err}");
     }
 }
