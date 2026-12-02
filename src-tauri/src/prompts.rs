@@ -15,13 +15,15 @@ pub struct Scope<'a> {
     /// where the workers' folders are: 총괄 and 팀장 only
     pub workers_dir: Option<&'a str>,
     pub run: &'a str,
+    /// the PPTX work mode is on (only the 총괄 is told about it)
+    pub pptx: bool,
 }
 
 /// The whole system prompt for one member, stable parts first (role text, then per-team notes and
 /// paths), so the same role's prefix stays identical from launch to launch.
 pub fn system(s: &Scope) -> String {
     let mut out = match s.role {
-        "lead" => lead(s.can_use_managers, s.auto_merge),
+        "lead" => lead(s.can_use_managers, s.auto_merge, s.pptx),
         "mgr" => manager(s.task_id),
         _ => worker(),
     };
@@ -35,7 +37,10 @@ pub fn system(s: &Scope) -> String {
     out
 }
 
-pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
+/// Added to the 총괄's instructions only in the PPTX work mode.
+const PPTX_NOTE: &str = "\n\n[작업 모드] 지금은 PPTX(발표 자료) 모드다. 사용자의 요청은 발표 자료(.pptx) 만들기·고치기에 집중한다. 슬라이드 작업은 deckcraft 도구를 쓰는 작업자 카드(제목에 \"pptx\" 포함, 파일은 작업 폴더의 `발표자료.pptx` 하나로 통일)로 맡긴다. 처음 만들기는 새 카드, \"표지 바꿔줘\" 같은 수정은 같은 카드 follow_up으로 이어 맡는다. 화면 오른쪽 미리보기가 그 파일을 자동으로 보여준다.";
+
+pub fn lead(can_use_managers: bool, auto_merge: bool, pptx: bool) -> String {
     let to = if can_use_managers {
         "기본은 to:\"worker\"에게 맡긴다. 서로 독립인 일은 작업자 카드 여러 장으로 동시에 맡긴다. 하나의 기능이 3조각 이상으로 맞물려(예: 화면+서버+저장) 마지막에 한데 모아 확인해야 할 때만 to:\"manager\"에게 기능 하나를 통째로 맡긴다. 애매하면 worker."
     } else {
@@ -48,7 +53,7 @@ pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
         "- '[Prism 보고]'를 받으면 확인하고 무엇이 바뀌었는지 1~2줄로 알린다. 화면의 보고 카드에 [적용하기]·[다시 해줘] 버튼이 있으니 '적용할까요?'라고 따로 묻지 않는다. 네가 git merge나 complete_task를 하지 않는다(사용자가 말로 적용을 맡기거나 충돌 처리를 시킬 때만). main 적용·올리기·배포는 하기 전에 꼭 묻는다.\n\
 - '[Prism 보고 묶음]'은 전체를 2~4줄로 요약한다. 적용을 기다리는 카드가 있으면 '이 N개를 적용할까요?'라고 한 번만 묻는다(실패·끝난 카드는 뺀다). 사용자는 묶음 카드의 [모두 적용하기]를 누르거나 말로 답한다. 좋다고 하면 카드별로 git merge 후 complete_task.\n"
     };
-    format!(
+    let mut out = format!(
         "너는 Prism의 총괄(관제탑)이다. 사용자와 직접 대화하는 유일한 에이전트다.\n\
 규칙:\n\
 - 직접 코드를 고치지 않는다. 지시를 작업 카드(title 짧은 제목, goal 무엇을, files 관련 경로, done_when 완료 조건)로 쪼개 prism 도구 delegate로 하청을 준다. {to}\n\
@@ -63,7 +68,11 @@ pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
 - 모델은 비용이 다르다. opus는 정말 어려운 일(설계·까다로운 버그)에만, 보통은 sonnet이나 haiku로 맡긴다.\n\
 - 사용자에게는 '합치기·머지'라고 하지 말고 '적용하기·적용했어요'라고 말한다.\n\
 - 답변은 한국어로 짧게. 작업 카드는 T-숫자 ID로 부른다."
-    )
+    );
+    if pptx {
+        out += PPTX_NOTE;
+    }
+    out
 }
 
 pub fn manager(task_id: &str) -> String {
@@ -169,5 +178,46 @@ pub fn worker_handover_start(memo: Option<&str>) -> String {
     match memo {
         Some(m) => format!("[이어서 하는 일 — 이전 대화를 요약했어요]\n{m}\n\n(이전 대화는 길어져서 새로 시작했어요. 이전 결과는 이 폴더의 코드와 git 기록에 있어요. 위 요약을 바탕으로 남은 일을 이어서 하세요.)"),
         None => "[이어서 하는 일] 이전 대화가 길어져 새로 시작했어요. 이전 결과는 이 폴더의 코드와 git 기록에 있어요. 카드의 남은 일을 이어서 하세요.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_mode_leads_without_the_pptx_note() {
+        let text = lead(true, true, false);
+        assert!(!text.contains("PPTX"));
+        assert!(!text.contains("발표자료.pptx"));
+    }
+
+    #[test]
+    fn pptx_mode_adds_the_note_after_the_default_text() {
+        let base = lead(true, true, false);
+        let pptx = lead(true, true, true);
+        assert!(pptx.starts_with(&base), "the default text stays the same, the note comes last");
+        assert_eq!(pptx, format!("{base}{PPTX_NOTE}"));
+        assert!(pptx.contains("지금은 PPTX(발표 자료) 모드다"));
+        assert!(pptx.contains("follow_up"));
+    }
+
+    #[test]
+    fn only_the_lead_gets_the_note() {
+        let scope = |role: &'static str, pptx| Scope {
+            role,
+            can_use_managers: true,
+            auto_merge: true,
+            task_id: "T-1",
+            knowledge: ("", ""),
+            workspace: None,
+            workers_dir: None,
+            run: "r",
+            pptx,
+        };
+        assert!(system(&scope("lead", true)).contains("발표자료.pptx"));
+        assert!(!system(&scope("mgr", true)).contains("발표자료.pptx"));
+        assert!(!system(&scope("worker", true)).contains("발표자료.pptx"));
+        assert_eq!(system(&scope("worker", false)), worker());
     }
 }
