@@ -450,7 +450,7 @@ function StuckBar({ reason, projectId, agentId }: { reason: string; projectId: s
  * work, the 관제탑 stacks one per team (`projectId` + `multi`); touching one makes it the current
  * team, so the report feed and task board show its results.
  */
-export function LeadChat({ projectId: forProject, multi = false }: { projectId?: string; multi?: boolean } = {}) {
+export function LeadChat({ projectId: forProject, multi = false, pptx = false }: { projectId?: string; multi?: boolean; pptx?: boolean } = {}) {
   const sendToLead = useApp((s) => s.sendToLead);
   const current = useApp((s) => s.projectId);
   const projectId = forProject ?? current;
@@ -474,13 +474,16 @@ export function LeadChat({ projectId: forProject, multi = false }: { projectId?:
   const pending = (team?.tasks ?? []).filter((t) => t.stage === "review" && !batched.has(t.id) && !redoOf(team?.tasks ?? [], t.id) && chat.some((m) => m.kind === "report" && m.taskIds[0] === t.id));
   const lastPendingMsgId = [...chat].reverse().find((m) => m.kind === "report" && pending.some((t) => t.id === m.taskIds[0]))?.id;
   const pendingPerms = chat.filter((m) => m.permission && !m.permission.answer && !m.permission.decider).length;
-  const waiting = pendingPerms + chat.filter((m) => m.escalation && !m.escalation.answer).length;
+  // 팀원의 질문(escalation)은 PPTX 모드에서 보이지 않으니 세지도 않는다
+  const waiting = pendingPerms + (pptx ? 0 : chat.filter((m) => m.escalation && !m.escalation.answer).length);
   const active = !multi || projectId === current;
   // turns since the last "여기서부터 새 대화" divider
   const sinceDivider = chat.length - 1 - chat.map((m) => m.kind).lastIndexOf("divider");
   const longChat = live && sinceDivider >= LONG_CHAT;
   // what the current filter shows, newest RECENT_STEP of it drawn (older on request)
-  const listed = chat.filter((m) => m.kind !== "permission" && (view === "all" || m.kind === "divider" || (view === "report") === (m.kind === "report")));
+  // PPTX 모드: 보고·팀원 질문 카드는 팀 전용이라 뺀다 (말풍선·입력창·허락 질문은 그대로)
+  const teamOnly = (m: ChatMsg) => pptx && (m.kind === "report" || m.kind === "escalation");
+  const listed = chat.filter((m) => m.kind !== "permission" && !teamOnly(m) && (view === "all" || m.kind === "divider" || (view === "report") === (m.kind === "report")));
   const recent = useRecent(listed, scrollRef, `${projectId}:${view}`);
   /** make this the team the report feed and board show */
   const openTeam = () => {
@@ -645,26 +648,30 @@ export function LeadChat({ projectId: forProject, multi = false }: { projectId?:
                 </span>
               )}
             </button>
-            <BranchTag team={team} />
+            {!pptx && <BranchTag team={team} />}
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-xs whitespace-nowrap text-ink-2">
             <span className={`${leadStatus.cls} size-[7px] shrink-0 rounded-full`} style={{ background: leadStatus.color }} />
             <span className="truncate">
-              {[multi ? null : lead ? modelLabel(lead.model) : null, leadLine, queued > 0 ? `대기 ${queued}` : null].filter(Boolean).join(" · ")}
+              {[multi ? null : lead ? modelLabel(lead.model) : null, leadLine, queued > 0 && !pptx ? `대기 ${queued}` : null].filter(Boolean).join(" · ")}
             </span>
           </span>
         </div>
-        {project && <TeamControls project={project} team={team} />}
+        {project && !pptx && <TeamControls project={project} team={team} />}
       </div>
 
       {longChat && projectId && <LongChatBar projectId={projectId} />}
-      {chat.some((m) => m.kind === "report") && <ChatFilter value={view} onChange={setView} />}
+      {!pptx && chat.some((m) => m.kind === "report") && <ChatFilter value={view} onChange={setView} />}
       <div ref={scrollRef} className="flex flex-auto flex-col gap-3 overflow-y-auto p-3.5">
         {chat.length === 0 && (
           <p className="m-auto max-w-[220px] text-center text-[13px] leading-relaxed text-ink-2">
             총괄에게 하고 싶은 일을 말해보세요.
-            <br />
-            작업 카드로 쪼개서 팀에 나눠줘요.
+            {!pptx && (
+              <>
+                <br />
+                작업 카드로 쪼개서 팀에 나눠줘요.
+              </>
+            )}
           </p>
         )}
         <OlderButton hidden={recent.hidden} onClick={recent.more} />
@@ -732,7 +739,7 @@ export function LeadChat({ projectId: forProject, multi = false }: { projectId?:
                   ) : (
                     <div className="glass-soft rounded-[14px_14px_14px_4px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={m.text} /></div>
                   )}
-                  <Chips ids={m.taskIds} team={team} onPick={pickCard} />
+                  {!pptx && <Chips ids={m.taskIds} team={team} onPick={pickCard} />}
                 </motion.div>
               );
             })}

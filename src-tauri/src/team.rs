@@ -51,6 +51,15 @@ pub struct Agent {
     /// when it last showed any sign of life (thought, message, tool use) — tells "slow" from "stuck"
     #[serde(default)]
     pub last_active: u64,
+    /// since when it has had a tool running (none between tools): a long command is waiting, not silence
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_since: Option<u64>,
+    /// the tools running now (ids from the engine); `tool_since` clears when the last one returns
+    #[serde(skip)]
+    pub tools_open: Vec<String>,
+    /// its `stuck` is a usage limit: a wait until it resets, not a breakdown (set for the screens)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_wait: bool,
     /// why it looks stuck (no sign of life for a long time, or its process ended unexpectedly) —
     /// the UI offers "멈추고 다시" while this is set
     #[serde(default)]
@@ -2870,7 +2879,7 @@ impl Team {
             branch: self.branch.clone(),
             home: self.home.clone(),
             team: self.project.team.clone(),
-            agents: self.agents.clone(),
+            agents: self.agents.iter().map(|a| Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }).collect(),
             tasks: snapshot_tasks(&self.tasks, &chat),
             chat,
             events: self.events.iter().take(SNAPSHOT_EVENTS).cloned().collect(),
@@ -3469,6 +3478,9 @@ impl TeamManager {
             activity: vec![],
             thought: None,
             last_active: now,
+            tool_since: None,
+            tools_open: vec![],
+            limit_wait: false,
             stuck: None,
             resume_as: None,
             context: 0,
@@ -3525,8 +3537,10 @@ impl TeamManager {
             (Some(home), Some(work)) if a.role == "lead" => Some((home, work)),
             _ => None,
         };
-        // the app-wide work mode ("default" | "pptx"): PPTX adds the 총괄's note and gives everyone the design tools
+        // the app-wide work mode ("default" | "pptx"): PPTX makes the 총괄 work alone on the deck (no team,
+        // so no workers' folders to read) and gives everyone the design tools
         let work_mode = self.app.try_state::<Projects>().map(|p| p.work_mode()).unwrap_or_else(|| "default".into());
+        let pptx = work_mode == "pptx";
         let system = prompts::system(&prompts::Scope {
             role: &a.role,
             can_use_managers: cfg.managers.max > 0,
@@ -3534,9 +3548,9 @@ impl TeamManager {
             task_id: task.as_ref().map(|t| t.id.as_str()).unwrap_or("?"),
             knowledge: (&shared_notes, &team_notes),
             workspace,
-            workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
+            workers_dir: (reads_workers && !pptx).then_some(workers_dir_s.as_str()),
             run: &team.run,
-            pptx: work_mode == "pptx",
+            pptx,
         });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh
@@ -3746,7 +3760,7 @@ impl TeamManager {
                 return;
             }
             Event::Text(ref t) => self.push_entry(pid, aid, "text", t.clone()),
-            Event::Tool { ref name, ref input } => {
+            Event::Tool { ref name, ref input, .. } => {
                 let payload = json!({ "tool_name": name, "tool_input": input });
                 if let Some(line) = describe_tool(&payload) {
                     self.push_entry(pid, aid, "tool", line);
@@ -3774,6 +3788,8 @@ impl TeamManager {
                 team.set_status(aid, "work");
                 if let Some(a) = team.agent_mut(aid) {
                     a.thought = None;
+                    a.tool_since = None;
+                    a.tools_open.clear();
                     a.last_active = now_ms();
                 }
             }
@@ -3791,8 +3807,24 @@ impl TeamManager {
                     a.last_active = now_ms();
                 }
             }
-            Event::Tool { name, input } => {
+            Event::ToolEnd { id } => {
+                if let Some(a) = team.agent_mut(aid) {
+                    a.tools_open.retain(|t| *t != id);
+                    if a.tools_open.is_empty() {
+                        a.tool_since = None;
+                    }
+                    a.last_active = now_ms();
+                }
+            }
+            Event::Tool { name, input, id } => {
                 let payload = json!({ "tool_name": name, "tool_input": input });
+                if let (Some(id), Some(a)) = (id, team.agent_mut(aid)) {
+                    if a.tools_open.is_empty() {
+                        a.tool_since = Some(now_ms());
+                    }
+                    a.tools_open.push(id);
+                    a.last_active = now_ms();
+                }
                 if let (Some(act), Some(a)) = (Activity::of(&payload), team.agent_mut(aid)) {
                     if a.status != "block" {
                         a.status = "work".into();
@@ -3827,6 +3859,8 @@ impl TeamManager {
                 }
                 if let Some(a) = team.agent_mut(aid) {
                     a.thought = None;
+                    a.tool_since = None;
+                    a.tools_open.clear();
                     a.last_active = now_ms();
                     if let Some(c) = cost {
                         a.cost_usd = c;
@@ -4572,6 +4606,8 @@ impl TeamManager {
                 .iter()
                 .filter(|a| a.status == "work" && a.stuck.is_none() && running.contains(&format!("{pid}/{}", a.id)))
                 .filter(|a| now.saturating_sub(a.last_active.max(a.status_since)) > STALL_AFTER_MS)
+                // a long command, a request waiting on the user, or its members' results: waiting, not silent
+                .filter(|a| !crate::faults::waiting_legitimately(a, &team.tasks, &team.chat, now))
                 .map(|a| (a.id.clone(), a.name.clone(), a.role == "lead"))
                 .collect();
             if stalled.is_empty() {
@@ -4828,7 +4864,7 @@ impl TeamManager {
                 }
                 self.queue_fault(&pid, &aid);
             }
-            for aid in crate::faults::long_silent(&team.agents, &team.tasks, now) {
+            for aid in crate::faults::long_silent(&team.agents, &team.tasks, &team.chat, now) {
                 self.queue_fault(&pid, &aid);
             }
             let waiting: Vec<(u64, String, String)> = team
@@ -5263,11 +5299,25 @@ impl TeamManager {
     // ── MCP ───────────────────────────────────────────
 
     pub fn tools_for(&self, pid: &str, aid: &str) -> Vec<Value> {
+        let pptx = self.pptx_mode();
         let teams = self.teams.lock().unwrap();
         let role = teams.get(pid).and_then(|t| t.agent(aid)).map(|a| a.role.clone()).unwrap_or_default();
         let can_mgr = teams.get(pid).map(|t| t.project.team.managers.max > 0).unwrap_or(false);
         drop(teams);
-        Self::prism_tools(&role, can_mgr)
+        Self::tools_in_mode(&role, can_mgr, pptx)
+    }
+
+    /// The app-wide work mode is PPTX (one 총괄 edits the deck alone).
+    fn pptx_mode(&self) -> bool {
+        self.app.try_state::<Projects>().is_some_and(|p| p.work_mode() == "pptx")
+    }
+
+    /// `prism_tools` as one role sees it in the given work mode: in PPTX the 총괄 has no team to manage.
+    fn tools_in_mode(role: &str, can_mgr: bool, pptx: bool) -> Vec<Value> {
+        Self::prism_tools(role, can_mgr)
+            .into_iter()
+            .filter(|t| !pptx_blocks_tool(role, pptx, t["name"].as_str().unwrap_or_default()))
+            .collect()
     }
 
     /// The prism tools one role sees ("lead" | "mgr" | "worker"); nothing else is listed to it.
@@ -5361,9 +5411,13 @@ impl TeamManager {
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
                 .unwrap_or_default()
         };
+        let pptx = self.pptx_mode();
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 없습니다")?;
         let me = team.agent(aid).cloned().ok_or("알 수 없는 에이전트")?;
+        if pptx_blocks_tool(&me.role, pptx, tool) {
+            return Err(PPTX_NO_TEAM.into());
+        }
 
         let out = match tool {
             "delegate" if s("follow_up").is_some_and(|x| !x.trim().is_empty()) => {
@@ -6200,6 +6254,14 @@ impl TeamManager {
             .filter(|p| p.is_dir());
         Ok(TaskSpot { repo: team.project.path.clone(), worktree, branch })
     }
+
+    /// Where the 총괄's files are: its own work folder, and the team's branch for files not on disk.
+    fn lead_spot(&self, pid: &str) -> Result<TaskSpot, String> {
+        let teams = self.teams.lock().unwrap();
+        let team = teams.get(pid).ok_or("팀이 없습니다")?;
+        let worktree = Some(PathBuf::from(&team.cwd)).filter(|p| p.is_dir());
+        Ok(TaskSpot { repo: team.project.path.clone(), worktree, branch: team.branch.clone() })
+    }
 }
 
 /// The folder holding every team member's work copy: `<project>/.prism/worktrees`.
@@ -6708,6 +6770,24 @@ pub fn task_file_save(teams: Teams<'_>, project_id: String, task_id: String, pat
     write_atomic(&wt, &rel, &bytes)
 }
 
+/// A file in the 총괄's work folder as raw bytes (PPTX mode reads the deck this way). Same rules as
+/// `task_file_bytes`: the path stays inside the folder, and the team's branch is the fallback.
+#[tauri::command]
+pub fn lead_file_bytes(teams: Teams<'_>, project_id: String, path: String) -> Result<TaskFileBytes, String> {
+    let rel = rel_path(&path)?;
+    let spot = teams.lead_spot(&project_id)?;
+    let (bytes, stamp) = read_spot(&spot, &rel)?.ok_or_else(|| format!("파일을 찾을 수 없어요: {path}"))?;
+    Ok(TaskFileBytes { b64: base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes), stamp })
+}
+
+/// Just the stamp of a file in the 총괄's work folder (cheap change check); "missing" when it isn't there.
+#[tauri::command]
+pub fn lead_file_stamp(teams: Teams<'_>, project_id: String, path: String) -> Result<String, String> {
+    let rel = rel_path(&path)?;
+    let spot = teams.lead_spot(&project_id)?;
+    Ok(stamp_spot(&spot, &rel)?.unwrap_or_else(|| "missing".into()))
+}
+
 /// A file found in a task's work copy that an engine can open.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -6730,6 +6810,18 @@ const ENGINE_FILES_SKIP: &[&str] = &[".git", "node_modules", "target", ".prism",
 pub fn task_engine_files(teams: Teams<'_>, project_id: String, task_id: String, exts: Vec<String>) -> Result<Vec<EngineFile>, String> {
     let spot = teams.task_spot(&project_id, &task_id)?;
     Ok(engine_files_of(spot.worktree.as_deref(), &exts))
+}
+
+/// The team tools the PPTX 총괄 doesn't have: it makes the deck itself, with no subtasks or members.
+/// Permission handling (approve, decide_permission) stays.
+const PPTX_TEAM_TOOLS: &[&str] = &["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent"];
+
+/// The refusal when the PPTX 총괄 calls a team tool anyway.
+const PPTX_NO_TEAM: &str = "PPTX 모드에서는 쓸 수 없어요. 발표 자료는 혼자 직접 만들어요.";
+
+/// Whether a member is refused a tool in the PPTX work mode (only the 총괄 has its tools cut).
+fn pptx_blocks_tool(role: &str, pptx: bool, tool: &str) -> bool {
+    pptx && role == "lead" && PPTX_TEAM_TOOLS.contains(&tool)
 }
 
 /// Whether a member gets the design tools (figcraft·deckcraft). In the PPTX work mode every member does;
@@ -6947,6 +7039,21 @@ mod task_file_tests {
     }
 
     #[test]
+    fn lead_file_reads_only_inside_its_folder() {
+        // lead_file_bytes / lead_file_stamp read through the same path check and spot readers
+        let wt = tmp_dir("lead");
+        std::fs::write(wt.join("발표자료.pptx"), [9u8, 8, 7]).unwrap();
+        let spot = TaskSpot { repo: String::new(), worktree: Some(wt.clone()), branch: None };
+        let (bytes, stamp) = read_spot(&spot, &rel_path("발표자료.pptx").unwrap()).unwrap().unwrap();
+        assert_eq!(bytes, vec![9u8, 8, 7]);
+        assert_eq!(stamp_spot(&spot, &rel_path("발표자료.pptx").unwrap()).unwrap().unwrap(), stamp);
+        assert!(stamp_spot(&spot, &rel_path("없는.pptx").unwrap()).unwrap().is_none(), "absent → \"missing\"");
+        for bad in ["../secret.txt", "/etc/hosts", "a/../../b.pptx"] {
+            assert!(rel_path(bad).is_err(), "lead file path {bad:?} must be refused");
+        }
+    }
+
+    #[test]
     fn disk_stamp_changes_with_content_and_is_missing_for_absent_files() {
         let wt = tmp_dir("stamp");
         let f = wt.join("a.bin");
@@ -7062,6 +7169,9 @@ mod restart_tests {
             activity: vec![],
             thought: None,
             last_active: 0,
+            tool_since: None,
+            tools_open: vec![],
+            limit_wait: false,
             stuck: None,
             resume_as: None,
             context: 0,
@@ -7578,7 +7688,7 @@ mod copy_cleanup_tests {
 
     #[test]
     fn only_finished_copies_whose_work_landed_are_listed_and_the_team_copy_never_is() {
-        let root = std::env::temp_dir().join(format!("prism-t53-{}", now_ms()));
+        let root = std::env::temp_dir().join(format!("prism-t53-{}", uuid::Uuid::new_v4().simple()));
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let r = repo.to_string_lossy().into_owned();
@@ -7617,7 +7727,7 @@ mod windows_path_tests {
 
     #[test]
     fn a_copy_a_member_is_working_in_is_not_cleaned_up() {
-        let root = std::env::temp_dir().join(format!("prism-t125-{}", now_ms()));
+        let root = std::env::temp_dir().join(format!("prism-t125-{}", uuid::Uuid::new_v4().simple()));
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let r = repo.to_string_lossy().into_owned();
@@ -7684,6 +7794,9 @@ mod handover_tests {
             activity: vec![],
             thought: None,
             last_active: 0,
+            tool_since: None,
+            tools_open: vec![],
+            limit_wait: false,
             stuck: None,
             resume_as: None,
             context,
@@ -7911,7 +8024,7 @@ mod history_tests {
 
     #[test]
     fn trimmed_history_is_appended_to_the_history_file() {
-        let dir = std::env::temp_dir().join(format!("prism-history-{}", now_ms()));
+        let dir = std::env::temp_dir().join(format!("prism-history-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.history.jsonl");
         let mut t = team();
@@ -7967,7 +8080,43 @@ mod history_tests {
 
 #[cfg(test)]
 mod work_mode_tests {
-    use super::wants_design_tools;
+    use super::{pptx_blocks_tool, wants_design_tools, PPTX_NO_TEAM, TeamManager};
+
+    fn names(role: &str, can_mgr: bool, pptx: bool) -> Vec<String> {
+        TeamManager::tools_in_mode(role, can_mgr, pptx).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn pptx_lead_sees_no_team_tools_but_keeps_permissions() {
+        let lead = names("lead", true, true);
+        for gone in ["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent"] {
+            assert!(!lead.iter().any(|n| n == gone), "{gone} should be hidden in PPTX mode, got {lead:?}");
+        }
+        assert!(lead.iter().any(|n| n == "decide_permission"));
+        assert!(lead.iter().any(|n| n == "approve"));
+    }
+
+    #[test]
+    fn default_mode_and_other_roles_keep_their_tools() {
+        assert!(names("lead", true, false).iter().any(|n| n == "delegate"));
+        assert_eq!(names("lead", true, false), names_full("lead", true));
+        assert_eq!(names("mgr", true, true), names_full("mgr", true));
+        assert_eq!(names("worker", true, true), names_full("worker", true));
+    }
+
+    fn names_full(role: &str, can_mgr: bool) -> Vec<String> {
+        TeamManager::prism_tools(role, can_mgr).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
+    }
+
+    #[test]
+    fn pptx_refuses_team_tool_calls_from_the_lead_only() {
+        assert!(pptx_blocks_tool("lead", true, "delegate"));
+        assert!(pptx_blocks_tool("lead", true, "restart_agent"));
+        assert!(!pptx_blocks_tool("lead", true, "decide_permission"));
+        assert!(!pptx_blocks_tool("lead", false, "delegate"));
+        assert!(!pptx_blocks_tool("mgr", true, "delegate"));
+        assert!(PPTX_NO_TEAM.contains("PPTX 모드에서는 쓸 수 없어요"));
+    }
 
     #[test]
     fn pptx_mode_gives_every_member_the_design_tools() {

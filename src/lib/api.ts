@@ -111,6 +111,10 @@ export interface Agent {
   thought?: string | null;
   /** when it last showed any sign of life — tells "slow" from "stuck" */
   lastActive?: number;
+  /** when the tool it runs now started (a long command is waiting, not broken) */
+  toolSince?: number | null;
+  /** its `stuck` is a usage limit (judged by the backend): a wait until it resets, not a breakdown */
+  limitWait?: boolean;
   /** why it looks stuck (long silence, or its process ended unexpectedly): offer "멈추고 다시" */
   stuck?: string | null;
   /** a 작업자 resting in the lounge between cards (session closed, takes the next card) — since when */
@@ -568,6 +572,10 @@ export const api = {
   sendToLead: (projectId: string, text: string) => call<void>("lead_send", { projectId, text }),
   /** end the 총괄's conversation and start a fresh one: it writes a hand-over memo first (cards and workers stay) */
   renewLead: (projectId: string) => call<void>("lead_renew", { projectId }),
+  /** a file in the 총괄 folder (path relative to it): raw bytes (base64) + stamp */
+  leadFileBytes: (projectId: string, path: string) => call<{ b64: string; stamp: string }>("lead_file_bytes", { projectId, path }),
+  /** "mtimeNs:size" | "git:<sha>" | "missing" (the 총괄 folder's file) */
+  leadFileStamp: (projectId: string, path: string) => call<string>("lead_file_stamp", { projectId, path }),
   /** one order to several teams: the batch keeps track of them and makes a summary when all are done */
   batchCreate: (projectIds: string[], text: string) => call<Batch>("batch_create", { projectIds, text }),
   batchList: () => call<Batch[]>("batch_list"),

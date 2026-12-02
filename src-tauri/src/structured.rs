@@ -25,8 +25,11 @@ pub enum Event {
     Text(String),
     /// what the agent is thinking right now (reasoning it streams before acting)
     Thought(String),
-    /// a tool the agent decided to use
-    Tool { name: String, input: Value },
+    /// a tool it ran has returned its result (`id` as given with its `Tool`)
+    ToolEnd { id: String },
+    /// a tool the agent decided to use. `id`: it is running now and a `ToolEnd` with this id
+    /// follows; None when it is already over (or belongs to a sub-agent) — nothing to wait for
+    Tool { name: String, input: Value, id: Option<String> },
     TurnEnd { result: Option<String>, cost: Option<f64>, error: bool },
     Exit(Option<i32>),
     /// how many tokens the conversation held in its last request (its size right now)
@@ -210,6 +213,8 @@ impl Claude {
                                 sink(Event::Context(n));
                             }
                         }
+                        // a sub-agent's (Agent/Task tool) own steps: shown, but its outer tool is what runs
+                        let outer = v.get("parent_tool_use_id").is_none_or(Value::is_null);
                         for block in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
                             match block.get("type").and_then(Value::as_str) {
                                 Some("text") => {
@@ -227,8 +232,19 @@ impl Claude {
                                 Some("tool_use") => sink(Event::Tool {
                                     name: block.get("name").and_then(Value::as_str).unwrap_or("").into(),
                                     input: block.get("input").cloned().unwrap_or(Value::Null),
+                                    id: block.get("id").and_then(Value::as_str).filter(|_| outer).map(String::from),
                                 }),
                                 _ => {}
+                            }
+                        }
+                    }
+                    // tool results: only the main conversation's end its tools (a sub-agent's don't)
+                    Some("user") if v.get("parent_tool_use_id").is_none_or(Value::is_null) => {
+                        for block in v.pointer("/message/content").and_then(Value::as_array).into_iter().flatten() {
+                            if block.get("type").and_then(Value::as_str) == Some("tool_result") {
+                                if let Some(id) = block.get("tool_use_id").and_then(Value::as_str) {
+                                    sink(Event::ToolEnd { id: id.into() });
+                                }
                             }
                         }
                     }
@@ -397,6 +413,8 @@ impl Codex {
         std::thread::spawn(move || {
             let mut last_text: Option<String> = None;
             let mut ended = false;
+            // items seen starting (a command running now): their completion ends them
+            let mut started: std::collections::HashSet<String> = Default::default();
             // stream events as they arrive
             for line in stdout.map(BufReader::new).into_iter().flat_map(|r| r.lines().map_while(Result::ok)) {
                 let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
@@ -407,6 +425,20 @@ impl Codex {
                             *me.thread.lock().unwrap() = Some(id.clone());
                             (me.sink)(Event::Started(id));
                         }
+                    }
+                    Some("item.started") => {
+                        if let (Some("command_execution" | "mcp_tool_call"), Some(id)) = (v.pointer("/item/type").and_then(Value::as_str), s("/item/id")) {
+                            let input = match s("/item/command") {
+                                Some(c) => json!({ "command": c }),
+                                None => json!({ "server": s("/item/server").unwrap_or_default(), "tool": s("/item/tool").unwrap_or_default() }),
+                            };
+                            let name = if v.pointer("/item/type").and_then(Value::as_str) == Some("command_execution") { "shell".to_string() } else { s("/item/tool").unwrap_or_else(|| "도구".into()) };
+                            started.insert(id.clone());
+                            (me.sink)(Event::Tool { name, input, id: Some(id) });
+                        }
+                    }
+                    Some("item.completed") if s("/item/id").is_some_and(|id| started.remove(&id)) => {
+                        (me.sink)(Event::ToolEnd { id: s("/item/id").unwrap_or_default() });
                     }
                     Some("item.completed") => match v.pointer("/item/type").and_then(Value::as_str) {
                         Some("agent_message") => {
@@ -420,12 +452,12 @@ impl Codex {
                                 (me.sink)(Event::Thought(t));
                             }
                         }
-                        Some("command_execution") => (me.sink)(Event::Tool { name: "shell".into(), input: json!({ "command": s("/item/command").unwrap_or_default() }) }),
+                        Some("command_execution") => (me.sink)(Event::Tool { name: "shell".into(), input: json!({ "command": s("/item/command").unwrap_or_default() }), id: None }),
                         Some("file_change") => {
                             let path = v.pointer("/item/changes/0/path").and_then(Value::as_str).unwrap_or("").to_string();
-                            (me.sink)(Event::Tool { name: "apply_patch".into(), input: json!({ "file_path": path }) })
+                            (me.sink)(Event::Tool { name: "apply_patch".into(), input: json!({ "file_path": path }), id: None })
                         }
-                        Some("web_search") => (me.sink)(Event::Tool { name: "WebSearch".into(), input: json!({ "query": s("/item/query").unwrap_or_default() }) }),
+                        Some("web_search") => (me.sink)(Event::Tool { name: "WebSearch".into(), input: json!({ "query": s("/item/query").unwrap_or_default() }), id: None }),
                         _ => {}
                     },
                     Some("turn.completed") => {
@@ -797,7 +829,15 @@ impl Acp {
                                 }
                                 let title = u.get("title").and_then(Value::as_str).unwrap_or("작업").to_string();
                                 if !title.to_lowercase().contains("prism") {
-                                    (me.sink)(Event::Tool { name: title, input: u.get("rawInput").cloned().unwrap_or(Value::Null) });
+                                    // a call already reported over (or with no id) isn't waited on
+                                    let done = matches!(u.get("status").and_then(Value::as_str), Some("completed" | "failed"));
+                                    let id = u.get("toolCallId").and_then(Value::as_str).filter(|_| !done).map(String::from);
+                                    (me.sink)(Event::Tool { name: title, input: u.get("rawInput").cloned().unwrap_or(Value::Null), id });
+                                }
+                            }
+                            Some("tool_call_update") if matches!(u.get("status").and_then(Value::as_str), Some("completed" | "failed")) => {
+                                if let Some(id) = u.get("toolCallId").and_then(Value::as_str) {
+                                    (me.sink)(Event::ToolEnd { id: id.into() });
                                 }
                             }
                             _ => {}
