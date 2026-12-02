@@ -617,6 +617,11 @@ export const api = {
   deckUndo: (projectId: string) => call<DeckHistory>("deck_undo", { projectId }),
   /** 다시 앞으로: undoes a deckUndo (the deck becomes forward[0]). A new change after an undo moves forward into back */
   deckRedo: (projectId: string) => call<DeckHistory>("deck_redo", { projectId }),
+  /** the 총괄's unsaved-edit copy of the deck (.prism/deck-draft.pptx), written before each save */
+  deckDraftSave: (projectId: string, b64: string) => call<void>("deck_draft_save", { projectId, b64 }),
+  /** the leftover draft as base64, or null when none is left (a save never finished) */
+  deckDraftLoad: (projectId: string) => call<string | null>("deck_draft_load", { projectId }),
+  deckDraftClear: (projectId: string) => call<void>("deck_draft_clear", { projectId }),
   /** starts watching a file in the 총괄 folder; reports `lead-file://changed` after each settled write.
    *  Rejects when the OS can't watch it: fall back to polling `leadFileStamp`. Each call needs an `leadFileUnwatch`. */
   leadFileWatch: (projectId: string, path: string) => call<void>("lead_file_watch", { projectId, path }),

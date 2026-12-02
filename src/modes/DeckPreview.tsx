@@ -13,11 +13,13 @@ import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
 import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
 import { fromBase64, toBase64 } from "../engines/bytes";
+import { addKind, planMerge, retryDelay, sameSnap, snapshot, type MergeOp, type Snap } from "../engines/pptx/sync";
 
 const MAIN_FILE = "발표자료.pptx";
 const TICK_MS = 1500;
 const RETRY_MS = 1500;
-const SAVE_MS = 600;
+const NOTICE_MS = 6000;
+const SAVE_MS = 1000;
 const FLASH_MS = 2000;
 const EMPTY_TEXT = "아직 발표 자료가 없어요. 아래 버튼으로 바로 시작하거나, 직접 만든 pptx를 불러오세요";
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
@@ -44,6 +46,51 @@ const oneLine = (t: string, max = 120) => {
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
+
+type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
+
+/** the file's ops applied to a deck (the merge of the person's edits over the file's version) */
+function applyOps(deck: Deck, ops: MergeOp[]) {
+  if (!ops.length) return;
+  const paths = deck.slides().map((s) => s.path);
+  deck.batch(() => {
+    for (const o of ops) {
+      const index = paths.indexOf(o.path);
+      if (index < 0) continue;
+      try {
+        switch (o.op) {
+          case "box":
+            deck.setBox(index, o.id, o.box);
+            break;
+          case "rot":
+            deck.setRotation(index, o.id, o.rot);
+            break;
+          case "name":
+            deck.setName(index, o.id, o.name);
+            break;
+          case "fill":
+            deck.setFill(index, o.id, o.fill);
+            break;
+          case "text":
+            deck.setText(index, o.id, o.text);
+            break;
+          case "delete":
+            deck.deleteShapes(index, [o.id]);
+            break;
+          case "add": {
+            const s = o.shape;
+            const id = deck.addShape(index, addKind(s), { x: s.x, y: s.y, w: s.w, h: s.h }, s.text);
+            deck.setName(index, id, s.name);
+            if (s.fill) deck.setFill(index, id, s.fill);
+            break;
+          }
+        }
+      } catch {
+        // a shape that can't take this change (e.g. text on a picture) stays as the file has it
+      }
+    }
+  });
+}
 
 /** desktop and web both save through the browser's download when the native save dialog isn't there */
 async function saveDeck(name: string, bytes: Uint8Array): Promise<void> {
@@ -76,7 +123,10 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const setError = useApp((s) => s.setError);
   const [deck, setDeck] = useState<Deck | null>(null);
   const [status, setStatus] = useState<"loading" | "empty" | "ready">("loading");
-  const [saving, setSaving] = useState(false);
+  const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [notice, setNotice] = useState("");
+  /** a leftover draft from a save that never finished, waiting for the person's choice */
+  const [draftOffer, setDraftOffer] = useState<string | null>(null);
   const [flash, setFlash] = useState<number[]>([]);
   const [history, setHistory] = useState<DeckHistory | null>(null);
   const [region, setRegion] = useState(false);
@@ -94,10 +144,17 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   pidRef.current = pid;
   const deckRef = useRef<Deck | null>(null);
   const seenStamp = useRef(""); // stamp of the copy the board shows (or of our last save)
+  /** the file as both sides last agreed on (the base of a 3-way merge); null before the first load */
+  const baseSnap = useRef<Snap | null>(null);
   const dirty = useRef(false); // edits not saved yet
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const savingRef = useRef(false);
   const saveAgain = useRef(false);
+  const retries = useRef(0); // failed save attempts in a row (the wait grows: 1s, 2s … 15s)
+  const holdSave = useRef(false); // a leftover draft is waiting for the choice: nothing is written meanwhile
+  const draftChecked = useRef(false);
+  const flushRef = useRef<((p?: string) => Promise<void>) | undefined>(undefined);
+  const noticeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const busyRef = useRef(false); // a drag or a typed label on the board
   const pendingLoad = useRef(false); // an outside change came in while busy: load it after
   const loadingRef = useRef(false);
@@ -147,12 +204,19 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     [refreshHistory],
   );
 
+  /** a short notice in the top bar (e.g. a merge that had a conflict) */
+  const say = useCallback((text: string) => {
+    setNotice(text);
+    clearTimeout(noticeTimer.current);
+    noticeTimer.current = setTimeout(() => setNotice(""), NOTICE_MS);
+  }, []);
+
   /** reads the file when its stamp changed; false means it failed (the caller retries quietly) */
   const loadFromFile = useCallback(
     async (p: string): Promise<boolean> => {
       if (loadingRef.current) return true;
-      // our own edits go first: a load now would replace them
-      if (busyRef.current || savingRef.current || dirty.current) {
+      // the board is busy or a save is running: the outside change waits for them
+      if (busyRef.current || savingRef.current) {
         pendingLoad.current = true;
         return true;
       }
@@ -169,7 +233,33 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         if (pidRef.current !== p) return true;
         const next = Deck.open(fromBase64(got.b64));
         seenStamp.current = got.stamp;
-        applyDeck(next);
+        const remote = snapshot(next.slides());
+        const base = baseSnap.current;
+        const prev = deckRef.current;
+        if (prev && dirty.current && base) {
+          // unsaved edits here: the file's change is merged under them, element by element
+          if (sameSnap(base, remote)) return true; // the file still says what we last agreed on
+          const plan = planMerge(base, snapshot(prev.slides()), remote);
+          applyOps(next, plan.ops);
+          baseSnap.current = remote;
+          applyDeck(next);
+          if (plan.conflicts) say(`${plan.conflicts}개 요소를 함께 고쳐서 내 쪽 변경을 남겼어요`);
+          clearTimeout(saveTimer.current);
+          setSaveState("pending");
+          saveTimer.current = setTimeout(() => void flushRef.current?.(), SAVE_MS);
+        } else {
+          baseSnap.current = remote;
+          applyDeck(next);
+        }
+        if (!draftChecked.current) {
+          // a draft left by a save that never finished: offered, not applied
+          draftChecked.current = true;
+          const left = await api.deckDraftLoad(p).catch(() => null);
+          if (left && pidRef.current === p) {
+            holdSave.current = true;
+            setDraftOffer(left);
+          }
+        }
         return true;
       } catch {
         // dropped link or a half-written file: try again in a moment, keep the screen as it is
@@ -178,48 +268,65 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         loadingRef.current = false;
       }
     },
-    [applyDeck],
+    [applyDeck, say],
   );
 
   /** saves the edits to the 총괄 folder (the stamp it returns marks our own write) */
-  const flushSave = useCallback(async (p?: string) => {
-    const target = p ?? pidRef.current;
-    const d = deckRef.current;
-    clearTimeout(saveTimer.current);
-    if (!target || !d || !dirty.current) return;
-    if (savingRef.current) {
-      saveAgain.current = true;
-      return;
-    }
-    dirty.current = false;
-    savingRef.current = true;
-    setSaving(true);
-    let failed = false;
-    try {
-      seenStamp.current = await api.leadFileSave(target, MAIN_FILE, toBase64(d.save()));
-      refreshHistory();
-    } catch (e) {
-      failed = true;
-      dirty.current = true;
-      setError(`저장하지 못했어요: ${messageOf(e)}`);
-      saveTimer.current = setTimeout(() => void flushSave(target), 3000);
-    } finally {
-      savingRef.current = false;
-      setSaving(false);
-    }
-    if (failed) return;
-    if (saveAgain.current || dirty.current) {
-      saveAgain.current = false;
-      saveTimer.current = setTimeout(() => void flushSave(target), SAVE_MS);
-    } else if (pendingLoad.current && pidRef.current === target) {
-      pendingLoad.current = false;
-      void loadFromFile(target);
-    }
-  }, [loadFromFile, refreshHistory, setError]);
+  const flushSave = useCallback(
+    async (p?: string) => {
+      const target = p ?? pidRef.current;
+      const d = deckRef.current;
+      clearTimeout(saveTimer.current);
+      if (!target || !d || !dirty.current || holdSave.current) return;
+      if (savingRef.current) {
+        saveAgain.current = true;
+        return;
+      }
+      dirty.current = false;
+      savingRef.current = true;
+      setSaveState("saving");
+      const b64 = toBase64(d.save());
+      const snapAtSave = snapshot(d.slides());
+      let saved = false;
+      try {
+        // the draft first: if this save never lands, the copy is still there next time
+        await api.deckDraftSave(target, b64).catch(() => undefined);
+        seenStamp.current = await api.leadFileSave(target, MAIN_FILE, b64);
+        baseSnap.current = snapAtSave;
+        retries.current = 0;
+        saved = true;
+        void api.deckDraftClear(target).catch(() => undefined);
+        refreshHistory();
+      } catch (e) {
+        dirty.current = true; // kept: the next attempt writes the same content
+        retries.current += 1;
+        if (retries.current === 1) setError(`저장하지 못했어요: ${messageOf(e)}`);
+        setSaveState("retrying");
+        saveTimer.current = setTimeout(() => void flushSave(target), retryDelay(retries.current));
+      } finally {
+        savingRef.current = false;
+      }
+      if (!saved) return;
+      if (saveAgain.current || dirty.current) {
+        saveAgain.current = false;
+        setSaveState("pending");
+        saveTimer.current = setTimeout(() => void flushSave(target), SAVE_MS);
+      } else {
+        setSaveState("saved");
+        if (pendingLoad.current && pidRef.current === target) {
+          pendingLoad.current = false;
+          void loadFromFile(target);
+        }
+      }
+    },
+    [loadFromFile, refreshHistory, setError],
+  );
+  flushRef.current = flushSave;
 
   /** an edit on the board: saved after a short pause */
   const scheduleSave = useCallback(() => {
     dirty.current = true;
+    setSaveState("pending");
     clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => void flushSave(), SAVE_MS);
   }, [flushSave]);
@@ -322,8 +429,14 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   useEffect(() => {
     deckRef.current = null;
     seenStamp.current = "";
+    baseSnap.current = null;
     dirty.current = false;
     pendingLoad.current = false;
+    retries.current = 0;
+    draftChecked.current = false;
+    holdSave.current = false;
+    setDraftOffer(null);
+    setSaveState("idle");
     setDeck(null);
     setHistory(null);
     setStatus("loading");
@@ -334,6 +447,41 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   // leaving the PPTX tab for good: the waiting save goes now
   useEffect(() => () => void flushSave(), [flushSave]);
 
+  // the window going to the background or closing: the waiting save goes now (not waiting for the pause)
+  useEffect(() => {
+    const hiding = () => {
+      if (document.hidden) void flushSave();
+    };
+    const closing = () => void flushSave();
+    document.addEventListener("visibilitychange", hiding);
+    window.addEventListener("pagehide", closing);
+    return () => {
+      document.removeEventListener("visibilitychange", hiding);
+      window.removeEventListener("pagehide", closing);
+    };
+  }, [flushSave]);
+
+  /** the leftover draft: 복구 applies it as the person's unsaved edits (saved next), 버리기 drops it */
+  const answerDraft = async (restore: boolean) => {
+    const p = pidRef.current;
+    const left = draftOffer;
+    setDraftOffer(null);
+    holdSave.current = false;
+    if (!p || !left) return;
+    if (!restore) {
+      void api.deckDraftClear(p).catch(() => undefined);
+      return;
+    }
+    try {
+      const next = Deck.open(fromBase64(left));
+      applyDeck(next);
+      dirty.current = true;
+      scheduleSave();
+    } catch (e) {
+      setError(`임시본을 열지 못했어요: ${messageOf(e)}`);
+    }
+  };
+
   /** 한 단계 전으로 / 다시 앞으로 (the 총괄 folder's own history), also ⌘Z when the board has no step left */
   const fileHistory = async (redo: boolean) => {
     const p = pidRef.current;
@@ -343,6 +491,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
       const h = redo ? await api.deckRedo(p) : await api.deckUndo(p);
       setHistory(h);
       seenStamp.current = ""; // the file went back: read it again
+      baseSnap.current = null; // and it is the file's version now, not a merge
       await loadFromFile(p);
     } catch (e) {
       setError(messageOf(e));
@@ -354,15 +503,19 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     clearTimeout(saveTimer.current);
     dirty.current = false;
     savingRef.current = true;
-    setSaving(true);
+    setSaveState("saving");
     try {
       seenStamp.current = await api.leadFileSave(p, MAIN_FILE, toBase64(bytes));
-      applyDeck(Deck.open(bytes));
+      const next = Deck.open(bytes);
+      baseSnap.current = snapshot(next.slides());
+      applyDeck(next);
+      void api.deckDraftClear(p).catch(() => undefined);
+      setSaveState("saved");
     } catch (e) {
       setError(`불러오지 못했어요: ${messageOf(e)}`);
+      setSaveState("idle");
     } finally {
       savingRef.current = false;
-      setSaving(false);
     }
   };
 
@@ -558,7 +711,8 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     );
   })();
 
-  const statusText = saving ? "저장하는 중…" : status === "ready" ? "변경 사항 저장됨" : "";
+  const statusText =
+    saveState === "saving" ? "저장하는 중…" : saveState === "pending" ? "저장 대기 중…" : saveState === "retrying" ? "저장하지 못했어요 · 다시 시도하는 중" : status === "ready" ? "변경 사항 저장됨" : "";
 
   return (
     <section ref={root} aria-label="발표 자료 편집" className={`${hidden ? "hidden" : "flex"} relative min-h-0 min-w-0 flex-auto flex-col gap-2 p-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]`}>
@@ -567,11 +721,29 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         <span className="min-w-0 flex-auto truncate font-mono text-[13px] font-semibold" title={`총괄 폴더의 ${MAIN_FILE}`}>
           {MAIN_FILE}
         </span>
+        {notice && <span className="min-w-0 truncate text-[11.5px] text-[var(--amber)]" role="status">{notice}</span>}
         <span className="shrink-0 text-[11.5px] text-ink-2" aria-live="polite">{statusText}</span>
       </div>
       <div className="relative min-h-0 flex-auto overflow-hidden rounded-2xl bg-white" style={{ border: "1px solid var(--glass-border)" }}>
         {body}
       </div>
+      {draftOffer && (
+        <div role="alertdialog" aria-label="임시본 복구 확인" className="absolute inset-0 z-30 flex items-center justify-center p-6" style={{ background: "rgba(0,0,0,0.25)" }}>
+          <div className="glass flex max-w-[380px] flex-col gap-3 rounded-2xl p-5">
+            <p className="text-[14px] leading-relaxed text-[var(--text)]">
+              지난번에 저장하지 못한 변경이 남아 있어요. 복구하면 그 내용을 {MAIN_FILE}에 다시 저장해요. 복구할까요?
+            </p>
+            <div className="flex justify-end gap-2">
+              <button type="button" onClick={() => void answerDraft(false)} className="min-h-9 rounded-full px-4 text-[12.5px] font-semibold" style={{ background: "transparent", color: "var(--text)", border: "1px solid var(--line)" }}>
+                버리기
+              </button>
+              <button type="button" onClick={() => void answerDraft(true)} className="min-h-9 rounded-full border-0 px-4 text-[12.5px] font-semibold" style={{ background: "var(--amber)", color: "#2B2520" }}>
+                복구하기
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       {confirmBytes && (
         <div role="alertdialog" aria-label="파일 덮어쓰기 확인" className="absolute inset-0 z-30 flex items-center justify-center p-6" style={{ background: "rgba(0,0,0,0.25)" }}>
           <div className="glass flex max-w-[380px] flex-col gap-3 rounded-2xl p-5">

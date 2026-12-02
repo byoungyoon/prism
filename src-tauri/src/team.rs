@@ -6929,7 +6929,48 @@ pub fn lead_file_save(teams: Teams<'_>, project_id: String, path: String, b64: S
     let wt = spot.worktree.ok_or("총괄의 작업 폴더가 없어서 저장할 수 없어요")?;
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
         .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
+    // the deck's own history keeps the version this save replaces (한 단계 전으로 can take it back)
+    if rel.as_path() == std::path::Path::new(deck_versions::DECK_FILE) {
+        deck_versions::keep_before_save(&wt, &bytes)?;
+    }
     write_atomic(&wt, &rel, &bytes)
+}
+
+/// The 총괄's unsaved-edit copy of the deck: `.prism/deck-draft.pptx`. The PPTX canvas writes it before
+/// each save and clears it once the save lands, so a copy left behind means a save never finished.
+fn draft_rel() -> PathBuf {
+    PathBuf::from(".prism").join("deck-draft.pptx")
+}
+
+#[tauri::command]
+pub fn deck_draft_save(teams: Teams<'_>, project_id: String, b64: String) -> Result<(), String> {
+    let spot = teams.lead_spot(&project_id)?;
+    let wt = spot.worktree.ok_or("총괄의 작업 폴더가 없어서 저장할 수 없어요")?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+        .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
+    write_atomic(&wt, &draft_rel(), &bytes).map(|_| ())
+}
+
+/// The leftover draft as base64, or None when there is none.
+#[tauri::command]
+pub fn deck_draft_load(teams: Teams<'_>, project_id: String) -> Result<Option<String>, String> {
+    let spot = teams.lead_spot(&project_id)?;
+    let Some(wt) = spot.worktree else { return Ok(None) };
+    match std::fs::read(wt.join(draft_rel())) {
+        Ok(bytes) => Ok(Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes))),
+        Err(_) => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn deck_draft_clear(teams: Teams<'_>, project_id: String) -> Result<(), String> {
+    let spot = teams.lead_spot(&project_id)?;
+    let Some(wt) = spot.worktree else { return Ok(()) };
+    match std::fs::remove_file(wt.join(draft_rel())) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("임시본을 지우지 못했어요: {e}")),
+    }
 }
 
 /// A file in the 총괄's work folder as raw bytes (PPTX mode reads the deck this way). Same rules as
@@ -7188,6 +7229,23 @@ pub mod deck_versions {
         Ok(changed)
     }
 
+    /// Called right before the 총괄's deck is written (a save from the PPTX canvas or an import): the
+    /// file as it is now is kept first if it isn't on record yet, so the version being replaced can
+    /// be taken back. The new bytes then become the record, so the watcher doesn't count our own save.
+    pub fn keep_before_save(dir: &Path, new_bytes: &[u8]) -> Result<(), String> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(cur) = std::fs::read(deck(dir)) {
+            if looks_complete(&cur) {
+                let at = std::fs::metadata(deck(dir)).and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now());
+                settle(dir, &cur, at)?;
+            }
+        }
+        if looks_complete(new_bytes) {
+            settle(dir, new_bytes, SystemTime::now())?;
+        }
+        Ok(())
+    }
+
     /// One look at the deck in `dir` (the watcher calls this every couple of seconds). A change counts
     /// once the deck's size and time have stayed the same for `SETTLE` and it reads as a whole file.
     /// True when the version before it was kept.
@@ -7309,6 +7367,21 @@ pub mod deck_versions {
 
         fn bodies(dir: &Path, s: Stack) -> Vec<Vec<u8>> {
             entries(&root(dir), s).iter().rev().map(|p| std::fs::read(p).unwrap()).collect()
+        }
+
+        #[test]
+        fn keep_before_save_keeps_the_replaced_version() {
+            let dir = tmp_dir("keep-before-save");
+            std::fs::write(deck(&dir), pptx("one")).unwrap();
+            keep_before_save(&dir, &pptx("two")).unwrap();
+            std::fs::write(deck(&dir), pptx("two")).unwrap();
+            let back = entries(&root(&dir), Stack::Back);
+            assert_eq!(back.len(), 1, "the replaced version is kept once");
+            assert_eq!(std::fs::read(&back[0]).unwrap(), pptx("one"));
+            // the save itself is on record: the watcher's look at it adds nothing
+            let mut w = Watch::default();
+            assert_eq!(poll(&dir, &mut w, Instant::now()).unwrap(), false);
+            assert_eq!(entries(&root(&dir), Stack::Back).len(), 1);
         }
 
         #[test]
