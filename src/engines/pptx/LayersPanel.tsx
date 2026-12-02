@@ -14,9 +14,11 @@ interface Props {
   onPickSlide(index: number): void;
   onSelect(ids: number[]): void;
   onChange(): void;
+  /** slides whose content changed from outside (a reload): highlighted for a moment */
+  flash?: number[];
 }
 
-export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange }: Props) {
+export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, flash = [] }: Props) {
   const slides = deck.slides();
   const slide = slides[cur];
   const [msg, setMsg] = useState("");
@@ -76,7 +78,7 @@ export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange }:
                 <button
                   type="button"
                   onClick={() => onPickSlide(i)}
-                  className={`flex w-full flex-col gap-1 rounded-md p-1.5 text-left ${i === cur ? "bg-[var(--chip)]" : "hover:bg-[var(--chip)]"}`}
+                  className={`flex w-full flex-col gap-1 rounded-md p-1.5 text-left ${i === cur ? "bg-[var(--chip)]" : "hover:bg-[var(--chip)]"} ${flash.includes(i) ? "ring-2 ring-[var(--amber)]" : ""}`}
                 >
                   <span className="text-[11px] text-[var(--done)]">{i + 1}</span>
                   <span

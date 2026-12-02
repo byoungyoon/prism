@@ -80,6 +80,10 @@ export interface DeckCanvasProps {
   overlay?: (api: CanvasApi) => ReactNode;
   /** a marquee was released on a slide: its rectangle in slide coordinates (EMU) */
   onRegionSelect?: (slide: number, box: Box) => void;
+  /** 영역 지정 mode: a drag on empty space is a region (onRegionSelect), not a selection */
+  regionMode?: boolean;
+  /** ⌘Z / ⇧⌘Z with nothing left to undo in memory: the parent steps back the file's history */
+  onHistoryKey?(redo: boolean): void;
 }
 
 /** the operation in progress; the pointer handlers update it, release commits it */
@@ -99,7 +103,7 @@ const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
 const ARRANGE = { forward: "forward", backward: "backward", front: "front", back: "back" } as const;
 
 export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function DeckCanvas(props, ref) {
-  const { deck, onChange, selection, onSelect, editing, onEditing, tool, onTool, overlay, onRegionSelect } = props;
+  const { deck, onChange, selection, onSelect, editing, onEditing, tool, onTool, overlay, onRegionSelect, regionMode, onHistoryKey } = props;
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState<View>({ panX: 0, panY: 0, zoom: 1 });
@@ -323,11 +327,11 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
         if (prev.kind !== "marquee") return prev;
         const q = toSlide(f, toBoard(ev));
         const rect = boxFromPoints(prev.a, q);
-        onSelect({ slide: f.index, ids: [...base, ...marqueeIds(slide.shapes, rect).filter((id) => !base.includes(id))] });
+        if (!regionMode) onSelect({ slide: f.index, ids: [...base, ...marqueeIds(slide.shapes, rect).filter((id) => !base.includes(id))] });
         return { ...prev, b: q, rect, moved: prev.moved || movedEnough(ev, e) };
       },
       (last) => {
-        if (last.kind === "marquee" && last.moved) onRegionSelect?.(f.index, last.rect);
+        if (regionMode && last.kind === "marquee" && last.moved) onRegionSelect?.(f.index, last.rect);
       },
     );
   }
@@ -439,6 +443,11 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     }
     if (mod && (key === "z" || key === "y")) {
       const redo = key === "y" || e.shiftKey;
+      // in-memory steps first; with none left, the parent steps back the file's history
+      if (redo ? !deck.canRedo : !deck.canUndo) {
+        run(() => onHistoryKey?.(redo));
+        return;
+      }
       run(() => {
         if (redo) deck.redo();
         else deck.undo();
