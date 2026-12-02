@@ -2168,7 +2168,22 @@ pub struct TeamManager {
     missed: Mutex<HashMap<String, Vec<String>>>,
     /// facts for the 총괄 that need no answer (the user applied/undid a card): said with its next wake, not on their own
     notes: Mutex<HashMap<String, Vec<String>>>,
+    /// "project/card" whose member couldn't start because its CLI wasn't found (being updated) →
+    /// when that first happened. The card stays queued and is tried again (see `CLI_WAIT_MS`)
+    cli_waits: Mutex<HashMap<String, u64>>,
     watchdog: std::sync::Once,
+}
+
+/// How long a card waits for a missing CLI (one updating itself) before it fails.
+const CLI_WAIT_MS: u64 = 3 * 60_000;
+
+/// What the card shows while it waits for its CLI to come back.
+const CLI_WAIT_NOTE: &str = "AI 프로그램이 업데이트 중이에요. 잠시 뒤 다시 시도해요";
+
+/// A member couldn't start: keep its card queued and try again later (`true`), or fail it.
+/// Only a missing CLI is waited for, and only up to `CLI_WAIT_MS` from the first miss.
+fn keeps_waiting(err: &str, first_miss: Option<u64>, now: u64) -> bool {
+    crate::structured::cli_missing(err) && first_miss.is_none_or(|t| now.saturating_sub(t) < CLI_WAIT_MS)
 }
 
 /// What's said to a member that was mid-work when the app went away.
@@ -2896,7 +2911,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -4601,7 +4616,26 @@ impl TeamManager {
                     m.check_stalls();
                 }
             });
+            start_deck_watch(self.app.clone());
         });
+    }
+
+    /// Cards waiting for a CLI that was updating itself (see `keeps_waiting`): try starting them again.
+    fn retry_cli_waits(&self) {
+        let waiting: HashSet<String> = self.cli_waits.lock().unwrap().keys().filter_map(|k| k.split('/').next()).map(String::from).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let mut teams = self.teams.lock().unwrap();
+        for pid in waiting {
+            match teams.get_mut(&pid) {
+                Some(team) => {
+                    self.process_queue(team);
+                    self.emit(team);
+                }
+                None => self.cli_waits.lock().unwrap().retain(|k, _| !k.starts_with(&format!("{pid}/"))),
+            }
+        }
     }
 
     /// Members mid-turn with no sign of life for a long time: tell the person (once per silence)
@@ -4613,6 +4647,7 @@ impl TeamManager {
         self.check_no_reply(now);
         self.close_idle_reviewers(now);
         self.check_faults(now);
+        self.retry_cli_waits();
         let running: std::collections::HashSet<String> = self.drivers.lock().unwrap().keys().cloned().collect();
         let mut teams = self.teams.lock().unwrap();
         for team in teams.values_mut() {
@@ -5488,6 +5523,7 @@ impl TeamManager {
                 let t = team.tasks.iter().find(|t| t.id == id).unwrap();
                 match &t.assignee {
                     Some(a) => format!("{id} 배정 → {} ({}). 끝나면 '[Prism 보고]'가 옵니다. 기다리지 말고 다음 일을 하세요.", team.name_of(a), team.agent(a).map(|x| x.model.clone()).unwrap_or_default()),
+                    None if t.summary.as_deref() == Some(CLI_WAIT_NOTE) => format!("{id} 대기 중: {CLI_WAIT_NOTE}. Prism이 알아서 다시 시작하니 같은 카드를 새로 만들지 마세요."),
                     None => format!("{id} 대기열에 들어갔어요 (동시 실행 한도). 자리가 나면 자동 배정됩니다."),
                 }
             }
@@ -5876,7 +5912,11 @@ impl TeamManager {
             match made {
                 Ok(aid) => {
                     let name = team.name_of(&aid);
+                    let waited = self.cli_waits.lock().unwrap().remove(&format!("{}/{tid}", team.project.id)).is_some();
                     if let Some(t) = team.task_mut(&tid) {
+                        if waited {
+                            t.summary = None;
+                        }
                         t.assignee = Some(aid);
                         t.who = Some(name.clone());
                         t.stage = "running".into();
@@ -5887,6 +5927,23 @@ impl TeamManager {
                     team.log(format!("{tid}이(가) {name}에게 배정됐다."), None);
                 }
                 Err(e) => {
+                    let key = format!("{}/{tid}", team.project.id);
+                    let now = now_ms();
+                    let first = self.cli_waits.lock().unwrap().get(&key).copied();
+                    if keeps_waiting(&e, first, now) {
+                        // the CLI is updating itself: the card waits (queued) and the watchdog tries again
+                        self.cli_waits.lock().unwrap().entry(key).or_insert(now);
+                        self.start_watchdog();
+                        if let Some(t) = team.task_mut(&tid) {
+                            t.summary = Some(CLI_WAIT_NOTE.into());
+                            t.updated_at = now;
+                        }
+                        if first.is_none() {
+                            team.log(format!("{tid}: {CLI_WAIT_NOTE}"), None);
+                        }
+                        continue;
+                    }
+                    self.cli_waits.lock().unwrap().remove(&key);
                     if let Some(t) = team.task_mut(&tid) {
                         t.stage = "failed".into();
                         t.summary = Some(format!("에이전트 시작 실패: {e}"));
@@ -5901,6 +5958,9 @@ impl TeamManager {
 }
 
 fn start_failed_notice(tid: &str, why: &str) -> String {
+    if crate::structured::cli_missing(why) {
+        return format!("[Prism 고장 알림] {tid}의 작업자를 시작하지 못해 카드가 실패했어요: {why}\nAI 프로그램(CLI)을 찾지 못했어요. 지금 같은 카드를 다시 만들어도 같은 이유로 실패하니 새로 만들지 말고, 사용자에게 쉬운 말로 알려 프로그램 설치·업데이트를 확인해 달라고 하세요.");
+    }
     format!("[Prism 고장 알림] {tid}의 작업자를 시작하지 못해 카드가 실패했어요: {why}\n원인을 확인한 뒤 필요하면 다시 맡기고, 해결할 수 없으면 사용자에게 쉬운 말로 알려주세요.")
 }
 
@@ -6838,6 +6898,486 @@ pub fn lead_file_stamp(teams: Teams<'_>, project_id: String, path: String) -> Re
     let rel = rel_path(&path)?;
     let spot = teams.lead_spot(&project_id)?;
     Ok(stamp_spot(&spot, &rel)?.unwrap_or_else(|| "missing".into()))
+}
+
+// ── 발표 자료 되돌리기: earlier versions of the 총괄's deck ───────────────
+
+impl TeamManager {
+    /// The 총괄's work folder (where `발표자료.pptx` lives).
+    fn lead_dir(&self, pid: &str) -> Result<PathBuf, String> {
+        let teams = self.teams.lock().unwrap();
+        let team = teams.get(pid).ok_or("팀이 없습니다")?;
+        Some(PathBuf::from(&team.cwd)).filter(|p| p.is_dir()).ok_or_else(|| "총괄 폴더를 찾을 수 없어요".to_string())
+    }
+
+    /// Every running team's 총괄 folder.
+    fn lead_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self.teams.lock().unwrap().values().map(|t| PathBuf::from(&t.cwd)).collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+}
+
+/// Looks at every 총괄's deck every 2 seconds and keeps the version before each settled change
+/// (see `deck_versions::poll`). Started once, with the watchdog.
+fn start_deck_watch(app: AppHandle) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(move || {
+            let mut seen: HashMap<PathBuf, deck_versions::Watch> = HashMap::new();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let Some(m) = app.try_state::<Arc<TeamManager>>() else { continue };
+                let dirs = m.lead_dirs();
+                seen.retain(|d, _| dirs.contains(d));
+                for d in dirs {
+                    let w = seen.entry(d.clone()).or_default();
+                    if let Err(e) = deck_versions::poll(&d, w, std::time::Instant::now()) {
+                        eprintln!("[deck-history] {}: {e}", d.display());
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// The kept versions of the 총괄's `발표자료.pptx`: `back` (한 단계 전으로 goes to back[0]) and
+/// `forward` (다시 앞으로 goes to forward[0]), newest first.
+#[tauri::command]
+pub fn deck_history_list(teams: Teams<'_>, project_id: String) -> Result<deck_versions::DeckHistory, String> {
+    deck_versions::list(&teams.lead_dir(&project_id)?)
+}
+
+/// Puts the deck one version back; the version it replaces goes to `forward`. Returns the new list.
+#[tauri::command]
+pub fn deck_undo(teams: Teams<'_>, project_id: String) -> Result<deck_versions::DeckHistory, String> {
+    let dir = teams.lead_dir(&project_id)?;
+    deck_versions::step(&dir, deck_versions::Stack::Back)?;
+    deck_versions::list(&dir)
+}
+
+/// Undoes a `deck_undo`: the deck goes one version forward again. Returns the new list.
+#[tauri::command]
+pub fn deck_redo(teams: Teams<'_>, project_id: String) -> Result<deck_versions::DeckHistory, String> {
+    let dir = teams.lead_dir(&project_id)?;
+    deck_versions::step(&dir, deck_versions::Stack::Forward)?;
+    deck_versions::list(&dir)
+}
+
+/// The deck's version history, kept in `<총괄 폴더>/.prism/deck-history/`:
+/// - `last.pptx`: a copy of the deck as it last settled (so the version before a change is still at hand)
+/// - `back/`: earlier versions (undo), `forward/`: versions undone (redo); at most `KEEP` each.
+///
+/// File names give the order things were kept in; a file's modified time is when that version was made.
+pub mod deck_versions {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use serde::Serialize;
+
+    /// The deck the PPTX 총괄 makes, in its folder.
+    pub const DECK_FILE: &str = "발표자료.pptx";
+    /// How many versions each stack keeps.
+    pub const KEEP: usize = 20;
+    /// How long the deck's size and time must stay the same before a change counts (it may still be being written).
+    pub const SETTLE: Duration = Duration::from_secs(3);
+
+    /// One change at a time across the watcher and the commands.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum Stack {
+        Back,
+        Forward,
+    }
+
+    impl Stack {
+        fn dir(self, root: &Path) -> PathBuf {
+            root.join(match self {
+                Stack::Back => "back",
+                Stack::Forward => "forward",
+            })
+        }
+        fn other(self) -> Stack {
+            match self {
+                Stack::Back => Stack::Forward,
+                Stack::Forward => Stack::Back,
+            }
+        }
+    }
+
+    #[derive(Serialize, Debug)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DeckVersion {
+        pub id: String,
+        pub size: u64,
+        /// when this version was made (ms since 1970)
+        pub at: u64,
+    }
+
+    #[derive(Serialize, Debug)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DeckHistory {
+        /// earlier versions, newest first (한 단계 전으로 → back[0])
+        pub back: Vec<DeckVersion>,
+        /// undone versions, newest first (다시 앞으로 → forward[0])
+        pub forward: Vec<DeckVersion>,
+    }
+
+    /// What the watcher remembers about one folder's deck.
+    #[derive(Default)]
+    pub struct Watch {
+        /// the deck's (modified, size) when last looked at, and since when it has been that
+        seen: Option<((SystemTime, u64), Instant)>,
+        /// the (modified, size) already handled
+        done: Option<(SystemTime, u64)>,
+    }
+
+    fn root(dir: &Path) -> PathBuf {
+        dir.join(".prism").join("deck-history")
+    }
+
+    fn deck(dir: &Path) -> PathBuf {
+        dir.join(DECK_FILE)
+    }
+
+    fn last(dir: &Path) -> PathBuf {
+        root(dir).join("last.pptx")
+    }
+
+    fn stamp(meta: &std::fs::Metadata) -> (SystemTime, u64) {
+        (meta.modified().unwrap_or(UNIX_EPOCH), meta.len())
+    }
+
+    /// A whole .pptx (zip): starts with a local header and has the end-of-central-directory record
+    /// near the end. A deck caught half-written fails this.
+    pub fn looks_complete(bytes: &[u8]) -> bool {
+        if bytes.len() < 26 || !bytes.starts_with(b"PK\x03\x04") {
+            return false;
+        }
+        let tail = &bytes[bytes.len().saturating_sub(22 + 65_535)..];
+        tail.windows(4).any(|w| w == b"PK\x05\x06")
+    }
+
+    /// A name that sorts after every one made before it (microseconds, bumped when two come at once).
+    fn fresh_name() -> String {
+        static PREV: Mutex<u64> = Mutex::new(0);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0);
+        let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+        *prev = now.max(*prev + 1);
+        format!("{:020}.pptx", *prev)
+    }
+
+    /// The stack's files, oldest first.
+    fn entries(root: &Path, s: Stack) -> Vec<PathBuf> {
+        let Ok(read) = std::fs::read_dir(s.dir(root)) else { return vec![] };
+        let mut v: Vec<PathBuf> = read
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "pptx"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Moves `src` onto the top of a stack, dropping its oldest past `KEEP`.
+    fn push(root: &Path, s: Stack, src: &Path) -> Result<(), String> {
+        let d = s.dir(root);
+        std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        std::fs::rename(src, d.join(fresh_name())).map_err(|e| format!("이전 판을 보관하지 못했어요: {e}"))?;
+        let all = entries(root, s);
+        for old in all.iter().take(all.len().saturating_sub(KEEP)) {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(())
+    }
+
+    /// Writes `bytes` to `to` through a temp file + rename, giving it the modified time `at`.
+    fn write_file(to: &Path, bytes: &[u8], at: Option<SystemTime>) -> Result<(), String> {
+        use std::io::Write;
+        let dir = to.parent().ok_or("경로가 잘못됐어요")?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let name = to.file_name().ok_or("파일 이름이 없어요")?.to_string_lossy().into_owned();
+        let tmp = to.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+        let write = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            if let Some(at) = at {
+                f.set_modified(at)?;
+            }
+            drop(f);
+            std::fs::rename(&tmp, to)
+        };
+        write().map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("파일을 저장하지 못했어요: {e}")
+        })
+    }
+
+    /// The deck now reads `bytes` (made at `at`): if that differs from the last settled version,
+    /// that version goes on `back`. Versions undone before (forward) go on `back` too, so a new
+    /// change after an undo loses nothing. True when something was kept.
+    fn settle(dir: &Path, bytes: &[u8], at: SystemTime) -> Result<bool, String> {
+        let root = root(dir);
+        let last = last(dir);
+        let changed = match std::fs::read(&last) {
+            Ok(prev) if prev == bytes => return Ok(false),
+            Ok(_) => true,
+            Err(_) => false, // first look: nothing earlier to keep
+        };
+        if changed {
+            for f in entries(&root, Stack::Forward) {
+                push(&root, Stack::Back, &f)?;
+            }
+            push(&root, Stack::Back, &last)?;
+        }
+        write_file(&last, bytes, Some(at))?;
+        Ok(changed)
+    }
+
+    /// One look at the deck in `dir` (the watcher calls this every couple of seconds). A change counts
+    /// once the deck's size and time have stayed the same for `SETTLE` and it reads as a whole file.
+    /// True when the version before it was kept.
+    pub fn poll(dir: &Path, w: &mut Watch, now: Instant) -> Result<bool, String> {
+        let meta = match std::fs::metadata(deck(dir)) {
+            Ok(m) if m.is_file() => m,
+            _ => {
+                *w = Watch::default();
+                return Ok(false);
+            }
+        };
+        let st = stamp(&meta);
+        if w.done == Some(st) {
+            return Ok(false);
+        }
+        match w.seen {
+            Some((s, since)) if s == st => {
+                if now.saturating_duration_since(since) < SETTLE {
+                    return Ok(false);
+                }
+            }
+            _ => {
+                w.seen = Some((st, now));
+                return Ok(false);
+            }
+        }
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = std::fs::read(deck(dir)).map_err(|e| e.to_string())?;
+        // it changed while being read: look again next time
+        if std::fs::metadata(deck(dir)).map(|m| stamp(&m)).ok() != Some(st) {
+            w.seen = None;
+            return Ok(false);
+        }
+        w.done = Some(st);
+        if !looks_complete(&bytes) {
+            return Ok(false);
+        }
+        settle(dir, &bytes, st.0)
+    }
+
+    /// One step: `Back` = 한 단계 전으로, `Forward` = 다시 앞으로. The deck as it is now is kept on
+    /// the other stack first, so the step can be taken back.
+    pub fn step(dir: &Path, from: Stack) -> Result<(), String> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = root(dir);
+        let deck = deck(dir);
+        let meta = std::fs::metadata(&deck).map_err(|_| format!("{DECK_FILE} 파일이 없어요"))?;
+        let cur = std::fs::read(&deck).map_err(|e| e.to_string())?;
+        if !looks_complete(&cur) {
+            return Err("발표 자료를 저장하는 중이에요. 잠시 뒤 다시 해 주세요".into());
+        }
+        // a change the watcher hasn't settled yet still counts as a version
+        settle(dir, &cur, stamp(&meta).0)?;
+        let Some(top) = entries(&root, from).pop() else {
+            return Err(match from {
+                Stack::Back => "되돌릴 이전 판이 없어요".into(),
+                Stack::Forward => "다시 앞으로 갈 판이 없어요".into(),
+            });
+        };
+        let restored = std::fs::read(&top).map_err(|e| e.to_string())?;
+        // the deck as it is now goes on the other stack (last.pptx holds exactly it)
+        push(&root, from.other(), &last(dir))?;
+        // the chosen version becomes the settled one, so the watcher won't keep the restore as a change
+        std::fs::rename(&top, last(dir)).map_err(|e| e.to_string())?;
+        write_file(&deck, &restored, None)
+    }
+
+    /// Both stacks, newest first.
+    pub fn list(dir: &Path) -> Result<DeckHistory, String> {
+        let root = root(dir);
+        let side = |s: Stack| -> Vec<DeckVersion> {
+            entries(&root, s)
+                .into_iter()
+                .rev()
+                .filter_map(|p| {
+                    let meta = std::fs::metadata(&p).ok()?;
+                    let at = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+                    let id = p.file_stem()?.to_string_lossy().into_owned();
+                    Some(DeckVersion { id, size: meta.len(), at })
+                })
+                .collect()
+        };
+        Ok(DeckHistory { back: side(Stack::Back), forward: side(Stack::Forward) })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn tmp_dir(name: &str) -> PathBuf {
+            let d = std::env::temp_dir().join(format!("prism-deckhist-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        /// a tiny "whole" pptx with `body` inside
+        fn pptx(body: &str) -> Vec<u8> {
+            let mut v = b"PK\x03\x04".to_vec();
+            v.extend_from_slice(body.as_bytes());
+            v.extend_from_slice(b"PK\x05\x06");
+            v.extend_from_slice(&[0u8; 18]);
+            v
+        }
+
+        fn deck_is(dir: &Path, body: &str) {
+            assert_eq!(std::fs::read(deck(dir)).unwrap(), pptx(body), "deck should read {body}");
+        }
+
+        /// writes the deck and lets the watcher see it settle
+        fn change(dir: &Path, w: &mut Watch, t: &mut Instant, body: &str) -> bool {
+            std::fs::write(deck(dir), pptx(body)).unwrap();
+            assert!(!poll(dir, w, *t).unwrap(), "a fresh change is not kept at once");
+            *t += SETTLE + Duration::from_millis(1);
+            let kept = poll(dir, w, *t).unwrap();
+            *t += Duration::from_secs(1);
+            kept
+        }
+
+        fn bodies(dir: &Path, s: Stack) -> Vec<Vec<u8>> {
+            entries(&root(dir), s).iter().rev().map(|p| std::fs::read(p).unwrap()).collect()
+        }
+
+        #[test]
+        fn keeps_the_version_before_each_change() {
+            let dir = tmp_dir("keep");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            assert!(!change(&dir, &mut w, &mut t, "v1"), "first look: nothing earlier");
+            assert!(change(&dir, &mut w, &mut t, "v2-longer"));
+            assert!(change(&dir, &mut w, &mut t, "v3"));
+            assert_eq!(bodies(&dir, Stack::Back), [pptx("v2-longer"), pptx("v1")]);
+            let l = list(&dir).unwrap();
+            assert_eq!(l.back.len(), 2);
+            assert_eq!(l.back[0].size, pptx("v2-longer").len() as u64);
+            assert!(l.back[0].id > l.back[1].id && l.back[0].at > 0);
+            // nothing new: nothing kept
+            assert!(!poll(&dir, &mut w, t + SETTLE * 2).unwrap());
+            assert_eq!(list(&dir).unwrap().back.len(), 2);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn waits_for_the_deck_to_settle_and_be_whole() {
+            let dir = tmp_dir("settle");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            change(&dir, &mut w, &mut t, "v1");
+            std::fs::write(deck(&dir), pptx("v2-longer")).unwrap();
+            assert!(!poll(&dir, &mut w, t).unwrap());
+            assert!(!poll(&dir, &mut w, t + Duration::from_secs(1)).unwrap(), "still settling");
+            // half-written (no end record): never kept
+            std::fs::write(deck(&dir), b"PK\x03\x04half-written....................").unwrap();
+            assert!(!poll(&dir, &mut w, t + Duration::from_secs(2)).unwrap());
+            assert!(!poll(&dir, &mut w, t + Duration::from_secs(9)).unwrap());
+            assert!(list(&dir).unwrap().back.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn keeps_at_most_twenty() {
+            let dir = tmp_dir("max");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            for i in 0..25 {
+                change(&dir, &mut w, &mut t, &format!("version {i:03}"));
+            }
+            let back = bodies(&dir, Stack::Back);
+            assert_eq!(back.len(), KEEP);
+            assert_eq!(back[0], pptx("version 023"));
+            assert_eq!(back[KEEP - 1], pptx("version 004"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn undo_and_redo() {
+            let dir = tmp_dir("undo");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            for v in ["v1", "v2", "v3"] {
+                change(&dir, &mut w, &mut t, v);
+            }
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v2");
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v1");
+            assert_eq!(step(&dir, Stack::Back).unwrap_err(), "되돌릴 이전 판이 없어요");
+            // the watcher sees the restored deck but keeps nothing new
+            assert!(!poll(&dir, &mut w, t).unwrap());
+            assert!(!poll(&dir, &mut w, t + SETTLE * 2).unwrap());
+            assert_eq!(bodies(&dir, Stack::Forward), [pptx("v2"), pptx("v3")]);
+            step(&dir, Stack::Forward).unwrap();
+            deck_is(&dir, "v2");
+            step(&dir, Stack::Forward).unwrap();
+            deck_is(&dir, "v3");
+            assert_eq!(step(&dir, Stack::Forward).unwrap_err(), "다시 앞으로 갈 판이 없어요");
+            assert_eq!(bodies(&dir, Stack::Back), [pptx("v2"), pptx("v1")]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_new_change_after_undo_loses_nothing() {
+            let dir = tmp_dir("branch");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            for v in ["v1", "v2", "v3"] {
+                change(&dir, &mut w, &mut t, v);
+            }
+            step(&dir, Stack::Back).unwrap(); // deck v2, forward [v3]
+            assert!(change(&dir, &mut w, &mut t, "v4"));
+            assert!(list(&dir).unwrap().forward.is_empty());
+            assert_eq!(bodies(&dir, Stack::Back), [pptx("v2"), pptx("v3"), pptx("v1")]);
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v2");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn undo_counts_a_change_the_watcher_has_not_settled() {
+            let dir = tmp_dir("unsettled");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            change(&dir, &mut w, &mut t, "v1");
+            std::fs::write(deck(&dir), pptx("v2")).unwrap(); // not polled yet
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v1");
+            step(&dir, Stack::Forward).unwrap();
+            deck_is(&dir, "v2");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn no_deck_no_step() {
+            let dir = tmp_dir("none");
+            assert!(step(&dir, Stack::Back).unwrap_err().contains("없어요"));
+            assert!(list(&dir).unwrap().back.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn whole_pptx_check() {
+            assert!(looks_complete(&pptx("x")));
+            assert!(!looks_complete(b"PK\x03\x04 no end record here at all"));
+            assert!(!looks_complete(b"not a zip"));
+        }
+    }
 }
 
 /// A file found in a task's work copy that an engine can open.
@@ -8192,5 +8732,27 @@ mod work_mode_tests {
     fn unknown_mode_text_counts_as_default() {
         assert!(!wants_design_tools("PPTX", "worker", false, || false, || false));
         assert!(!wants_design_tools("", "lead", false, || false, || false));
+    }
+}
+
+#[cfg(test)]
+mod cli_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_cli_is_waited_for_a_while_other_failures_are_not() {
+        let missing = "Claude 프로그램을 찾지 못했어요 — Claude가 업데이트 중일 수 있어요. 잠시 뒤 다시 시도해요";
+        assert!(keeps_waiting(missing, None, 1_000));
+        assert!(keeps_waiting(missing, Some(1_000), 1_000 + CLI_WAIT_MS - 1));
+        assert!(!keeps_waiting(missing, Some(1_000), 1_000 + CLI_WAIT_MS));
+        assert!(!keeps_waiting("작업 폴더가 없어요: /x", None, 1_000));
+        assert!(!keeps_waiting("codex 실행 실패: Permission denied", None, 1_000));
+    }
+
+    #[test]
+    fn a_boss_is_told_not_to_remake_a_card_whose_cli_is_missing() {
+        let n = start_failed_notice("T-4", "Claude 프로그램을 찾지 못했어요 — …");
+        assert!(n.contains("새로 만들지 말고"), "{n}");
+        assert!(!start_failed_notice("T-4", "다른 이유").contains("새로 만들지 말고"));
     }
 }
