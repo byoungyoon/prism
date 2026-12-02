@@ -8,6 +8,7 @@ mod faults;
 mod fonts;
 mod install;
 mod launch;
+mod lead_watch;
 mod projects;
 mod prompts;
 mod pty;
@@ -345,6 +346,8 @@ pub fn run() {
             team::lead_file_bytes,
             team::lead_file_save,
             team::lead_file_stamp,
+            team::lead_file_watch,
+            team::lead_file_unwatch,
             team::agent_message,
             team::agent_set_model,
             team::agent_kill,

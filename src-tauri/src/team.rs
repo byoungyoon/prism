@@ -6840,6 +6840,86 @@ pub fn lead_file_stamp(teams: Teams<'_>, project_id: String, path: String) -> Re
     Ok(stamp_spot(&spot, &rel)?.unwrap_or_else(|| "missing".into()))
 }
 
+/// 총괄 폴더 감시: (프로젝트, 상대 경로) → 감시자. 같은 파일은 하나만 두고 참조 수로 센다.
+static LEAD_WATCHES: std::sync::LazyLock<Mutex<crate::lead_watch::Refs<(String, String), LeadWatch>>> =
+    std::sync::LazyLock::new(|| Mutex::new(crate::lead_watch::Refs::new()));
+
+/// 감시자를 쥐고 있는 값. 떨어지면(참조 0) 감시가 멈추고, 워커 스레드도 알아서 끝난다.
+pub struct LeadWatch {
+    _watcher: notify::RecommendedWatcher,
+}
+
+/// Watches a file in the 총괄's work folder. A change (create, edit or delete) is reported as
+/// `lead-file://changed` only after the write has settled: size and mtime stay the same across
+/// two samples 250ms apart. Watching the same file twice keeps one watcher (counted); fails when the
+/// OS can't watch, so the UI can fall back to polling.
+#[tauri::command]
+pub fn lead_file_watch(app: AppHandle, teams: Teams<'_>, project_id: String, path: String) -> Result<(), String> {
+    let rel = rel_path(&path)?;
+    let mgr = teams.inner().clone();
+    let wt = mgr.lead_spot(&project_id)?.worktree.ok_or("총괄의 작업 폴더가 없어서 감시할 수 없어요")?;
+    let key = (project_id.clone(), rel.to_string_lossy().into_owned());
+    LEAD_WATCHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .acquire(key, || start_lead_watch(app, mgr, project_id, rel, wt))
+}
+
+/// Releases one watch of the file; the watcher stops when the last one is released.
+#[tauri::command]
+pub fn lead_file_unwatch(project_id: String, path: String) -> Result<(), String> {
+    let rel = rel_path(&path)?;
+    let key = (project_id, rel.to_string_lossy().into_owned());
+    LEAD_WATCHES.lock().unwrap_or_else(|e| e.into_inner()).release(&key);
+    Ok(())
+}
+
+fn start_lead_watch(app: AppHandle, mgr: Arc<TeamManager>, project_id: String, rel: PathBuf, wt: PathBuf) -> Result<LeadWatch, String> {
+    use notify::{RecursiveMode, Watcher};
+    let full = wt.join(&rel);
+    // 파일이 아직 없으면 있는 가장 가까운 상위 폴더를 지켜본다. 그 안에서 뭔가 바뀔 때마다 파일을 확인한다.
+    let mut dir = full.parent().ok_or("파일 경로가 잘못됐어요")?.to_path_buf();
+    while !dir.is_dir() {
+        dir = dir.parent().ok_or("파일 경로가 잘못됐어요")?.to_path_buf();
+    }
+    check_inside(&wt, &dir)?;
+
+    let spot = mgr.lead_spot(&project_id)?;
+    let mut last = stamp_spot(&spot, &rel)?.unwrap_or_else(|| "missing".into());
+
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut watcher = notify::recommended_watcher(move |_res: notify::Result<notify::Event>| {
+        // 오류 이벤트도 '뭔가 바뀌었을 수 있음'으로 보고 확인한다
+        let _ = tx.send(());
+    })
+    .map_err(|e| format!("이 기기에서는 파일 감시를 쓸 수 없어요: {e}"))?;
+    watcher
+        .watch(&dir, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("파일 감시를 시작할 수 없어요: {e}"))?;
+
+    let path = rel.to_string_lossy().into_owned();
+    std::thread::spawn(move || {
+        while crate::lead_watch::drain_until_quiet(&rx) {
+            let sample = || disk_file(&wt, &rel).ok().flatten().map(|(_, meta)| disk_stamp(&meta));
+            if !crate::lead_watch::wait_settled(sample, std::thread::sleep, crate::lead_watch::MAX_SETTLE_ROUNDS) {
+                continue;
+            }
+            let Ok(spot) = mgr.lead_spot(&project_id) else { continue };
+            let exists = matches!(disk_file(&wt, &rel), Ok(Some(_)));
+            let Ok(stamp) = stamp_spot(&spot, &rel).map(|s| s.unwrap_or_else(|| "missing".into())) else { continue };
+            if stamp == last {
+                continue;
+            }
+            last = stamp.clone();
+            let _ = app.emit(
+                "lead-file://changed",
+                json!({ "projectId": project_id, "path": path, "stamp": stamp, "exists": exists }),
+            );
+        }
+    });
+    Ok(LeadWatch { _watcher: watcher })
+}
+
 /// A file found in a task's work copy that an engine can open.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]

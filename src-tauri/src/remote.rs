@@ -24,7 +24,7 @@ use crate::sys;
 const TS_PORT: &str = "8443";
 /// Biggest file a remote device may attach (raw bytes, not JSON).
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
-const EVENTS: [&str; 8] = ["engine://cursor", "team://snapshot", "agent://entry", "usage://update", "cli://status", "batch-update", "prefs", "churu-reward"];
+const EVENTS: [&str; 9] = ["engine://cursor", "team://snapshot", "agent://entry", "usage://update", "cli://status", "batch-update", "prefs", "churu-reward", "lead-file://changed"];
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +374,8 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "lead_file_save" => ok(t::lead_file_save(teams(), arg(&a, "projectId")?, arg(&a, "path")?, arg(&a, "b64")?)?),
         "korean_fonts" => ok(crate::fonts::korean_fonts()),
         "lead_file_stamp" => ok(t::lead_file_stamp(teams(), arg(&a, "projectId")?, arg(&a, "path")?)?),
+        "lead_file_watch" => ok(t::lead_file_watch(app.clone(), teams(), arg(&a, "projectId")?, arg(&a, "path")?)?),
+        "lead_file_unwatch" => ok(t::lead_file_unwatch(arg(&a, "projectId")?, arg(&a, "path")?)?),
         "attach_bytes" => ok(t::attach_bytes(projects(), arg(&a, "projectId")?, arg(&a, "name")?, arg(&a, "data")?)?),
         "batch_list" => ok(batches().list()),
         "batch_create" => ok(batches().create(arg(&a, "projectIds")?, arg(&a, "text")?)?),
