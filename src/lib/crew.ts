@@ -26,8 +26,8 @@ const better = (a: Agent, b: Agent, tasks: Task[]) => {
  * A 팀장·작업자 the backend marked broken while its card is still to be done (same rule as
  * `faults::is_broken`): it stays on screen, even when its program is gone, with 다시 시작.
  */
-/** A usage limit is a wait until it resets, not a breakdown (same words as `faults::classify`). */
-export const isLimitWait = (a: Agent) => /usage limit|rate limit|rate_limit|hit your limit|session limit|weekly limit|limit reached|too many requests|429|quota|credit balance|사용량 한도|사용 한도/i.test(a.stuck ?? "");
+/** A usage limit is a wait until it resets, not a breakdown (the backend judges it: `faults::classify`). */
+export const isLimitWait = (a: Agent) => !!a.stuck && !!a.limitWait;
 
 export const isBroken = (a: Agent, tasks: Task[]) => a.role !== "lead" && !a.restSince && !!a.stuck && !isLimitWait(a) && tasks.some((t) => t.id === a.taskId && t.stage === "running");
 
@@ -42,7 +42,9 @@ export function waitingWord(a: Agent, team: TeamSnapshot, now = Date.now()): str
   if (!t || t.stage !== "running") return null;
   if (isLimitWait(a)) return "한도 풀리길 기다리는 중";
   if (a.stuck) return null;
+  // same signals as `faults::waiting_legitimately`
   if (team.chat.some((m) => m.permission && m.permission.agentId === a.id && !m.permission.answer)) return "허락 기다리는 중";
+  if (team.chat.some((m) => m.escalation && m.escalation.agentId === a.id && !m.escalation.answer)) return "답 기다리는 중";
   if (a.role === "mgr" && team.tasks.some((x) => x.requestedBy === a.id && ["queued", "running", "review"].includes(x.stage))) return "팀원 결과 기다리는 중";
   if (a.toolSince && a.status === "work") {
     const mins = Math.floor((now - a.toolSince) / 60_000);

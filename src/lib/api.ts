@@ -113,6 +113,8 @@ export interface Agent {
   lastActive?: number;
   /** when the tool it runs now started (a long command is waiting, not broken) */
   toolSince?: number | null;
+  /** its `stuck` is a usage limit (judged by the backend): a wait until it resets, not a breakdown */
+  limitWait?: boolean;
   /** why it looks stuck (long silence, or its process ended unexpectedly): offer "멈추고 다시" */
   stuck?: string | null;
   /** a 작업자 resting in the lounge between cards (session closed, takes the next card) — since when */
