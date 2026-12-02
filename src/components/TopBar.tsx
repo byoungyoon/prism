@@ -9,7 +9,7 @@ import { Book, Moon, PanelLeft, PanelRight, Phone, Plus, Sun } from "./icons";
 import { KnowledgeSheet } from "./KnowledgeSheet";
 import { ShopSheet } from "./ShopSheet";
 import { RemoteCard } from "./RemoteCard";
-import { ExtensionButton } from "./extensions/ExtensionMenu";
+import { ModeButton } from "../modes/ModeButton";
 import { useShallow } from "zustand/react/shallow";
 
 
@@ -337,7 +337,7 @@ export function TopBar() {
 
       <div data-tauri-drag-region className="flex-auto self-stretch" />
 
-      <ExtensionButton />
+      <ModeButton />
       <ChurruButton />
       <KnowledgeButton />
       {!isRemote && <PhoneAccess />}
