@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { save as pickSavePath } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
+import { invoke } from "@tauri-apps/api/core";
 import { api, type DeckHistory, type EngineCall } from "../lib/api";
 import { isRemote } from "../lib/transport";
 import { useApp } from "../store";
@@ -535,11 +536,13 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     let un: (() => void) | undefined;
     void getCurrentWindow()
       .onCloseRequested(async (event) => {
-        if (!pending()) return; // nothing waiting: the close goes on as usual
+        // With a page listener Tauri leaves the close to the page (the wrapper would destroy the
+        // window, skipping the app's "working members" question). So it is always held here and
+        // handed back to the app (main_window_close) once the waiting save is written.
         event.preventDefault();
-        const ok = (await closeRef.current?.()) ?? false;
+        const ok = pending() ? ((await closeRef.current?.()) ?? false) : true;
         if (ok) {
-          await getCurrentWindow().close();
+          await invoke("main_window_close");
         } else {
           setError("저장하지 못해서 창을 닫지 않았어요. 저장되면 다시 닫아 주세요");
         }

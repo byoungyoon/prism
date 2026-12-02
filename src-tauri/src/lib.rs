@@ -66,6 +66,22 @@ fn ask_before_quit(app: &tauri::AppHandle, kind: &str) -> bool {
     ask
 }
 
+/// Finishes a main-window close that the web view held back (the PPTX tab writes its waiting save
+/// first; a web-view close listener makes Tauri leave the close to the page). The window goes
+/// unless the "working members" question applies; that question was already sent by the
+/// CloseRequested handler below, and its [끄기] closes again through here.
+#[tauri::command]
+fn main_window_close(app: tauri::AppHandle) {
+    let Some(teams) = app.try_state::<Arc<team::TeamManager>>() else { return };
+    let confirm_on = app.try_state::<projects::Projects>().map(|p| p.confirm_quit()).unwrap_or(true);
+    let ask = should_ask_quit(CONFIRMED.load(Ordering::SeqCst), PREPARED.load(Ordering::SeqCst), confirm_on, teams.working_count());
+    if !ask {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.destroy();
+        }
+    }
+}
+
 /// The user pressed [끄기] in the question: let the window close (or the app quit) go through.
 #[tauri::command]
 fn app_quit_confirm(app: tauri::AppHandle, kind: String) {
@@ -298,6 +314,7 @@ pub fn run() {
             projects::reward_pet,
             app_prepare_restart,
             app_quit_confirm,
+            main_window_close,
             shot_window::shots_open,
             install_check,
             install_fix,
