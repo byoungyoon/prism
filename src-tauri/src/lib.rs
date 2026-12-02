@@ -5,6 +5,7 @@ mod clis;
 mod dashboard;
 mod engines;
 mod faults;
+mod fonts;
 mod install;
 mod launch;
 mod projects;
@@ -278,6 +279,7 @@ pub fn run() {
             projects::get_work_mode,
             projects::set_work_mode,
             projects::file_write_bytes,
+            fonts::korean_fonts,
             projects::prefs_set,
             projects::prefs_set_auto_resume,
             projects::prefs_set_confirm_quit,
