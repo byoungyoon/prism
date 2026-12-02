@@ -480,6 +480,8 @@ export const api = {
   setWorkMode: (mode: string) => call<void>("set_work_mode", { mode }),
   getWorkMode: () => call<string | null>("get_work_mode"),
   /** desktop only: write bytes to a path the person picked in the save dialog */
+  /** this computer's Korean fonts (regular · bold) for the DeckCraft engine, which has none of its own */
+  koreanFonts: () => call<{ name: string; b64: string }[]>("korean_fonts"),
   writeFileBytes: (path: string, b64: string) => call<void>("file_write_bytes", { path, b64 }),
   setConfirmQuit: (on: boolean) => call<Prefs>("prefs_set_confirm_quit", { on }),
   setAlert: (kind: AlertKind, on: boolean) => call<Prefs>("prefs_set_alert", { kind, on }),

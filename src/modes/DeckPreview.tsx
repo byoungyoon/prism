@@ -9,6 +9,7 @@ import { useApp } from "../store";
 import { deckcraft } from "../engines/deckcraft";
 import { engineAvailable } from "../engines/registry";
 import { fromBase64, toBase64 } from "../engines/bytes";
+import { DeckRegion } from "./DeckRegion";
 
 const TICK_MS = 1500;
 const READY_MS = 15000;
@@ -47,6 +48,8 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const [status, setStatus] = useState<Status>("loading");
   const [failMsg, setFailMsg] = useState("");
   const [saving, setSaving] = useState(false);
+  // 영역 지정: 켜면 미리보기 위를 드래그해 영역을 골라 총괄에게 시킨다 (DeckRegion)
+  const [region, setRegion] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
 
   useEffect(() => {
@@ -165,6 +168,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     return (
       <>
         <iframe ref={frame} src={deckcraft.url} title={`${MAIN_FILE} 미리보기`} className="block size-full border-0" />
+        <DeckRegion frame={frame} on={region && status === "ready" && !hidden} onOff={() => setRegion(false)} />
         {status !== "ready" && (
           <div className="absolute inset-0 z-10 flex items-center justify-center p-6 text-center text-[14px] leading-relaxed text-ink-2" style={{ background: "var(--bg1)" }}>
             {status === "empty" ? EMPTY_TEXT : status === "failed" ? failMsg : "미리보기를 불러오는 중…"}
@@ -181,6 +185,17 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         <span className="min-w-0 flex-auto truncate font-mono text-[13px] font-semibold" title={`총괄 폴더의 ${MAIN_FILE}`}>
           {MAIN_FILE}
         </span>
+        {installed && status === "ready" && (
+          <button
+            onClick={() => setRegion((r) => !r)}
+            aria-pressed={region}
+            title="미리보기 위를 드래그해 고친 영역을 총괄에게 알려 줘요"
+            className="min-h-8 shrink-0 rounded-full px-3.5 text-[12.5px] font-semibold"
+            style={region ? { background: "var(--navy)", color: "var(--me-fg)", border: "1px solid var(--navy)" } : { background: "transparent", color: "var(--text)", border: "1px solid var(--line)" }}
+          >
+            {region ? "영역 지정 끄기" : "영역 지정"}
+          </button>
+        )}
         <button
           onClick={() => void save()}
           disabled={!pid || saving}
