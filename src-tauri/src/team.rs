@@ -7596,7 +7596,7 @@ mod copy_cleanup_tests {
 
     #[test]
     fn only_finished_copies_whose_work_landed_are_listed_and_the_team_copy_never_is() {
-        let root = std::env::temp_dir().join(format!("prism-t53-{}", now_ms()));
+        let root = std::env::temp_dir().join(format!("prism-t53-{}", uuid::Uuid::new_v4().simple()));
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let r = repo.to_string_lossy().into_owned();
@@ -7635,7 +7635,7 @@ mod windows_path_tests {
 
     #[test]
     fn a_copy_a_member_is_working_in_is_not_cleaned_up() {
-        let root = std::env::temp_dir().join(format!("prism-t125-{}", now_ms()));
+        let root = std::env::temp_dir().join(format!("prism-t125-{}", uuid::Uuid::new_v4().simple()));
         let repo = root.join("repo");
         std::fs::create_dir_all(&repo).unwrap();
         let r = repo.to_string_lossy().into_owned();
@@ -7930,7 +7930,7 @@ mod history_tests {
 
     #[test]
     fn trimmed_history_is_appended_to_the_history_file() {
-        let dir = std::env::temp_dir().join(format!("prism-history-{}", now_ms()));
+        let dir = std::env::temp_dir().join(format!("prism-history-{}", uuid::Uuid::new_v4().simple()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("p.history.jsonl");
         let mut t = team();
