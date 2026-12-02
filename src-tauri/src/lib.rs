@@ -341,6 +341,7 @@ pub fn run() {
             team::task_file_save,
             team::task_engine_files,
             team::lead_file_bytes,
+            team::lead_file_save,
             team::lead_file_stamp,
             team::agent_message,
             team::agent_set_model,

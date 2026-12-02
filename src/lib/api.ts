@@ -575,6 +575,8 @@ export const api = {
   /** a file in the 총괄 folder (path relative to it): raw bytes (base64) + stamp */
   leadFileBytes: (projectId: string, path: string) => call<{ b64: string; stamp: string }>("lead_file_bytes", { projectId, path }),
   /** "mtimeNs:size" | "git:<sha>" | "missing" (the 총괄 folder's file) */
+  /** writes a file into the 총괄's work folder; returns its new stamp */
+  leadFileSave: (projectId: string, path: string, b64: string) => call<string>("lead_file_save", { projectId, path, b64 }),
   leadFileStamp: (projectId: string, path: string) => call<string>("lead_file_stamp", { projectId, path }),
   /** one order to several teams: the batch keeps track of them and makes a summary when all are done */
   batchCreate: (projectIds: string[], text: string) => call<Batch>("batch_create", { projectIds, text }),
@@ -633,7 +635,20 @@ export const api = {
     on<{ projectId: string; agentId: string; entry: TranscriptEntry }>("agent://entry", fn),
   onSnapshot: (fn: (s: TeamSnapshot) => void): Promise<UnlistenFn> =>
     on<TeamSnapshot>("team://snapshot", fn),
+  /** a member's engine tool call starting or ending: the PPTX canvas moves its cursor there */
+  onEngineCursor: (fn: (e: EngineCursorEvent) => void): Promise<UnlistenFn> => on<EngineCursorEvent>("engine://cursor", fn),
 };
+
+/** `engine://cursor`: a member started (or finished) an engine tool call */
+export interface EngineCursorEvent {
+  projectId: string;
+  agentId: string;
+  name: string;
+  call: EngineCall;
+  toolId?: string | null;
+  at: number;
+  phase: "start" | "end";
+}
 
 // ── terminals ─────────────────────────────────────────
 

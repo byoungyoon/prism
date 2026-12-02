@@ -2147,6 +2147,9 @@ pub struct TeamManager {
     /// "project/agent" that was sent a message (`deliver`) → when. Cleared by any sign of life from
     /// it; if none comes for `NO_REPLY_AFTER_MS`, the 총괄 is told (see `check_no_reply`)
     delivered: Mutex<HashMap<String, u64>>,
+    /// engine tool calls running now: tool id → the `engine://cursor` start event sent for it (its
+    /// end repeats it with `phase: "end"`)
+    cursor_calls: Mutex<HashMap<String, Value>>,
     /// launch number per "project/agent": events from an older process of the same member (one that
     /// was stopped and replaced) are dropped, so its late exit can't knock out the new one
     launches: Mutex<HashMap<String, u64>>,
@@ -2893,7 +2896,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -3808,6 +3811,11 @@ impl TeamManager {
                 }
             }
             Event::ToolEnd { id } => {
+                if let Some(mut ev) = self.cursor_calls.lock().unwrap().remove(&id) {
+                    ev["phase"] = json!("end");
+                    ev["at"] = json!(now_ms());
+                    let _ = self.app.emit("engine://cursor", ev);
+                }
                 if let Some(a) = team.agent_mut(aid) {
                     a.tools_open.retain(|t| *t != id);
                     if a.tools_open.is_empty() {
@@ -3818,6 +3826,14 @@ impl TeamManager {
             }
             Event::Tool { name, input, id } => {
                 let payload = json!({ "tool_name": name, "tool_input": input });
+                if let Some(call) = engine_call(&payload) {
+                    let who = team.agent(aid).map(|a| a.name.clone()).unwrap_or_default();
+                    let ev = cursor_event(pid, aid, &who, call, id.as_deref(), now_ms());
+                    if let Some(id) = &id {
+                        self.cursor_calls.lock().unwrap().insert(id.clone(), ev.clone());
+                    }
+                    let _ = self.app.emit("engine://cursor", ev);
+                }
                 if let (Some(id), Some(a)) = (id, team.agent_mut(aid)) {
                     if a.tools_open.is_empty() {
                         a.tool_since = Some(now_ms());
@@ -5929,6 +5945,12 @@ fn engine_call(payload: &Value) -> Option<Value> {
     Some(json!({ "engine": engine, "tool": name, "input": if input.is_object() { input } else { json!({}) } }))
 }
 
+/// The `engine://cursor` event for a member's engine tool call: the canvas moves that member's
+/// cursor to what the call touches as soon as it starts (`phase: "start"`), before the change lands.
+fn cursor_event(pid: &str, aid: &str, name: &str, call: Value, tool_id: Option<&str>, at: u64) -> Value {
+    json!({ "projectId": pid, "agentId": aid, "name": name, "call": call, "toolId": tool_id, "at": at, "phase": "start" })
+}
+
 /// A small copy of a tool argument: short strings, numbers, short lists, a few levels deep.
 fn slim(v: &Value, depth: u8) -> Value {
     match v {
@@ -5972,6 +5994,24 @@ mod engine_call_tests {
         assert_eq!(v["input"]["params"]["ids"], json!([68, 70]));
         assert_eq!(v["input"]["params"]["props"]["keys"], json!(["fills"]));
         assert!(v["input"].get("body").is_none());
+    }
+
+    #[test]
+    fn cursor_event_carries_who_and_what() {
+        let call = engine_call(&json!({
+            "tool_name": "mcp__deckcraft__set_text",
+            "tool_input": { "id": 7, "text": "안녕" }
+        }))
+        .unwrap();
+        let v = cursor_event("p1", "w1", "W1", call, Some("t9"), 42);
+        assert_eq!(v["projectId"], "p1");
+        assert_eq!(v["agentId"], "w1");
+        assert_eq!(v["name"], "W1");
+        assert_eq!(v["call"]["engine"], "deckcraft");
+        assert_eq!(v["call"]["tool"], "set_text");
+        assert_eq!(v["call"]["input"]["id"], 7);
+        assert_eq!(v["phase"], "start");
+        assert_eq!(v["toolId"], "t9");
     }
 
     #[test]
@@ -6765,6 +6805,18 @@ pub fn task_file_save(teams: Teams<'_>, project_id: String, task_id: String, pat
     let rel = rel_path(&path)?;
     let spot = teams.task_spot(&project_id, &task_id)?;
     let wt = spot.worktree.ok_or("이 작업의 작업 폴더가 없어서 저장할 수 없어요. 작업을 다시 시작해 주세요")?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+        .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
+    write_atomic(&wt, &rel, &bytes)
+}
+
+/// Writes a file into the 총괄's work folder (atomically) and returns its new stamp. The PPTX
+/// canvas saves the person's edits to 발표자료.pptx this way, so the 총괄 sees them too.
+#[tauri::command]
+pub fn lead_file_save(teams: Teams<'_>, project_id: String, path: String, b64: String) -> Result<String, String> {
+    let rel = rel_path(&path)?;
+    let spot = teams.lead_spot(&project_id)?;
+    let wt = spot.worktree.ok_or("총괄의 작업 폴더가 없어서 저장할 수 없어요")?;
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
         .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
     write_atomic(&wt, &rel, &bytes)
