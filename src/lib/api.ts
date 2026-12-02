@@ -111,6 +111,8 @@ export interface Agent {
   thought?: string | null;
   /** when it last showed any sign of life — tells "slow" from "stuck" */
   lastActive?: number;
+  /** when the tool it runs now started (a long command is waiting, not broken) */
+  toolSince?: number | null;
   /** why it looks stuck (long silence, or its process ended unexpectedly): offer "멈추고 다시" */
   stuck?: string | null;
   /** a 작업자 resting in the lounge between cards (session closed, takes the next card) — since when */

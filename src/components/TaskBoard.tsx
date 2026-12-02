@@ -8,7 +8,7 @@ import type { Agent, Project, Role, TeamSnapshot } from "../lib/api";
 import { clock } from "../data/types";
 import { modelLabel } from "../data/models";
 import { ChevronDown } from "./icons";
-import { currentCard, finishedCrew, isBroken, liveCrew, useDismissed } from "../lib/crew";
+import { currentCard, finishedCrew, isBroken, liveCrew, useDismissed, waitingWord } from "../lib/crew";
 import { MergeActions, MergeAllButton, redoOf } from "./MergeActions";
 import { RestartButton } from "./RestartButton";
 import { ResultLinks, ResultWindow } from "./TaskResult";
@@ -31,6 +31,8 @@ function stateOf(a: Agent, team: TeamSnapshot) {
   const task = currentCard(team, a);
   if (a.restSince) return { task: undefined, word: "휴게실", problem: false };
   if (isBroken(a, team.tasks)) return { task, word: "고장", problem: true };
+  const wait = waitingWord(a, team);
+  if (wait) return { task, word: wait, problem: false };
   if (a.status === "block") return { task, word: "막힘", problem: true };
   if (task?.stage === "failed") return { task, word: "실패", problem: true };
   if (a.role === "lead") return { task, word: a.status === "work" ? "지시를 나누는 중" : a.status === "off" ? "퇴근" : "지시를 기다려요", problem: false };

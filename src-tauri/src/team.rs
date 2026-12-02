@@ -51,6 +51,9 @@ pub struct Agent {
     /// when it last showed any sign of life (thought, message, tool use) — tells "slow" from "stuck"
     #[serde(default)]
     pub last_active: u64,
+    /// when the tool it is running now started (none between tools): a long command is waiting, not silence
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_since: Option<u64>,
     /// why it looks stuck (no sign of life for a long time, or its process ended unexpectedly) —
     /// the UI offers "멈추고 다시" while this is set
     #[serde(default)]
@@ -3469,6 +3472,7 @@ impl TeamManager {
             activity: vec![],
             thought: None,
             last_active: now,
+            tool_since: None,
             stuck: None,
             resume_as: None,
             context: 0,
@@ -3774,6 +3778,7 @@ impl TeamManager {
                 team.set_status(aid, "work");
                 if let Some(a) = team.agent_mut(aid) {
                     a.thought = None;
+                    a.tool_since = None;
                     a.last_active = now_ms();
                 }
             }
@@ -3782,12 +3787,20 @@ impl TeamManager {
                     // the end is what it's on now
                     let tail: String = t.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
                     a.thought = Some(tail);
+                    a.tool_since = None;
                     a.last_active = now_ms();
                 }
             }
             Event::Text(t) => {
                 if let Some(a) = team.agent_mut(aid) {
                     a.last_note = Some(short(&t, 200));
+                    a.tool_since = None;
+                    a.last_active = now_ms();
+                }
+            }
+            Event::ToolEnd => {
+                if let Some(a) = team.agent_mut(aid) {
+                    a.tool_since = None;
                     a.last_active = now_ms();
                 }
             }
@@ -3798,6 +3811,7 @@ impl TeamManager {
                         a.status = "work".into();
                     }
                     a.activity.push(act);
+                    a.tool_since = Some(now_ms());
                     a.last_active = now_ms();
                     if a.activity.len() > 8 {
                         a.activity.remove(0);
@@ -3827,6 +3841,7 @@ impl TeamManager {
                 }
                 if let Some(a) = team.agent_mut(aid) {
                     a.thought = None;
+                    a.tool_since = None;
                     a.last_active = now_ms();
                     if let Some(c) = cost {
                         a.cost_usd = c;
@@ -4572,6 +4587,8 @@ impl TeamManager {
                 .iter()
                 .filter(|a| a.status == "work" && a.stuck.is_none() && running.contains(&format!("{pid}/{}", a.id)))
                 .filter(|a| now.saturating_sub(a.last_active.max(a.status_since)) > STALL_AFTER_MS)
+                // a long command, a request waiting on the user, or its members' results: waiting, not silent
+                .filter(|a| a.role == "lead" || !crate::faults::waiting_legitimately(a, &team.tasks, &team.chat, now))
                 .map(|a| (a.id.clone(), a.name.clone(), a.role == "lead"))
                 .collect();
             if stalled.is_empty() {
@@ -4828,7 +4845,7 @@ impl TeamManager {
                 }
                 self.queue_fault(&pid, &aid);
             }
-            for aid in crate::faults::long_silent(&team.agents, &team.tasks, now) {
+            for aid in crate::faults::long_silent(&team.agents, &team.tasks, &team.chat, now) {
                 self.queue_fault(&pid, &aid);
             }
             let waiting: Vec<(u64, String, String)> = team
@@ -7062,6 +7079,7 @@ mod restart_tests {
             activity: vec![],
             thought: None,
             last_active: 0,
+            tool_since: None,
             stuck: None,
             resume_as: None,
             context: 0,
@@ -7684,6 +7702,7 @@ mod handover_tests {
             activity: vec![],
             thought: None,
             last_active: 0,
+            tool_since: None,
             stuck: None,
             resume_as: None,
             context,

@@ -7,7 +7,7 @@
 //! ended, its turn ended in an error (or a usage limit), it went silent, or it stopped without
 //! reporting. Why is kept in `Agent::stuck`, which the screens show next to a 다시 시작 button.
 
-use crate::team::{Agent, Task};
+use crate::team::{Agent, ChatMsg, Task};
 
 /// Notices wait this long, so one crash (the turn's error, then the exit) makes one notice.
 pub const GATHER: std::time::Duration = std::time::Duration::from_secs(3);
@@ -17,6 +17,8 @@ pub const GHOST_AFTER_MS: u64 = 60 * 1000;
 pub const IDLE_NO_REPORT_MS: u64 = 10 * 60 * 1000;
 /// Mid-turn with no sign of life this long: the boss is told (the screens say so earlier).
 pub const SILENT_TELL_MS: u64 = 10 * 60 * 1000;
+/// A command that runs this long without ending is no longer "slow": it counts as broken.
+pub const TOOL_STUCK_MS: u64 = 30 * 60 * 1000;
 /// A request waiting on the user this long: the boss is told, so it can remind the user.
 pub const PERMISSION_WAIT_MS: u64 = 3 * 60 * 1000;
 /// How many times an AI boss may restart a member on one card. The user has no limit.
@@ -87,8 +89,17 @@ pub fn on_open_work<'a>(a: &Agent, tasks: &'a [Task]) -> Option<&'a Task> {
 }
 
 /// Is `a` broken right now (marked, with its card still to be done)?
+/// A usage limit is a wait (until it resets), not a breakdown: no notice, shown as waiting.
 pub fn is_broken(a: &Agent, tasks: &[Task]) -> bool {
-    a.stuck.is_some() && on_open_work(a, tasks).is_some()
+    a.stuck.as_deref().is_some_and(|r| classify(r) != Kind::Limit) && on_open_work(a, tasks).is_some()
+}
+
+/// Quiet for a good reason, judged by real signals: a tool still running (up to `TOOL_STUCK_MS`), a
+/// request waiting for the user's answer, or a 팀장 whose members still have open cards.
+pub fn waiting_legitimately(a: &Agent, tasks: &[Task], chat: &[ChatMsg], now: u64) -> bool {
+    a.tool_since.is_some_and(|t| now.saturating_sub(t) <= TOOL_STUCK_MS)
+        || chat.iter().any(|m| m.permission.as_ref().is_some_and(|p| p.agent_id == a.id && p.answer.is_none()) || m.escalation.as_ref().is_some_and(|e| e.agent_id == a.id && e.answer.is_none()))
+        || (a.role == "mgr" && tasks.iter().any(|t| t.requested_by == a.id && matches!(t.stage.as_str(), "queued" | "running" | "review")))
 }
 
 /// Members that broke without any event saying so: `(id, reason)`. `alive`: has a program running.
@@ -113,11 +124,12 @@ pub fn silent_faults(agents: &[Agent], tasks: &[Task], now: u64, alive: &dyn Fn(
 }
 
 /// Members mid-turn and silent long enough that their boss should hear (they are already marked).
-pub fn long_silent(agents: &[Agent], tasks: &[Task], now: u64) -> Vec<String> {
+pub fn long_silent(agents: &[Agent], tasks: &[Task], chat: &[ChatMsg], now: u64) -> Vec<String> {
     agents
         .iter()
         .filter(|a| a.status == "work" && a.stuck.as_deref().is_some_and(|r| classify(r) == Kind::Silent))
         .filter(|a| on_open_work(a, tasks).is_some() && now.saturating_sub(a.last_active.max(a.status_since)) > SILENT_TELL_MS)
+        .filter(|a| !waiting_legitimately(a, tasks, chat, now))
         .map(|a| a.id.clone())
         .collect()
 }
@@ -235,8 +247,20 @@ mod tests {
         let tasks = vec![card("T-1", "running", "lead")];
         let mut a = member("W1", "worker", "work", "T-1");
         a.stuck = Some("5분째 응답이 없어요".into());
-        assert!(long_silent(std::slice::from_ref(&a), &tasks, SILENT_TELL_MS).is_empty());
-        assert_eq!(long_silent(std::slice::from_ref(&a), &tasks, SILENT_TELL_MS + 1), ["W1"]);
+        assert!(long_silent(std::slice::from_ref(&a), &tasks, &[], SILENT_TELL_MS).is_empty());
+        assert_eq!(long_silent(std::slice::from_ref(&a), &tasks, &[], SILENT_TELL_MS + 1), ["W1"]);
+    }
+
+    #[test]
+    fn a_running_command_is_waiting_until_it_runs_too_long() {
+        let tasks = vec![card("T-1", "running", "lead")];
+        let mut a = member("W1", "worker", "work", "T-1");
+        assert!(!waiting_legitimately(&a, &tasks, &[], 100));
+        a.tool_since = Some(0);
+        assert!(waiting_legitimately(&a, &tasks, &[], TOOL_STUCK_MS));
+        assert!(!waiting_legitimately(&a, &tasks, &[], TOOL_STUCK_MS + 1));
+        a.stuck = Some("사용량 한도에 걸렸어요 usage limit".into());
+        assert!(!is_broken(&a, &tasks), "a limit is a wait");
     }
 
     #[test]

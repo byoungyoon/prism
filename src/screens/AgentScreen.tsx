@@ -9,7 +9,7 @@ import { ChevronLeft } from "../components/icons";
 import { MemberUsage } from "../components/TokenUse";
 import { catName } from "../components/critters/pixel/coats";
 import { RestartButton } from "../components/RestartButton";
-import { isBroken } from "../lib/crew";
+import { isBroken, isLimitWait, waitingWord } from "../lib/crew";
 
 const Svg = ({ children }: { children: ReactNode }) => (
   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -89,6 +89,8 @@ export function AgentScreen({ id }: { id: string }) {
   const live = (agent.structured || agent.ptyId != null) && agent.status !== "off" && agent.status !== "done";
   const app = useApp.getState();
   const broken = isBroken(agent, team.tasks);
+  const limitWait = !broken && isLimitWait(agent) && agent.status !== "off" && agent.status !== "done";
+  const waitWord = waitingWord(agent, team);
 
   const send = () => {
     const v = text.trim();
@@ -154,6 +156,17 @@ export function AgentScreen({ id }: { id: string }) {
         )}
       </header>
 
+      {limitWait && (
+        <div role="status" className="mx-3 flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-[12.5px]" style={{ background: "var(--chip)" }}>
+          <span className="min-w-0 flex-auto">⏳ 한도 풀리길 기다리는 중이에요. 풀리면 '다시 시작'을 눌러 이어서 해요.</span>
+          <RestartButton projectId={team.projectId} agentId={agent.id} name={catName(agent)} />
+        </div>
+      )}
+      {!broken && !limitWait && waitWord && (
+        <div role="status" className="mx-3 flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-[12.5px]" style={{ background: "var(--chip)" }}>
+          <span className="min-w-0 flex-auto">⏳ {waitWord}</span>
+        </div>
+      )}
       {broken && (
         <div role="alert" className="mx-3 flex shrink-0 items-center gap-2 rounded-xl px-3 py-2 text-[12.5px]" style={{ background: "var(--block-bg)" }}>
           <span className="min-w-0 flex-auto">⚠ 고장: {agent.stuck}</span>

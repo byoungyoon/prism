@@ -9,7 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import { useApp, useOfficeTeams, waitsForMe } from "../../store";
 import type { Agent, ChatMsg, Project, Task, TeamSnapshot } from "../../lib/api";
 import { plainAction } from "../../lib/plainAction";
-import { currentCard, isBroken, liveCrew, loungeOnlyCrew } from "../../lib/crew";
+import { currentCard, isBroken, liveCrew, loungeOnlyCrew, waitingWord } from "../../lib/crew";
 import { pickLine } from "./chatter";
 import { ensurePixelOffice } from "./pixelOffice";
 import { Playroom } from "./Playroom";
@@ -671,7 +671,7 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
       flag: mine || asks[m.key]?.length ? undefined : flags[m.key]?.text,
       // a rebel wriggles in the hand
       struggle: !!mine && !mine.compliant,
-      say: asks[m.key]?.length ? "" : mine ? (mine.compliant ? "" : "하악!") : broken(m) ? "멈췄어요" : (md?.say ?? chatter[m.key] ?? (!m.reported && m.agent.status !== "block" && fun?.say ? fun.say : m.agent.status === "block" ? "질문이 있어요" : m.reported ? `보고함${m.task ? ` · ${m.task.id}` : ""}` : "")),
+      say: asks[m.key]?.length ? "" : mine ? (mine.compliant ? "" : "하악!") : broken(m) ? "멈췄어요" : waitingWord(m.agent, m.team) ? waitingWord(m.agent, m.team)! : (md?.say ?? chatter[m.key] ?? (!m.reported && m.agent.status !== "block" && fun?.say ? fun.say : m.agent.status === "block" ? "질문이 있어요" : m.reported ? `보고함${m.task ? ` · ${m.task.id}` : ""}` : "")),
     });
   }
 

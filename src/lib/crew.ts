@@ -26,7 +26,30 @@ const better = (a: Agent, b: Agent, tasks: Task[]) => {
  * A 팀장·작업자 the backend marked broken while its card is still to be done (same rule as
  * `faults::is_broken`): it stays on screen, even when its program is gone, with 다시 시작.
  */
-export const isBroken = (a: Agent, tasks: Task[]) => a.role !== "lead" && !a.restSince && !!a.stuck && tasks.some((t) => t.id === a.taskId && t.stage === "running");
+/** A usage limit is a wait until it resets, not a breakdown (same words as `faults::classify`). */
+export const isLimitWait = (a: Agent) => /usage limit|rate limit|rate_limit|hit your limit|session limit|weekly limit|limit reached|too many requests|429|quota|credit balance|사용량 한도|사용 한도/i.test(a.stuck ?? "");
+
+export const isBroken = (a: Agent, tasks: Task[]) => a.role !== "lead" && !a.restSince && !!a.stuck && !isLimitWait(a) && tasks.some((t) => t.id === a.taskId && t.stage === "running");
+
+/**
+ * A normal wait, in plain words (null when the member is just working or truly silent): a long
+ * command still running (broken after 30 minutes — `faults::TOOL_STUCK_MS`), a request waiting on
+ * the user, members' results, or a usage limit.
+ */
+export function waitingWord(a: Agent, team: TeamSnapshot, now = Date.now()): string | null {
+  if (a.role === "lead" || a.restSince || a.status === "off" || a.status === "done") return null;
+  const t = a.taskId ? team.tasks.find((x) => x.id === a.taskId) : undefined;
+  if (!t || t.stage !== "running") return null;
+  if (isLimitWait(a)) return "한도 풀리길 기다리는 중";
+  if (a.stuck) return null;
+  if (team.chat.some((m) => m.permission && m.permission.agentId === a.id && !m.permission.answer)) return "허락 기다리는 중";
+  if (a.role === "mgr" && team.tasks.some((x) => x.requestedBy === a.id && ["queued", "running", "review"].includes(x.stage))) return "팀원 결과 기다리는 중";
+  if (a.toolSince && a.status === "work") {
+    const mins = Math.floor((now - a.toolSince) / 60_000);
+    return mins >= 1 ? `작업 중 (명령 실행 중 ${mins}분)` : "작업 중 (명령 실행 중)";
+  }
+  return null;
+}
 
 /**
  * The card a member is on now — none when the one it last held is already done or failed (it may be
