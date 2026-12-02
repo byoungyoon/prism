@@ -3,6 +3,16 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { call, on, isRemote, uploadFile } from "./transport";
 
+/** `lead-file://changed` payload: a file in the 총괄 folder finished changing */
+export type LeadFileChanged = {
+  projectId: string;
+  /** relative to the 총괄 folder */
+  path: string;
+  /** "mtimeNs:size" | "git:<sha>" | "missing" */
+  stamp: string;
+  exists: boolean;
+};
+
 export type Role = "lead" | "mgr" | "worker";
 export type AgentStatus = "work" | "wait" | "block" | "done" | "off";
 export type Stage = "queued" | "running" | "review" | "done" | "failed";
@@ -601,6 +611,13 @@ export const api = {
   deckUndo: (projectId: string) => call<DeckHistory>("deck_undo", { projectId }),
   /** 다시 앞으로: undoes a deckUndo (the deck becomes forward[0]). A new change after an undo moves forward into back */
   deckRedo: (projectId: string) => call<DeckHistory>("deck_redo", { projectId }),
+  /** starts watching a file in the 총괄 folder; reports `lead-file://changed` after each settled write.
+   *  Rejects when the OS can't watch it: fall back to polling `leadFileStamp`. Each call needs an `leadFileUnwatch`. */
+  leadFileWatch: (projectId: string, path: string) => call<void>("lead_file_watch", { projectId, path }),
+  /** releases one `leadFileWatch`; the watch stops after the last release */
+  leadFileUnwatch: (projectId: string, path: string) => call<void>("lead_file_unwatch", { projectId, path }),
+  /** a 총괄 folder file settled after a change; `stamp` is the same format as `leadFileStamp` ("missing" when gone) */
+  onLeadFileChanged: (fn: (e: LeadFileChanged) => void): Promise<UnlistenFn> => on<LeadFileChanged>("lead-file://changed", fn),
   /** one order to several teams: the batch keeps track of them and makes a summary when all are done */
   batchCreate: (projectIds: string[], text: string) => call<Batch>("batch_create", { projectIds, text }),
   batchList: () => call<Batch[]>("batch_list"),
