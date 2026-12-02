@@ -1,0 +1,940 @@
+/* The office in the middle of the 관제탑, drawn in dots like the cats (T-61): every piece of
+   furniture is a small pixel picture (pixelOffice.ts) shown at whole-dot sizes — `--u` screen pixels
+   per dot, the same as a cat's dot — so the room and its cats share one grid. Desks are laid out by
+   CSS (flex-wrap pods); the cats' layer sits between each desk's chair (z 1) and its desk top (z 3),
+   so a cat at work looks seated behind its desk. Nothing here makes a stacking context except the
+   room itself. */
+
+.t-light {
+  --of-floor: #f1e0c8;
+  --of-edge: #d4a77c;
+  --of-base: #d9b38c;
+  --of-pod: rgba(255, 250, 242, 0.45);
+  --of-pod-line: rgba(176, 132, 92, 0.45);
+  --of-lounge-line: rgba(176, 132, 92, 0.55);
+}
+.t-dark {
+  --of-floor: #33291f;
+  --of-edge: #7f5d41;
+  --of-base: #5a4532;
+  --of-pod: rgba(255, 244, 228, 0.04);
+  --of-pod-line: rgba(214, 178, 140, 0.28);
+  --of-lounge-line: rgba(214, 178, 140, 0.34);
+}
+/* one dot of the drawings: a cat at 58px is drawn 3 screen pixels to the dot, at 46px (a phone) 2 */
+.of-room {
+  --u: 3px;
+}
+@media (max-width: 820px) {
+  .of-room {
+    --u: 2px;
+  }
+}
+
+.of-center {
+  max-width: none;
+}
+
+/* ── team tabs: one slim line; the picked one gets a pale amber wash and an underline ── */
+.of-tabbar {
+  flex: none;
+  min-width: 0;
+  padding: 2px;
+  border-radius: 12px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass);
+  box-shadow: var(--shadow-sm);
+}
+.of-tabs {
+  --fade-l: 0px;
+  --fade-r: 0px;
+  display: flex;
+  gap: 2px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 var(--fade-l), #000 calc(100% - var(--fade-r)), transparent);
+}
+.of-tabs[data-more-left] {
+  --fade-l: 32px;
+}
+.of-tabs[data-more-right] {
+  --fade-r: 32px;
+}
+.of-tabs::-webkit-scrollbar {
+  display: none;
+}
+.of-tab {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: 34px;
+  padding: 0 12px;
+  border-radius: 9px;
+  color: var(--text2);
+  white-space: nowrap;
+}
+.of-tab:hover {
+  background: var(--chip);
+  color: var(--text);
+}
+/* the row clips what sticks out, so the focus ring goes inside */
+.of-tab:focus-visible {
+  outline-offset: -2px;
+}
+.of-tab.on {
+  background: color-mix(in srgb, var(--amber) 18%, transparent);
+  color: var(--text);
+}
+.of-tab.on::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  bottom: 2px;
+  left: 12px;
+  height: 2.5px;
+  border-radius: 999px;
+  background: var(--amber);
+}
+.of-tab-name {
+  max-width: 180px;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+.of-tab-run,
+.of-tab-review,
+.of-tab-badge {
+  flex: none;
+  padding: 0 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+/* running: quiet, a green dot and the number */
+.of-tab-run {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--chip);
+  color: var(--work-ink);
+}
+.of-tab-run::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--work);
+}
+/* waiting to be merged: the one that asks for a look */
+.of-tab-review {
+  background: var(--amber);
+  color: #2b2520;
+}
+.of-tab-badge {
+  min-width: 16px;
+  background: var(--block);
+  color: #fff;
+  text-align: center;
+}
+.of-tab-block {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: var(--block);
+}
+
+/* ── the room ── */
+.of-room {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  border-radius: 18px;
+  border: 1px solid var(--glass-border);
+  background: var(--pxi-floor) 0 0 / calc(var(--u) * 24) calc(var(--u) * 8) repeat, var(--of-floor);
+  image-rendering: pixelated;
+  box-shadow: var(--shadow-sm), var(--hi);
+}
+/* words stay crisp text on top of the dots */
+.of-room :where(span, b, button) {
+  image-rendering: auto;
+}
+.of-content {
+  position: relative;
+  isolation: isolate;
+  flex: 1 1 auto;
+  min-height: 100%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* no stacking context here (nor on its layer): each cat takes its own depth, so a cat held by a
+   person passes over the desks while the others stay behind their desk tops */
+.of-cats {
+  position: absolute;
+  inset: 0;
+  /* clip, not hidden: a hidden box can still be scrolled, which would shift every cat */
+  overflow: clip;
+  pointer-events: none;
+}
+.of-cats .cr-layer {
+  contain: none;
+}
+.of-cats .cr-mover {
+  z-index: 2;
+}
+.of-cats .cr-mover.cr-held {
+  z-index: 4;
+}
+
+.of-wall {
+  position: relative;
+  flex: none;
+  height: calc(var(--u) * 22);
+  background: var(--pxi-wall) 0 0 / calc(var(--u) * 8) calc(var(--u) * 8) repeat;
+  image-rendering: pixelated;
+  border-bottom: calc(var(--u) * 2) solid var(--of-base);
+  box-shadow: 0 var(--u) 0 var(--of-edge);
+}
+.of-wall > span {
+  position: absolute;
+  image-rendering: pixelated;
+}
+.of-window {
+  top: calc(var(--u) * 3);
+  left: 6%;
+}
+.of-window + .of-window {
+  left: calc(6% + var(--u) * 37);
+}
+.of-clock {
+  top: calc(var(--u) * 4);
+  right: max(9%, calc(var(--u) * 22));
+}
+.of-shelf {
+  top: calc(var(--u) * 5);
+  right: calc(max(9%, var(--u) * 22) + var(--u) * 18);
+}
+.of-door {
+  right: calc(var(--u) * 4);
+  bottom: 0;
+}
+
+.of-floor {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 18px;
+  padding: 18px;
+  align-items: flex-start;
+}
+.of-pods {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 16px;
+  align-content: flex-start;
+  min-width: 0;
+}
+.of-empty {
+  margin: 40px auto;
+  font-size: 13px;
+  color: var(--text2);
+}
+.of-pod {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 12px 10px;
+  border-radius: 6px;
+  background: var(--of-pod);
+  border: 2px dashed var(--of-pod-line);
+}
+.of-pod-name {
+  position: absolute;
+  top: -10px;
+  left: 14px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: var(--bg2);
+  border: 1px solid var(--line);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--text);
+  max-width: calc(100% - 28px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.of-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 10px;
+}
+
+/* ── a desk: chair behind (z 1), the seat mark, the desk top in front (z 3), a name plate ──
+   Sizes in dots (× --u): the chair 6–22, the cat's feet at 25, the desk top 20–32, the plate at 33. */
+.of-desk {
+  --dw: calc(var(--u) * 45);
+  position: relative;
+  display: block;
+  width: var(--dw);
+  height: calc(var(--u) * 33 + 20px);
+  padding: 0;
+  border: 0;
+  background: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.of-desk:hover .of-desk-top,
+.of-desk:focus-visible .of-desk-top {
+  filter: brightness(1.05);
+  outline: 2px solid var(--amber);
+  outline-offset: 1px;
+}
+.of-desk-lead {
+  --dw: calc(var(--u) * 59);
+}
+.of-chair {
+  position: absolute;
+  z-index: 1;
+  left: 50%;
+  top: calc(var(--u) * 6);
+  transform: translateX(-50%);
+}
+.of-seat {
+  position: absolute;
+  left: 50%;
+  top: calc(var(--u) * 25);
+  width: 1px;
+  height: 1px;
+}
+.of-desk-top {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  top: calc(var(--u) * 20);
+}
+/* things on the desk stand on its top (their feet 3 dots below the desk top's edge) */
+.of-desk-top > span {
+  position: absolute;
+  bottom: calc(var(--u) * 9);
+}
+.of-monitor {
+  left: var(--u);
+}
+.of-monitor-2 {
+  left: auto;
+  right: var(--u);
+}
+.of-desk-top > .of-keyboard {
+  bottom: auto;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.of-desk-top > .of-mug {
+  bottom: auto;
+  top: calc(var(--u) * -1);
+  right: calc(var(--u) * 3);
+}
+.of-desk-lead .of-mug,
+.of-desk-mgr .of-mug,
+.of-desk-worker .of-mug {
+  display: none;
+}
+.of-desk-top > .of-headset {
+  bottom: auto;
+  top: calc(var(--u) * -2);
+  left: calc(50% + var(--u) * 9);
+}
+.of-papers,
+.of-toolbox {
+  right: var(--u);
+}
+.of-plate {
+  position: absolute;
+  z-index: 3;
+  left: 50%;
+  top: calc(var(--u) * 33);
+  transform: translateX(-50%);
+  max-width: calc(var(--dw) - 4px);
+  padding: 0 6px;
+  overflow: hidden;
+  border-radius: 4px;
+  border: 1px solid var(--of-pod-line);
+  background: var(--glass2);
+  color: var(--text);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 15px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ── the lounge: checker tiles, a rug, the sofa with its cushions, a floor cushion, a coffee
+   machine, a cat tower and two plants ── */
+.of-lounge {
+  position: relative;
+  flex: none;
+  width: 250px;
+  min-height: 280px;
+  align-self: stretch;
+  border-radius: 6px;
+  background: var(--pxi-loungerug) 0 0 / calc(var(--u) * 8) calc(var(--u) * 8) repeat;
+  image-rendering: pixelated;
+  border: 2px solid var(--of-lounge-line);
+}
+.of-lounge-name {
+  position: absolute;
+  z-index: 3;
+  top: -10px;
+  left: 14px;
+  padding: 1px 9px;
+  border-radius: 4px;
+  background: var(--bg2);
+  border: 1px solid var(--of-lounge-line);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.of-lounge > .of-rug,
+.of-lounge > .of-sofa,
+.of-lounge > .of-coffee,
+.of-lounge > .of-plant,
+.of-lounge > .of-tower,
+.of-lounge > .of-cushion,
+.of-lounge > .of-frame,
+.of-lounge > .of-bookcase,
+.of-lounge > .of-lamp,
+.of-lounge > .of-sunspot,
+.of-lounge > .of-rug2,
+.of-lounge > .of-catbox,
+.of-lounge > .of-scratcher,
+.of-lounge > .of-yarn,
+.of-lounge > .of-bowls {
+  position: absolute;
+}
+/* the rug in the middle of the lounge, however tall it grows */
+.of-rug {
+  left: 50%;
+  top: 62%;
+  transform: translate(-50%, -50%);
+}
+.of-sofa {
+  top: calc(var(--u) * 17);
+  left: 50%;
+  transform: translateX(-50%);
+}
+.of-cushion {
+  left: calc(50% + var(--u) * 8);
+  top: 62%;
+}
+.of-coffee {
+  bottom: calc(var(--u) * 4);
+  right: calc(var(--u) * 4);
+}
+.of-plant {
+  top: calc(var(--u) * 14);
+  right: calc(var(--u) * 3);
+}
+.of-plant-2 {
+  top: auto;
+  right: auto;
+  bottom: calc(var(--u) * 4);
+  left: calc(var(--u) * 24);
+}
+.of-tower {
+  bottom: calc(var(--u) * 4);
+  left: calc(var(--u) * 4);
+}
+
+/* ── a permission request over a cat's head ── */
+.of-ask {
+  position: absolute;
+  z-index: 5;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  transform: translate(-50%, -100%);
+  border-radius: 12px;
+  background: var(--cr-bubble);
+  border: 1.5px solid var(--amber);
+  box-shadow: 0 8px 20px rgba(120, 90, 50, 0.18);
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--text);
+}
+/* a long tool name or path wraps (it pushed the bubble wider than the room) and stops at two lines;
+   the full text is in its tooltip and in the chat's request box */
+.of-ask-text {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  word-break: keep-all;
+}
+.of-ask-more {
+  color: var(--text2);
+}
+.of-ask-buttons {
+  display: flex;
+  gap: 6px;
+}
+.of-ask-buttons button {
+  min-height: 28px;
+  min-width: 0;
+  padding: 0 4px;
+  white-space: nowrap;
+  flex: 1;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+}
+.of-ask-yes {
+  border: 0;
+  background: var(--amber);
+  color: #2b2520;
+}
+.of-ask-no {
+  border: 1px solid var(--line);
+  background: var(--tile);
+  color: var(--block-ink);
+}
+.of-ask-tail {
+  position: absolute;
+  bottom: -7px;
+  width: 12px;
+  height: 12px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--cr-bubble);
+  border-right: 1.5px solid var(--amber);
+  border-bottom: 1.5px solid var(--amber);
+}
+
+/* ── a phone: smaller dots (--u 2px), the lounge below ── */
+@media (max-width: 820px) {
+  .of-shelf {
+    display: none;
+  }
+  .of-floor {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 22px;
+    padding: 16px 10px;
+  }
+  .of-pods {
+    justify-content: center;
+    flex: none;
+  }
+  .of-pod {
+    flex: 1 1 100%;
+    padding: 18px 6px 8px;
+  }
+  .of-lounge {
+    width: auto;
+    min-height: 190px;
+  }
+}
+
+/* ── T-44: roomier office — bigger desks (scaled as a whole: the cats' seats are measured from the
+   screen, so they follow), a one-line strip for teams at rest, a "+N" for a crowded lounge ── */
+.of-row {
+  gap: 4px 6px;
+}
+.of-pods {
+  gap: 22px;
+}
+.of-pod {
+  padding: 22px 16px 12px;
+}
+.of-lounge {
+  width: 290px;
+}
+.of-lounge-quiet {
+  min-height: 170px;
+  align-self: flex-start;
+}
+.of-lounge-more {
+  position: absolute;
+  z-index: 3;
+  top: -10px;
+  right: 14px;
+  padding: 1px 8px;
+  border-radius: 4px;
+  background: var(--chip);
+  color: var(--text2);
+  font-size: 12px;
+  font-weight: 600;
+}
+@media (max-width: 820px) {
+  .of-lounge {
+    width: auto;
+  }
+  }
+/* the room scrolls; its content (and with it the cats' layer and the lounge) grows with the office
+   instead of being stretched to one screen's height, so cats further down aren't cut off */
+.of-room {
+  display: block;
+}
+.of-content {
+  min-height: 100%;
+  height: auto;
+}
+
+/* T-51: the office measures itself, not the window — in the 관제탑 it sits between the chat and the
+   board, often ~600px wide: then the lounge goes below the desks so a row of desks stays side by side */
+.of-room {
+  container-type: inline-size;
+  container-name: office;
+}
+@container office (max-width: 760px) {
+  .of-floor {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 22px;
+  }
+  /* desks take the room they need; the lounge gets what is left (no empty floor in between) */
+  .of-pods {
+    justify-content: center;
+    flex: none;
+  }
+  .of-lounge {
+    width: auto;
+    min-height: 200px;
+    flex: 1 1 auto;
+  }
+  .of-lounge-quiet {
+    min-height: 150px;
+    align-self: stretch;
+  }
+}
+/* T-52: the room is alive. The lounge grows and shrinks smoothly instead of jumping, desks fade in, and a door on the wall is
+   where cats who clock out walk off to. */
+.of-lounge,
+.of-lounge-quiet {
+  transition:
+    min-height 0.45s ease,
+    width 0.45s ease;
+}
+/* (opacity only: a moving desk would be measured mid-move and its cat seated off the chair) */
+.of-desk {
+  animation: of-desk-in 0.4s ease-out;
+}
+@keyframes of-desk-in {
+  from {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .of-lounge,
+  .of-lounge-quiet {
+    transition: none;
+  }
+  .of-desk {
+    animation: none;
+  }
+}
+
+/* ── T-85: a bigger, cosier lounge — a bookcase, a lamp, a picture, a sunny patch, a box to hide in,
+   a scratcher, yarn, bowls and a second rug. Positions are in dots (--u) and a share of the height. ── */
+.of-lounge {
+  width: 400px;
+  height: 420px;
+  min-height: 0;
+  flex: none;
+  align-self: flex-start;
+}
+.of-lounge-quiet {
+  height: 300px;
+}
+.of-frame {
+  top: calc(var(--u) * 3);
+  left: 50%;
+  transform: translateX(-50%);
+}
+.of-bookcase {
+  top: calc(var(--u) * 10);
+  right: calc(var(--u) * 4);
+}
+.of-lamp {
+  top: calc(var(--u) * 10);
+  left: calc(50% + var(--u) * 26);
+}
+/* the sunny patch is by the top wall, where the windows are */
+.of-sunspot {
+  top: calc(var(--u) * 6);
+  left: calc(var(--u) * 3);
+}
+.of-plant-1 {
+  top: calc(var(--u) * 27);
+  right: auto;
+  left: calc(var(--u) * 4);
+}
+.of-catbox {
+  top: 40%;
+  right: calc(var(--u) * 4);
+}
+.of-scratcher {
+  top: 64%;
+  right: calc(var(--u) * 4);
+}
+.of-yarn {
+  top: 76%;
+  left: calc(var(--u) * 38);
+}
+.of-bowls {
+  bottom: calc(var(--u) * 4);
+  right: calc(var(--u) * 22);
+}
+.of-rug2 {
+  bottom: calc(var(--u) * 14);
+  left: calc(var(--u) * 38);
+}
+@media (max-width: 820px) {
+  .of-lounge {
+    width: auto;
+    height: 380px;
+    align-self: stretch;
+  }
+  .of-lounge-quiet {
+    height: 260px;
+  }
+}
+@container office (max-width: 760px) {
+  .of-lounge {
+    width: auto;
+    height: 400px;
+    align-self: stretch;
+  }
+  .of-lounge-quiet {
+    height: 260px;
+  }
+}
+
+/* ── T-89: the lounge's furniture can be dragged about (a piece moved by hand gets its own place inline) ── */
+.of-lounge [data-piece] {
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.of-lounge [data-piece]:active {
+  cursor: grabbing;
+}
+
+/* ── T-128: the playroom, a second room next to the lounge (below it on a narrow office) ── */
+.of-rooms {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: flex-start;
+}
+/* one house: the two rooms share their outer walls, and a wall with a doorway stands between them */
+.of-rooms > .of-lounge,
+.of-rooms > .of-playroom {
+  border: var(--u) solid var(--of-edge);
+  border-radius: 0;
+}
+.of-rooms > .of-lounge {
+  border-bottom: 0;
+}
+.of-rooms > .of-playroom {
+  border-top: 0;
+}
+.of-divider {
+  display: flex;
+  flex: none;
+  align-self: stretch;
+  height: calc(var(--u) * 22);
+  border: solid var(--of-edge);
+  border-width: 0 var(--u);
+}
+.of-partition,
+.of-doorway {
+  position: relative;
+  height: 100%;
+}
+.of-partition {
+  flex: 1 1 0;
+  border-top: var(--u) solid var(--of-edge);
+  border-bottom: calc(var(--u) * 2) solid var(--of-base);
+  background: var(--pxi-wall) 0 0 / calc(var(--u) * 8) calc(var(--u) * 8) repeat;
+  image-rendering: pixelated;
+  box-shadow: 0 var(--u) 0 var(--of-edge);
+}
+/* through the opening, one floor runs into the other: carpet, then the mats */
+.of-doorway {
+  flex: none;
+  width: calc(var(--u) * 44);
+  background:
+    var(--pxi-playmat) 0 100% / calc(var(--u) * 32) calc(var(--u) * 32) repeat-x,
+    var(--pxi-loungerug) 0 0 / calc(var(--u) * 8) calc(var(--u) * 8) repeat;
+  background-size:
+    calc(var(--u) * 32) calc(var(--u) * 8),
+    calc(var(--u) * 8) calc(var(--u) * 8);
+  image-rendering: pixelated;
+}
+/* the arch is in front of a cat walking through (the cats' layer is z 2) */
+.of-arch {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: 0;
+  image-rendering: pixelated;
+}
+.of-playroom {
+  position: relative;
+  flex: none;
+  width: 400px;
+  height: 390px;
+  background: var(--pxi-playmat) 0 0 / calc(var(--u) * 32) calc(var(--u) * 32) repeat;
+  image-rendering: pixelated;
+}
+/* its name hangs on the wall above it, beside the doorway */
+.of-playroom > .of-lounge-name {
+  top: calc(var(--u) * -15);
+  left: calc(var(--u) * 4);
+}
+.of-playroom .of-toy {
+  position: absolute;
+}
+.of-mark {
+  position: absolute;
+  width: 0;
+  height: 0;
+}
+.of-hammock {
+  top: calc(var(--u) * 8);
+  left: calc(var(--u) * 3);
+}
+/* in front of the cat sleeping there (the cats' layer is z 2) */
+.of-playroom .of-hammock-lip {
+  z-index: 3;
+  top: calc(var(--u) * 37);
+  left: calc(var(--u) * 6);
+}
+.of-ptower {
+  top: calc(var(--u) * 15);
+  right: calc(var(--u) * 2);
+}
+/* a little way down: the space just inside the doorway stays clear */
+.of-rod {
+  top: calc(var(--u) * 22);
+  left: calc(36% + var(--u) * 2);
+}
+.of-lure {
+  position: absolute;
+  top: calc(var(--u) * 2);
+  left: calc(var(--u) * 17);
+  transform-origin: 50% 0;
+  animation: of-sway 2.4s ease-in-out infinite;
+}
+@keyframes of-sway {
+  0%,
+  100% {
+    transform: rotate(-14deg);
+  }
+  50% {
+    transform: rotate(14deg);
+  }
+}
+.of-wheel {
+  top: calc(var(--u) * 54);
+  left: calc(var(--u) * 3);
+}
+.of-spokes {
+  position: absolute;
+  top: calc(var(--u) * 6);
+  left: calc(var(--u) * 7);
+  animation: of-spin 1.2s steps(8) infinite;
+}
+@keyframes of-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.of-phouse {
+  bottom: calc(var(--u) * 3);
+  left: calc(var(--u) * 3);
+}
+.of-toybox {
+  top: calc(var(--u) * 66);
+  left: 50%;
+}
+.of-tunnel {
+  right: calc(var(--u) * 4);
+  bottom: calc(var(--u) * 4);
+}
+.of-balltrack {
+  position: absolute;
+  bottom: calc(var(--u) * 25);
+  left: 34%;
+  right: 24%;
+  height: 0;
+}
+.of-ball {
+  position: absolute;
+  bottom: calc(var(--u) * -1);
+  width: 0;
+  transition: left 1.5s cubic-bezier(0.2, 0.7, 0.3, 1) 0.25s;
+}
+/* it turns a quarter at a time, so its dots stay square */
+.of-ball-art {
+  position: absolute;
+  bottom: 0;
+  left: calc(var(--u) * -6);
+  transform: rotate(var(--turn));
+  transition: transform 1.5s steps(8) 0.25s;
+}
+@media (max-width: 820px) {
+  .of-rooms {
+    align-items: stretch;
+  }
+  .of-playroom {
+    width: auto;
+    height: 300px;
+  }
+}
+@container office (max-width: 760px) {
+  .of-rooms {
+    align-items: stretch;
+  }
+  .of-playroom {
+    width: auto;
+    height: 390px;
+  }
+}
+@media (max-width: 820px) {
+  @container office (max-width: 760px) {
+    .of-playroom {
+      height: 300px;
+    }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .of-lure,
+  .of-spokes {
+    animation: none;
+  }
+  .of-ball,
+  .of-ball-art {
+    transition: none;
+  }
+}
+/* a hidden window: the toys stop too */
+.cr-paused .of-lure,
+.cr-paused .of-spokes {
+  animation-play-state: paused;
+}

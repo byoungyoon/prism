@@ -1,0 +1,475 @@
+/* Critters: every motion is a CSS transform (plus a little opacity), so it stays on the compositor
+   and is cheap on a phone. prefers-reduced-motion stops all of it. */
+
+.t-light {
+  --cr-bubble: rgba(255, 255, 255, 0.95);
+  --cr-bubble-line: rgba(43, 37, 32, 0.14);
+}
+.t-dark {
+  --cr-bubble: #3a3129;
+  --cr-bubble-line: rgba(255, 240, 220, 0.2);
+}
+
+.critter {
+  display: inline-block;
+  flex: none;
+  overflow: visible;
+  vertical-align: middle;
+}
+.critter * {
+  transform-box: fill-box;
+}
+.cr-flip {
+  transform: scaleX(-1);
+  transform-origin: 24px 24px;
+  transform-box: view-box;
+}
+.cr-whole,
+.cr-body {
+  transform-origin: 50% 100%;
+}
+.cr-arm,
+.cr-foot,
+.cr-dot,
+.cr-spark,
+.cr-ask {
+  transform-origin: 50% 50%;
+}
+.cr-arm-l {
+  transform-origin: 80% 30%;
+}
+.cr-arm-r,
+.cr-tool,
+.cr-clip {
+  transform-origin: 20% 70%;
+}
+.cr-tail {
+  transform-origin: 0% 100%;
+  animation: cr-tail 2.6s ease-in-out infinite;
+}
+.cr-walk .cr-tail {
+  animation-duration: 0.84s;
+}
+.cr-off .cr-tail,
+.cr-fail .cr-tail {
+  animation: none;
+  transform: rotate(18deg);
+}
+@keyframes cr-tail {
+  0%, 100% { transform: rotate(-7deg); }
+  50% { transform: rotate(11deg); }
+}
+.cr-eyes {
+  transform-origin: 50% 50%;
+  animation: cr-blink 4.6s infinite;
+}
+.cr-shadow {
+  transform-origin: 50% 50%;
+}
+
+/* idle: a slow breath */
+.cr-idle .cr-body,
+.cr-think .cr-body {
+  animation: cr-breathe 3.2s ease-in-out infinite;
+}
+/* walk: bob along, feet take turns */
+.cr-walk .cr-whole {
+  animation: cr-bob 0.42s ease-in-out infinite;
+}
+.cr-walk .cr-foot-l {
+  animation: cr-step 0.42s ease-in-out infinite;
+}
+.cr-walk .cr-foot-r {
+  animation: cr-step 0.42s ease-in-out infinite 0.21s;
+}
+.cr-walk .cr-arm-l,
+.cr-walk .cr-arm-r {
+  animation: cr-swing 0.42s ease-in-out infinite alternate;
+}
+/* work: tap tap tap on a little keyboard */
+.cr-work .cr-arm-l {
+  animation: cr-tap 0.32s ease-in-out infinite;
+}
+.cr-work .cr-arm-r,
+.cr-work .cr-tool {
+  animation: cr-tap 0.32s ease-in-out infinite 0.16s;
+}
+.cr-work .cr-body {
+  animation: cr-nod 0.64s ease-in-out infinite;
+}
+.cr-work .cr-tap {
+  animation: cr-flash 0.32s steps(2) infinite;
+}
+.cr-work .cr-clip {
+  transform: translate(-2px, 3px) rotate(-10deg);
+}
+/* think: head tilts, bubble dots take turns */
+.cr-think .cr-face {
+  animation: cr-ponder 3.2s ease-in-out infinite;
+  transform-origin: 50% 50%;
+}
+.cr-think .cr-dot {
+  animation: cr-dot 1.2s ease-in-out infinite;
+}
+/* block: hand up, "?" bobs */
+.cr-block .cr-arm-r,
+.cr-block .cr-tool,
+.cr-block .cr-clip {
+  transform: translate(-1px, -7px) rotate(-38deg);
+}
+.cr-block .cr-arm-r {
+  animation: cr-wave 0.9s ease-in-out infinite;
+}
+.cr-block .cr-ask {
+  animation: cr-ask 1.4s ease-in-out infinite;
+}
+/* done: hop + sparkles */
+.cr-done .cr-whole {
+  animation: cr-hop 1.6s cubic-bezier(0.3, 0, 0.4, 1) infinite;
+}
+.cr-done .cr-shadow {
+  animation: cr-shadow 1.6s cubic-bezier(0.3, 0, 0.4, 1) infinite;
+}
+.cr-done .cr-arm-l {
+  transform: translate(1px, -5px) rotate(30deg);
+}
+.cr-done .cr-arm-r {
+  transform: translate(-1px, -5px) rotate(-30deg);
+}
+.cr-done .cr-spark {
+  animation: cr-twinkle 1.6s ease-in-out infinite;
+}
+/* fail: slumped */
+.cr-fail .cr-whole {
+  transform: translateY(1.5px) scale(1.04, 0.92);
+}
+.cr-fail .cr-arm-l,
+.cr-fail .cr-arm-r {
+  transform: translateY(2.5px);
+}
+.cr-fail .cr-drop {
+  animation: cr-drip 2.4s ease-in infinite;
+}
+/* off: asleep, faded */
+.cr-off .cr-whole {
+  opacity: 0.6;
+  animation: cr-breathe 4.4s ease-in-out infinite;
+}
+.cr-off .cr-z {
+  animation: cr-z 2.8s ease-out infinite;
+}
+.cr-beacon {
+  animation: cr-beacon 2.4s steps(1) infinite;
+}
+
+@keyframes cr-blink {
+  0%, 92%, 100% { transform: scaleY(1); }
+  95% { transform: scaleY(0.12); }
+}
+@keyframes cr-breathe {
+  0%, 100% { transform: scale(1, 1); }
+  50% { transform: scale(1.025, 0.965); }
+}
+@keyframes cr-bob {
+  0%, 100% { transform: translateY(0) rotate(-2deg); }
+  50% { transform: translateY(-2px) rotate(2deg); }
+}
+@keyframes cr-step {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-1.6px); }
+}
+@keyframes cr-swing {
+  from { transform: rotate(-14deg); }
+  to { transform: rotate(14deg); }
+}
+@keyframes cr-tap {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(2.4px); }
+}
+@keyframes cr-nod {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(0.6px); }
+}
+@keyframes cr-flash {
+  0% { opacity: 0; }
+  50% { opacity: 1; }
+}
+@keyframes cr-ponder {
+  0%, 100% { transform: translateX(0) rotate(0); }
+  50% { transform: translateX(-1px) rotate(-5deg); }
+}
+@keyframes cr-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+  30% { transform: translateY(-1.2px); opacity: 1; }
+}
+@keyframes cr-wave {
+  0%, 100% { transform: translate(-1px, -7px) rotate(-38deg); }
+  50% { transform: translate(-1px, -7px) rotate(-18deg); }
+}
+@keyframes cr-ask {
+  0%, 100% { transform: translateY(0) rotate(-6deg); }
+  50% { transform: translateY(-2px) rotate(6deg); }
+}
+@keyframes cr-hop {
+  0%, 55%, 100% { transform: translateY(0) scale(1, 1); }
+  10% { transform: translateY(0) scale(1.08, 0.9); }
+  28% { transform: translateY(-7px) scale(0.95, 1.06); }
+  48% { transform: translateY(0) scale(1.06, 0.93); }
+}
+@keyframes cr-shadow {
+  0%, 55%, 100% { transform: scale(1); }
+  28% { transform: scale(0.65); }
+}
+@keyframes cr-twinkle {
+  0%, 100% { transform: scale(0.3) rotate(0); opacity: 0; }
+  35% { transform: scale(1) rotate(45deg); opacity: 1; }
+  70% { transform: scale(0.5) rotate(90deg); opacity: 0.2; }
+}
+@keyframes cr-drip {
+  0% { transform: translateY(-2px); opacity: 0; }
+  20% { opacity: 1; }
+  100% { transform: translateY(5px); opacity: 0; }
+}
+@keyframes cr-z {
+  0% { transform: translate(0, 2px) scale(0.6); opacity: 0; }
+  30% { opacity: 1; }
+  100% { transform: translate(4px, -6px) scale(1.15); opacity: 0; }
+}
+@keyframes cr-beacon {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
+
+/* ── layer: critters walking to a spot, with a one-line bubble ── */
+.cr-layer {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  contain: layout paint;
+}
+/* (no standing will-change: a layer of its own for every cat, kept forever, is what WebKit sometimes
+   left unpainted — the walk itself still runs on the compositor while it lasts) */
+.cr-mover {
+  position: absolute;
+  left: 0;
+  top: 0;
+  transition-property: transform;
+  transition-timing-function: linear;
+}
+.cr-anchor {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  /* the critter's feet sit on the point it was sent to */
+  transform: translate(-50%, -100%);
+}
+.cr-say {
+  max-width: 150px;
+  margin-bottom: 1px;
+  position: relative;
+  z-index: 1;
+  flex: none;
+  padding: 2px 7px 3px;
+  border-radius: 9px;
+  background: var(--cr-bubble);
+  border: 1px solid var(--cr-bubble-line);
+  color: var(--text);
+  font-size: 10.5px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.08);
+}
+/* a change just happened ("일 시작!", "쉬는 중"): the sign pops up over its head */
+.cr-say.cr-flag {
+  background: var(--amber);
+  border-color: transparent;
+  color: #2b2118;
+  font-weight: 700;
+  animation: cr-flag 0.35s cubic-bezier(0.3, 1.6, 0.5, 1);
+}
+@keyframes cr-flag {
+  0% { transform: translateY(6px) scale(0.7); }
+  100% { transform: none; }
+}
+.cr-name {
+  margin-top: -2px;
+  font-size: 9.5px;
+  line-height: 11px;
+  font-weight: 600;
+  color: var(--text2);
+}
+
+/* the cat is one picture now (no face or legs of its own to move): states show on the body */
+.cr-fail .cr-body {
+  filter: saturate(0.3) brightness(0.96);
+}
+.cr-off .cr-body {
+  opacity: 0.45;
+}
+.cr-done .cr-body {
+  animation: cr-breathe 1.1s ease-in-out infinite;
+}
+
+
+/* ── alive: small things all the time ── */
+/* a breath for every resting body (a nap breathes slower) */
+.cr-block .cr-body,
+.cr-pose-sit .cr-body,
+.cr-pose-coffee .cr-body {
+  animation: cr-breathe 3.4s ease-in-out infinite;
+}
+.cr-pose-sleep .cr-body {
+  animation: cr-breathe 4.8s ease-in-out infinite;
+}
+/* at the desk, now and then: a stretch, a sway in the chair, a glance at the next desk.
+   --fdur and --fd (set per cat) keep the cats out of step */
+.cr-fidget .critter:not(.cr-walk) .cr-whole {
+  animation: cr-fidget var(--fdur, 11s) ease-in-out infinite;
+  animation-delay: var(--fd, 0s);
+}
+@keyframes cr-fidget {
+  /* whole-pixel moves only (a pixel cat smudges when scaled or turned a little): a little hop,
+     a shuffle side to side, a glance the other way */
+  0%, 52%, 100% { transform: none; }
+  54% { transform: translateY(-2px); }
+  57% { transform: none; }
+  74%, 78% { transform: translateX(-1px); }
+  79%, 83% { transform: translateX(1px); }
+  84% { transform: none; }
+  91.5%, 96% { transform: scaleX(-1); }
+  97.5% { transform: none; }
+}
+/* a cat that arrives pops in with a little bounce — size only, never see-through: a pop that
+   stalls (a hidden window, a busy web view) leaves a small cat, not an invisible one */
+.cr-in {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform-origin: 50% 100%;
+  animation: cr-in 0.5s cubic-bezier(0.3, 1.5, 0.5, 1);
+}
+@keyframes cr-in {
+  0% { transform: translateY(6px) scale(0.6); }
+  100% { transform: none; }
+}
+/* held up by a person and struggling: the whole cat wriggles (it is lifted, so no feet touch the floor) */
+.cr-struggle .cr-whole {
+  animation: cr-wriggle 0.22s ease-in-out infinite alternate;
+}
+@keyframes cr-wriggle {
+  from { transform: rotate(-7deg); }
+  to { transform: rotate(7deg); }
+}
+/* one that leaves walks to the door, fading on the way */
+.cr-leaving {
+  animation: cr-out 1s ease-in forwards;
+}
+@keyframes cr-out {
+  0%, 60% { opacity: 1; }
+  100% { opacity: 0; }
+}
+/* a hidden window: everything holds still */
+.cr-paused .critter *,
+.cr-paused .cr-in,
+.cr-paused .cr-leaving,
+.cr-paused .cr-anchor {
+  animation-play-state: paused !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .critter,
+  .critter * {
+    animation: none !important;
+  }
+  .cr-in,
+  .cr-leaving,
+  .cr-flag {
+    animation: none !important;
+  }
+  .cr-mover {
+    transition: none !important;
+  }
+}
+
+/* ── the pixel cat (Critter.tsx, pixel/) ── */
+.px-cat {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  vertical-align: middle;
+}
+.px-cat .cr-whole {
+  display: block;
+  transform-origin: 50% 100%;
+}
+.px-sprite {
+  display: block;
+  background-repeat: no-repeat;
+  background-position: 0 0;
+  image-rendering: pixelated;
+  animation-timing-function: steps(2);
+  animation-iteration-count: infinite;
+}
+.px-flip {
+  transform: scaleX(-1);
+}
+/* frames step through the strip: with n frames the strip is n× as wide, so frame k sits at
+   k / (n − 1) of the way; one round ends just past the last frame */
+.px-run-2 {
+  animation-name: px-run-2;
+  animation-timing-function: steps(2);
+}
+.px-run-4 {
+  animation-name: px-run-4;
+  animation-timing-function: steps(4);
+}
+.px-run-8 {
+  animation-name: px-run-8;
+  animation-timing-function: steps(8);
+}
+@keyframes px-run-8 {
+  from { background-position-x: 0%; }
+  to { background-position-x: 114.2857%; }
+}
+@keyframes px-run-2 {
+  from { background-position-x: 0%; }
+  to { background-position-x: 200%; }
+}
+@keyframes px-run-4 {
+  from { background-position-x: 0%; }
+  to { background-position-x: 133.333%; }
+}
+/* the drawn frames already bob, breathe and step: no extra squash on top */
+.px-cat .cr-body,
+.critter.px-cat.cr-walk .cr-whole {
+  animation-name: none;
+}
+/* (stronger than the state rules above, which give .cr-body a breathing animation) */
+.px-cat .px-sprite.px-run-2,
+.px-cat .px-sprite.px-run-4,
+.px-cat .px-sprite.px-run-8 {
+  animation-delay: 0s;
+  animation-iteration-count: infinite;
+}
+.px-cat .px-sprite.px-run-2 {
+  animation-name: px-run-2;
+  animation-timing-function: steps(2);
+}
+.px-cat .px-sprite.px-run-4 {
+  animation-name: px-run-4;
+  animation-timing-function: steps(4);
+}
+.px-cat .px-sprite.px-run-8 {
+  animation-name: px-run-8;
+  animation-timing-function: steps(8);
+}
+.cr-paused .px-sprite {
+  animation-play-state: paused !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .px-sprite {
+    animation: none !important;
+  }
+}

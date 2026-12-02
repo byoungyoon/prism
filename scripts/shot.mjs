@@ -1,0 +1,834 @@
+#!/usr/bin/env node
+// 화면 캡처 도구 (팀원용). 실제 앱 스타일(Tailwind 포함)로 vite 개발 서버를 띄우고, 가짜 팀 데이터를
+// 넣어 화면을 PNG로 찍는다. 끝나면 서버와 브라우저를 모두 닫는다.
+//
+//   (pnpm 이 안 되는 환경이면 `node scripts/shot.mjs ...` 로 똑같이 쓴다)
+//   pnpm shot                                  기본: 데모 시나리오 · 사무실 · 1440폭 · 밝은 테마
+//   pnpm shot -- -s demo --screen office,board --width 390 --theme dark
+//   pnpm shot -- --screen office --frames 6 --interval 300      연속 캡처 (애니메이션 확인)
+//   pnpm shot -- --list                        시나리오와 화면 목록
+//
+// 브라우저는 Playwright 전용 Chromium을 쓴다 (시스템 크롬 미사용 → 사용자 크롬과 충돌·복사본 없음).
+// 처음 한 번만 Chromium을 내려받는다.
+
+import { createServer } from "vite";
+import os from "node:os";
+import { createRequire } from "node:module";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import net from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { buildScenario, SCENARIO_NAMES, GACHA_INFO, dashMock } from "./shot/scenarios.mjs";
+import { PERF_INIT, runPerf } from "./shot/perf.mjs";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+
+/** playwright-core 폴더. node_modules에 없으면(작업 폴더의 공유 node_modules 등) npx 캐시에서 찾는다. */
+function findPlaywrightDir() {
+  const req = createRequire(import.meta.url);
+  try {
+    return path.dirname(req.resolve("playwright-core/package.json"));
+  } catch {}
+  const npx = path.join(os.homedir(), ".npm", "_npx");
+  try {
+    for (const h of fs.readdirSync(npx)) {
+      const d = path.join(npx, h, "node_modules", "playwright-core");
+      if (fs.existsSync(path.join(d, "package.json"))) return d;
+    }
+  } catch {}
+  throw new Error("playwright-core를 찾지 못했어요. `npx -y playwright-core --version` 을 한 번 실행해 캐시에 받아 두고 다시 시도해 주세요. (pnpm install 은 하지 않아요)");
+}
+const PW_DIR = findPlaywrightDir();
+const { chromium } = createRequire(import.meta.url)(PW_DIR);
+
+/** 화면 이름 → 앱을 그 화면으로 여는 방법. narrow = 폭 820 이하(휴대폰 탭 구조). */
+const SCREENS = {
+  history: "팀 탭의 날짜 칸반 (-s history)",
+  "history-detail": "날짜 칸반에서 카드를 눌러 자세한 내용을 띄운 모습 (-s history)",
+  "result-links": "작업 보드의 적용 대기 카드 아래 '미리보기 · 바뀐 내용 · 편집 열기' (-s history)",
+  "result-window": "작업 보드 진행 기록에서 끝난 카드를 눌러 연 창, 미리보기를 연 모습 (-s history)",
+  shots: "작업 보드의 적용 대기 카드에서 '바뀐 화면 N장 보기'를 누른 모습 (-s history)",
+  "shot-window": "거기서 '새 창으로 열기'를 눌러 뜬 캡처 창; 넘기기·원본 크기도 확인 (-s history)",
+  "team-off": "작업 보드에서 총괄 없애기를 누른 확인 창",
+  office: "사무실 (관제탑 가운데: 팀 요약 탭 + 사무실)",
+  team: "팀 탭 (팀 하나의 보고 목록)",
+  board: "작업 보드 (오른쪽 카드 칸)",
+  agent: "작업자 화면: 고장 난 작업자(없으면 첫 작업자)의 작업 화면 (-s broken)",
+  chat: "총괄 채팅 (왼쪽)",
+  edit: "편집 (파일 편집 화면, 엔진이 없으면 설치 안내)",
+  home: "홈 (프로젝트 목록)",
+  settings: "팀 설정",
+  shop: "츄르 상점 (관제탑에서 츄르 잔액 버튼을 눌러 연 상태)",
+  "shop-cats": "상점 고양이 탭: 뽑기 버튼·확률표·보유 목록 (일부만 보유; -s gacha)",
+  "shop-poor": "상점 고양이 탭: 츄르가 모자라 뽑기 버튼이 막힌 상태 (-s gacha-poor)",
+  "shop-roll": "뽑기 연출 중: 상자가 흔들리는 순간 (-s gacha --wait 300)",
+  "shop-new": "뽑기 결과: 새 고양이 (-s gacha --wait 2600)",
+  "shop-dup": "뽑기 결과: 이미 가진 고양이 (-s gacha-dup --wait 2600)",
+  "shop-earn": "상점 '츄르 받는 법' 탭",
+  reward: "츄르를 받은 순간: 잔액 옆에 '+N 출석' 표시",
+  gift: "업데이트 보상을 받은 순간: 잔액 옆 '+250 업데이트 보상'과 안내 문구",
+  arrange: "꾸민 휴게실: 소품 몇 개를 마우스로 끌어다 옮긴 모습",
+  lift: "휴게실: 쉬던 고양이를 들어 올린 모습 (잡고 있는 상태)",
+  grab: "고양이 잡기 검사: 책상·휴게실·걸어가는 고양이를 하나씩 눌러 끌어 보고, 휴게실·놀이방 사이에 놓아 보고 결과를 출력 (실패하면 오류로 끝남; -s multi)",
+  "coat-menu": "휴게실 고양이를 우클릭해 털색 메뉴를 띄운 모습",
+  "coat-done": "털색 메뉴에서 다른 색을 고른 뒤의 모습",
+  "name-edit": "고양이 우클릭 메뉴에서 '이름 바꾸기'를 눌러 이름을 적는 모습",
+  "name-done": "이름을 바꾼 뒤의 모습 (이름표에 반영)",
+  "name-menu": "이름을 바꾼 고양이를 다시 우클릭한 모습 ('원래 이름으로')",
+  "name-long": "너무 긴 이름을 적고 Enter를 눌렀을 때",
+  "name-hold": "터치로 고양이를 길게 눌러 메뉴를 띄운 모습",
+  "mode-menu": "맨 위 '모드' 버튼을 눌러 작업 모드 목록을 연 모습 (폭 390이면 아래에서 올라오는 시트)",
+  "pptx-mode": "PPTX 모드: 모드 목록에서 PPTX를 고른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 미리보기 오른쪽; -s pptx)",
+  dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
+  account: "계정 화면 (맨 아래에 지금 버전 표시)",
+  "account-end": "계정 화면을 맨 아래까지 내린 모습",
+  "install-old": "안내: 예전 Prism이 아직 켜져 있음",
+  "install-newer": "안내: 지금 연 것이 예전 버전 (새 버전이 이미 켜져 있음)",
+  "install-open": "안내: 다운로드 폴더의 예전 복사본을 열었음",
+  "install-move": "안내: 설치 파일(DMG) 안에서 켜져 응용 프로그램 폴더로 옮기기",
+  "install-replaced": "안내: 켜 둔 사이에 새 버전이 설치됨",
+  draft: "대시보드 설명으로 만들기: 설명을 적고 '초안 만들기' 뒤 미리보기 (-s dash-draft)",
+};
+
+const HELP = `사용법: pnpm shot -- [옵션]
+
+  -s, --scenario <이름>   시나리오 (기본 demo). --list 로 목록 확인
+  --screen <목록>         화면, 쉼표로 여러 개 가능 (기본 office). ${Object.keys(SCREENS).join(" | ")}
+  -w, --width <px>        창 폭 (기본 1440). 1440 · 1100 · 390 등
+  --height <px>           창 높이 (기본 900)
+  --theme <light|dark>    테마 (기본 light)
+  --frames <n>            연속 캡처 장수 (기본 1)
+  --interval <ms>         연속 캡처 간격 (기본 350)
+  --wait <ms>             화면이 뜬 뒤 기다리는 시간 (기본 1000)
+  --scale <n>             화면 배율 (기본 2 = 레티나)
+  --out <폴더>            저장 폴더 (기본 shots/, 저장소에 안 올라감)
+  --name <이름>           파일 이름 앞부분 (기본 시나리오-화면-폭-테마)
+  --perf <n>              오래 켜 둔 앱 흉내: 스냅샷을 n번 보내며 메모리·화면 요소·리스너·타이머·그리기 시간을 잰다
+  --perf-gap <ms>         스냅샷 사이 간격 (기본 100, 실제 앱은 최대 400ms마다)
+  --list                  시나리오·화면 목록을 보여주고 끝냄
+  -h, --help              이 도움말`;
+
+function parseArgs(argv) {
+  const o = {
+    scenario: "demo",
+    screen: "office",
+    width: 1440,
+    height: 900,
+    theme: "light",
+    frames: 1,
+    interval: 350,
+    wait: 1000,
+    scale: 2,
+    out: path.join(ROOT, "shots"),
+    name: "",
+    perf: 0,
+    perfGap: 100,
+    list: false,
+    help: false,
+  };
+  const map = { "-s": "scenario", "--scenario": "scenario", "-w": "width", "--width": "width", "--height": "height", "--theme": "theme", "--frames": "frames", "--interval": "interval", "--wait": "wait", "--scale": "scale", "--out": "out", "--screen": "screen", "--name": "name", "--perf": "perf", "--perf-gap": "perfGap" };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === "-h" || a === "--help") o.help = true;
+    else if (a === "--list") o.list = true;
+    else if (a === "--") continue;
+    else if (map[a]) {
+      const v = argv[++i];
+      if (v === undefined) throw new Error(`${a} 뒤에 값이 필요해요`);
+      o[map[a]] = v;
+    } else throw new Error(`모르는 옵션: ${a}\n\n${HELP}`);
+  }
+  for (const k of ["width", "height", "frames", "interval", "wait", "scale", "perf", "perfGap"]) o[k] = Number(o[k]);
+  if (![o.width, o.height, o.frames, o.scale].every((n) => Number.isFinite(n) && n > 0)) throw new Error("폭·높이·장수·배율은 0보다 큰 숫자여야 해요");
+  o.screens = o.screen.split(",").map((s) => s.trim()).filter(Boolean);
+  return o;
+}
+
+function validate(o) {
+  if (!SCENARIO_NAMES().includes(o.scenario)) throw new Error(`알 수 없는 시나리오 "${o.scenario}" (목록: pnpm shot -- --list)`);
+  for (const s of o.screens) if (!SCREENS[s]) throw new Error(`알 수 없는 화면 "${s}" (사용 가능: ${Object.keys(SCREENS).join(", ")})`);
+  if (!["light", "dark"].includes(o.theme)) throw new Error('--theme 은 "light" 또는 "dark"');
+}
+
+/** 비어 있는 포트 하나. 개발 서버가 다른 실행과 겹치지 않게 매번 새로 고른다. */
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.unref();
+    srv.on("error", reject);
+    srv.listen(0, "127.0.0.1", () => {
+      const { port } = srv.address();
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+/** Playwright 전용 Chromium을 띄운다. 없으면 한 번만 내려받는다 (시스템 크롬은 쓰지 않는다). */
+async function launchBrowser() {
+  try {
+    return await chromium.launch({ headless: true });
+  } catch (e) {
+    if (!/Executable doesn't exist|playwright install/i.test(String(e))) throw e;
+    console.log("Playwright용 Chromium이 없어서 한 번만 내려받을게요…");
+    const cli = path.join(PW_DIR, "cli.js");
+    const r = spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" });
+    if (r.status !== 0) throw new Error("Chromium 설치에 실패했어요. 인터넷 연결을 확인해 주세요.");
+    return chromium.launch({ headless: true });
+  }
+}
+
+/** install-* 화면에서 백엔드(install_check)가 돌려줄 값 */
+const INSTALL_ISSUES = {
+  "install-old": { kind: "oldRunning", version: "0.3.9", other: "0.3.7", place: null },
+  "install-newer": { kind: "newerRunning", version: "0.3.7", other: "0.3.9", place: "다운로드 폴더" },
+  "install-open": { kind: "openInstalled", version: "0.3.7", other: "0.3.9", place: "다운로드 폴더" },
+  "install-move": { kind: "move", version: "0.3.9", other: "0.3.7", place: "설치 파일(DMG) 안" },
+  "install-replaced": { kind: "replaced", version: "0.3.8", other: "0.3.9", place: null },
+};
+
+/** /api/<명령> 요청에 가짜 팀 데이터로 답한다. 실제 백엔드(Tauri/원격 서버) 없이도 화면이 채워진다. */
+function fakeApi(cmd, args, data) {
+  // 대시보드 명령(웹·엑셀·슬랙·AI 보기·설계도)은 시나리오의 대시보드 목 데이터로 답한다
+  if (/^(dashboard_|sheet_|web_|slack_|ai_)/.test(cmd)) return dashMock(data.dash, cmd, args);
+  switch (cmd) {
+    case "projects_list":
+      return data.projects;
+    case "team_get":
+      return data.teams[args.projectId] ?? null;
+    case "workspace_root":
+      return "/tmp";
+    case "prefs_get":
+      return data.prefs;
+    case "install_check":
+      return data.install ?? null;
+    case "prefs_set_coat": {
+      const coats = { ...data.prefs?.coats };
+      if (args.coat) coats[args.member] = args.coat;
+      else delete coats[args.member];
+      data.prefs = { ...data.prefs, coats };
+      return data.prefs;
+    }
+    case "prefs_set_cat_name": {
+      const catNames = { ...data.prefs?.catNames }; // 시나리오에 prefs가 없을 수도 있다
+      if (args.name) catNames[args.member] = args.name;
+      else delete catNames[args.member];
+      data.prefs = { ...data.prefs, catNames };
+      return data.prefs;
+    }
+    // 카드의 결과 (시나리오에 results가 없으면 빈 목록)
+    case "task_files":
+      return data.results?.[args.taskId]?.files ?? [];
+    case "task_engine_files":
+      return data.results?.[args.taskId]?.live ?? [];
+    case "task_file":
+      return data.results?.[args.taskId]?.page ?? "";
+    case "task_file_stamp":
+      // 파일이 있는 카드의 stamp는 늘 같다 (미리보기는 한 번만 불러온다)
+      return data.results?.[args.taskId]?.live?.length ? "1" : "missing";
+    case "task_file_bytes":
+      return { b64: fs.readFileSync(path.join(ROOT, args.path)).toString("base64"), stamp: "1" };
+    // 총괄 폴더의 발표자료.pptx (시나리오의 leadFile 파일이 있으면 있는 것)
+    case "lead_file_stamp":
+      return data.leadFile && fs.existsSync(path.join(ROOT, data.leadFile)) ? "1" : "missing";
+    case "lead_file_bytes":
+      return { b64: fs.readFileSync(path.join(ROOT, data.leadFile)).toString("base64"), stamp: "1" };
+    case "task_diff":
+      return `@@ -1,2 +1,2 @@\n-  font-size: 13px;\n+  font-size: 15px;\n   line-height: 1.5;`;
+    case "task_merge_check": {
+      const files = data.results?.[args.taskId]?.files.length;
+      return files ? { into: "main", commits: 1, files } : null;
+    }
+    case "gacha_info":
+      return GACHA_INFO;
+    case "gacha_pull": {
+      // 실제 뽑기 규칙을 흉내 낸다: 다 모았으면 거절, 잔액이 모자라면 거절, 아니면 25츄르 차감 (중복 환급 없음)
+      const p = data.prefs;
+      const owned = GACHA_INFO.cats.every((c) => p.owned.includes(`cat:${c.id}`));
+      if (owned) throw new Error("고양이를 모두 모았어요. 더 뽑을 고양이가 없어요");
+      if (p.churu < GACHA_INFO.price) throw new Error(`츄르가 ${GACHA_INFO.price - p.churu}개 모자라요 (뽑기 ${GACHA_INFO.price}츄르, 있는 츄르 ${p.churu}개)`);
+      const cat = data.gachaNext ?? "cat:calico";
+      const isNew = !p.owned.includes(cat);
+      data.prefs = { ...p, churu: p.churu - GACHA_INFO.price, owned: isNew ? [...p.owned, cat] : p.owned };
+      return { cat, isNew, prefs: data.prefs };
+    }
+    case "accounts_list":
+    case "batch_list":
+    case "usage_get":
+    case "models_list":
+    case "cli_status":
+    case "agent_transcript":
+    case "git_changes":
+      return [];
+    case "knowledge_get":
+      return "";
+    default:
+      return null;
+  }
+}
+
+/** 휴게실 시연 1: 소품을 끌어다 옮긴다 (휴게실 안의 정해 둔 자리로, 화면 비율로) */
+async function arrangeLounge(page) {
+  const lounge = await page.locator(".of-lounge").first().boundingBox();
+  if (!lounge) return;
+  const plan = [
+    ["소파", 0.2, 0.66],
+    ["캣타워", 0.13, 0.4],
+    ["숨숨집", 0.82, 0.5],
+  ];
+  for (const [name, fx, fy] of plan) {
+    const box = await page.locator(`[data-piece="${name}"]`).first().boundingBox();
+    if (!box) continue;
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(lounge.x + fx * lounge.width, lounge.y + fy * lounge.height, { steps: 12 });
+    await page.mouse.up();
+  }
+}
+
+/** 휴게실 시연 2: 쉬던 고양이를 마우스로 집어 든 채로 둔다 (버튼을 떼지 않아 들려 있는 모습이 남는다) */
+async function liftLoungeCat(page) {
+  // 고양이는 .of-cats에 있어서 휴게실 박스 안에 중심이 드는 쉬는 고양이만 고른다 (벽 쪽 고양이를 잡지 않게)
+  const lounge = await page.locator(".of-lounge").first().boundingBox();
+  if (!lounge) return;
+  const lounging = page.locator(".of-cats .cr-mover").filter({ has: page.locator(".cr-pose-coffee, .cr-pose-sit, .cr-pose-sleep") });
+  await lounging.first().waitFor({ timeout: 15000 }).catch(() => {});
+  let body = null;
+  for (let i = 0; i < (await lounging.count()); i++) {
+    const b = await lounging.nth(i).locator(".critter").boundingBox().catch(() => null);
+    if (!b) continue;
+    const cx = b.x + b.width / 2;
+    const cy = b.y + b.height / 2;
+    if (cx > lounge.x && cx < lounge.x + lounge.width && cy > lounge.y && cy < lounge.y + lounge.height) {
+      body = b;
+      break;
+    }
+  }
+  if (!body) return;
+  const x = body.x + body.width / 2;
+  const y = body.y + body.height * 0.6;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y - 90, { steps: 14 });
+}
+
+/** 지금 들려 있는 고양이와 모든 고양이의 화면 위 발 위치 */
+const catsNow = (page) =>
+  page.evaluate(() =>
+    [...document.querySelectorAll(".of-cats .cr-mover:not(.cr-leaving)")].map((m) => {
+      const r = m.querySelector(".critter").getBoundingClientRect();
+      const f = m.getBoundingClientRect();
+      const lounge = document.querySelector(".of-lounge").getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height * 0.6;
+      return { id: m.dataset.critter, held: !!m.querySelector(".cr-pose-lift"), x, y, fx: f.left, fy: f.top, h: r.height, w: r.width, left: r.left, top: r.top, inLounge: x > lounge.left && x < lounge.right && y > lounge.top && y < lounge.bottom };
+    }),
+  );
+
+/** 고양이 하나를 (px, py)에서 눌러 끌어 보고, 그 고양이가 제자리에서 바로 들렸는지 본다. 놓기 전에 shot을 부른다 */
+async function grabOnce(page, id, where, at, shot) {
+  const dx = 30;
+  const dy = -50;
+  const before = (await catsNow(page)).find((c) => c.id === id);
+  const [px, py] = at ? at(before) : [before.x, before.y];
+  // 허락 말풍선이 덮은 자리를 누르면 말풍선이 눌려야 한다 (뒤의 고양이를 집지 않는다)
+  const covered = await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y)?.closest(".of-ask"), [px, py]);
+  await page.mouse.move(px, py);
+  // 걷는 중인 고양이는 계속 움직이니, 누른 바로 그 순간의 발 위치를 화면 안에서 적어 둔다
+  await page.evaluate((id) => {
+    window.addEventListener(
+      "pointerdown",
+      () => {
+        const r = document.querySelector(`.of-cats [data-critter="${id}"]`).getBoundingClientRect();
+        window.__pressed = { fx: r.left, fy: r.top };
+      },
+      { capture: true, once: true },
+    );
+  }, id);
+  await page.mouse.down();
+  const pressed = await page.evaluate(() => window.__pressed);
+  await page.mouse.move(px + dx, py + dy, { steps: 3 });
+  await page.waitForTimeout(80);
+  const all = await catsNow(page);
+  const held = all.filter((c) => c.held);
+  const me = all.find((c) => c.id === id);
+  // 들린 고양이의 발은 누른 순간의 자리에서 마우스가 움직인 만큼만 옮겨 가야 한다
+  const off = Math.hypot(me.fx - (pressed.fx + dx), me.fy - (pressed.fy + dy));
+  const ok = covered ? held.length === 0 : held.length === 1 && held[0].id === id && off <= 4;
+  const got = held.map((c) => c.id).join(",") || "없음";
+  console.log(`  ${ok ? "OK  " : "FAIL"} ${where.padEnd(14)} 누름=${id}  들림=${got}  ${covered ? "(말풍선에 덮임: 안 들려야 정상)" : `어긋남=${off.toFixed(0)}px`}`);
+  await shot?.();
+  await page.mouse.up();
+  return ok;
+}
+
+/** 고양이 잡기 검사: 책상 → 휴게실 → 걸어가는 중 → 발끝 */
+async function grabCats(page, o) {
+  await page.locator(".of-cats .cr-mover").first().waitFor({ timeout: 15000 });
+  await page.waitForTimeout(9000); // 다들 자리에 앉을 때까지
+  const results = [];
+  let n = 0;
+  const shot = (tag) => () => page.screenshot({ path: path.join(o.out, `grab-${o.width}-${tag}-${++n}.png`) });
+  const first = await catsNow(page);
+  // 허락을 묻는 고양이는 답을 기다리느라 들리지 않는다 (원래 동작)
+  const asking = await page.evaluate(() => [...document.querySelectorAll(".of-cats .cr-mover")].filter((m) => m.querySelector(".cr-block")).map((m) => m.dataset.critter));
+  for (const c of first) {
+    if (asking.includes(c.id)) continue;
+    await page.waitForTimeout(2600); // 앞서 놓은 고양이가 제자리로 돌아갈 때까지
+    const now = (await catsNow(page)).find((x) => x.id === c.id);
+    await page.locator(`.of-cats [data-critter="${c.id}"]`).evaluate((el) => el.scrollIntoView({ block: "center" }));
+    results.push(await grabOnce(page, c.id, now.inLounge ? "휴게실" : "책상 구역", null, shot(now.inLounge ? "lounge" : "desk")));
+  }
+  // 책상 고양이: 끌지 않고 누르기만 하면 "귀찮아요" (책상 화면은 안 열림), 끌었다 놓으면 제 자리로 돌아간다
+  const bare = await page.evaluate(
+    (ids) =>
+      ids.filter((id) => {
+        const el = document.querySelector(`.of-cats [data-critter="${id}"] .critter`);
+        el.scrollIntoView({ block: "center" });
+        const r = el.getBoundingClientRect();
+        return !document.elementFromPoint(r.left + r.width / 2, r.top + r.height * 0.6)?.closest(".of-ask");
+      }),
+    first.filter((c) => !c.inLounge && !asking.includes(c.id)).map((c) => c.id),
+  );
+  const seatId = bare[0];
+  if (seatId) {
+    await page.waitForTimeout(2600);
+    const mover = page.locator(`.of-cats [data-critter="${seatId}"]`);
+    await mover.evaluate((el) => el.scrollIntoView({ block: "center" }));
+    const seatAt = await mover.getAttribute("style");
+    const c = (await catsNow(page)).find((x) => x.id === seatId);
+    await page.mouse.click(c.x, c.y);
+    await page.waitForTimeout(150);
+    const grumbled = (await mover.textContent()).includes("귀찮아요") && (await page.evaluate(() => window.__app.getState().view.name)) === "main";
+    console.log(`  ${grumbled ? "OK  " : "FAIL"} 책상 고양이 누르기만: "귀찮아요", 화면 그대로`);
+    await page.waitForTimeout(1700);
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await page.mouse.move(c.x + 150, c.y + 120, { steps: 8 });
+    await page.mouse.up();
+    await page.waitForTimeout(3500);
+    const style = await mover.getAttribute("style");
+    const at = (v) => v.match(/translate3d\([^)]*\)/)[0];
+    const back = at(style) === at(seatAt);
+    console.log(`  ${back ? "OK  " : "FAIL"} 책상 고양이 놓기: 제 자리로 돌아감`);
+    results.push(grumbled, back);
+  }
+  // 발끝(그림 칸 아래쪽)을 눌러도 잡혀야 한다
+  await page.waitForTimeout(2600);
+  const rest = (await catsNow(page)).find((c) => c.inLounge);
+  if (rest) await page.locator(`.of-cats [data-critter="${rest.id}"]`).evaluate((el) => el.scrollIntoView({ block: "center" }));
+  if (rest) results.push(await grabOnce(page, rest.id, "휴게실 발끝", (c) => [c.x, c.top + c.h * 0.95]));
+  // 책상에서 휴게실로 걸어가는 중인 고양이: 일하던 고양이를 쉬게 한다
+  await page.waitForTimeout(2600);
+  const walker = await page.evaluate(() => {
+    const app = window.__app;
+    for (const [pid, team] of Object.entries(app.getState().teams)) {
+      const a = team.agents.find((x) => x.role === "worker" && x.status === "work");
+      if (!a) continue;
+      app.setState((s) => ({ teams: { ...s.teams, [pid]: { ...team, agents: team.agents.map((x) => (x.id === a.id ? { ...x, status: "wait" } : x)) } } }));
+      return `${pid}:${a.role}:${a.name}`;
+    }
+    return null;
+  });
+  if (walker) {
+    await page.waitForTimeout(700);
+    await page.locator(`.of-cats [data-critter="${walker}"]`).evaluate((el) => el.scrollIntoView({ block: "center" }));
+    results.push(await grabOnce(page, walker, "걸어가는 중", null, shot("walking")));
+  }
+  results.push(...(await dragRooms(page, o, shot)));
+  const failed = results.filter((r) => !r).length;
+  console.log(`  고양이 잡기: ${results.length - failed}/${results.length} 성공`);
+  if (failed) throw new Error(`고양이 잡기 ${failed}건 실패`);
+}
+
+/** 놀이방 끌기 검사: 놀이방 안에서, 놀이방 → 휴게실, 휴게실 → 놀이방. 놓은 뒤 그 방에 남아 있어야 한다.
+ *  (성격에 따라 순순히 앉거나 "하악!" 하고 같은 방 안에서 달아난다: 어느 쪽이든 놓은 방이어야 한다) */
+async function dragRooms(page, o, shot) {
+  const size = page.viewportSize();
+  // 두 방이 한 화면에 들어오게 잠깐 키운다 (좁은 화면은 위아래로 놓인다)
+  await page.setViewportSize({ width: size.width, height: 1800 });
+  await page.waitForTimeout(1500);
+  await page.locator(".of-playroom").evaluate((el) => el.scrollIntoView({ block: "end" }));
+  await page.waitForTimeout(1500);
+  /** 고양이 발이 있는 방 */
+  const roomOf = (id) =>
+    page.evaluate((id) => {
+      const f = document.querySelector(`.of-cats [data-critter="${id}"]`).getBoundingClientRect();
+      for (const [name, sel] of [["놀이방", ".of-playroom"], ["휴게실", ".of-lounge"]]) {
+        const r = document.querySelector(sel).getBoundingClientRect();
+        if (f.left >= r.left && f.left <= r.right && f.top >= r.top && f.top <= r.bottom + 12) return name;
+      }
+      return "방 밖";
+    }, id);
+  const results = [];
+  const used = new Set();
+  const plan = [
+    ["놀이방", "놀이방"],
+    ["놀이방", "휴게실"],
+    ["휴게실", "놀이방"],
+    ["휴게실", "휴게실"],
+  ];
+  for (const [from, to] of plan) {
+    await page.waitForTimeout(2600);
+    let id = null;
+    for (const c of await catsNow(page)) if (!used.has(c.id) && (await roomOf(c.id)) === from) id ??= c.id;
+    // 처음 보는 고양이가 없으면 이미 옮겨 본 고양이도 쓴다
+    for (const c of await catsNow(page)) if ((await roomOf(c.id)) === from) id ??= c.id;
+    if (!id) {
+      console.log(`  FAIL ${from} → ${to}: ${from}에 고양이가 없음`);
+      results.push(false);
+      continue;
+    }
+    used.add(id);
+    const c = (await catsNow(page)).find((x) => x.id === id);
+    const room = await page.locator(to === "놀이방" ? ".of-playroom" : ".of-lounge").boundingBox();
+    // 같은 방 안에서는 방 반대쪽으로 옮긴다
+    const fx = c.x < room.x + room.width / 2 ? 0.72 : 0.28;
+    const tx = room.x + room.width * fx;
+    const ty = room.y + room.height * 0.7;
+    await page.mouse.move(c.x, c.y);
+    await page.mouse.down();
+    await page.mouse.move(tx, ty, { steps: 10 });
+    await page.waitForTimeout(120);
+    const lifted = (await catsNow(page)).find((x) => x.id === id).held;
+    const tag = `${from === "놀이방" ? "play" : "lounge"}-to-${to === "놀이방" ? "play" : "lounge"}`;
+    await shot(`${tag}-drag`)();
+    await page.mouse.up();
+    // 달아나는 고양이도 도착할 만큼 (놓인 고양이는 이보다 오래 그 방에 남는다)
+    await page.waitForTimeout(6000);
+    const now = await roomOf(id);
+    const ok = lifted && now === to;
+    console.log(`  ${ok ? "OK  " : "FAIL"} ${from} → ${to}  ${id}  놓은 뒤 6초: ${now}`);
+    await shot(`${tag}-after`)();
+    results.push(ok);
+  }
+  await page.setViewportSize(size);
+  return results;
+}
+
+/** 털색 메뉴 시연: 휴게실에서 쉬는 고양이 하나를 (없으면 아무 고양이나) 우클릭한다 */
+async function rightClickCat(page) {
+  const cats = page.locator(".of-cats .cr-mover .critter[data-coat-key]");
+  await cats.first().waitFor({ timeout: 15000 });
+  // 걸어가는 중이면 자리가 바뀌니 앉을 때까지 기다린다
+  await page.waitForTimeout(2500);
+  const resting = page.locator(".of-cats .critter[data-coat-key].cr-pose-coffee, .of-cats .critter[data-coat-key].cr-pose-sit, .of-cats .critter[data-coat-key].cr-pose-sleep");
+  const box = await ((await resting.count()) ? resting : cats).first().boundingBox();
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height * 0.65, { button: "right" });
+  await page.getByRole("menu").waitFor({ timeout: 5000 });
+  return box;
+}
+
+/** 이름 바꾸기 시연: 휴게실 고양이의 메뉴에서 이름을 적는다 */
+async function renameCat(page, screen) {
+  const cats = page.locator(".of-cats .cr-mover .critter[data-coat-key]");
+  if (screen === "name-hold") {
+    // 터치(CDP)로 길게 누른다: 손가락을 뗀 뒤에도 메뉴가 남고 작업 화면이 열리지 않아야 한다
+    await cats.first().waitFor({ timeout: 15000 });
+    await page.waitForTimeout(2500);
+    const box = await cats.first().boundingBox();
+    const touch = await page.context().newCDPSession(page);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height * 0.65 }] });
+    await page.waitForTimeout(800);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(400);
+    const view = await page.evaluate(() => window.__app.getState().view.name);
+    if (!(await page.getByRole("menu").isVisible()) || view !== "main") throw new Error(`길게 누르기 실패 (화면: ${view})`);
+    console.log("  OK   길게 눌러 메뉴 열림");
+    return;
+  }
+  await rightClickCat(page);
+  const key = await page.getByRole("menu").getAttribute("aria-label");
+  await page.getByRole("menuitem", { name: "이름 바꾸기" }).click();
+  if (screen === "name-edit") return page.getByRole("textbox", { name: "새 이름" }).fill("콩떡이");
+  const input = page.getByRole("textbox", { name: "새 이름" });
+  if (screen === "name-long") {
+    await input.fill("아주아주긴고양이이름이에요");
+    await input.press("Enter");
+    return page.getByRole("alert").waitFor({ timeout: 5000 });
+  }
+  // Esc는 입력만 취소한다
+  await input.fill("취소할 이름");
+  await input.press("Escape");
+  await page.getByRole("menuitem", { name: "이름 바꾸기" }).click();
+  await input.fill("콩떡이");
+  await input.press("Enter");
+  await page.getByRole("menu").waitFor({ state: "detached", timeout: 5000 });
+  const tag = page.locator(".of-cats .cr-name, .of-plate").filter({ hasText: "콩떡이" });
+  await tag.first().waitFor({ timeout: 5000 });
+  console.log(`  OK   이름표에 반영됨 (${key})`);
+  if (screen === "name-menu") {
+    // 같은 고양이를 다시 고른다 (휴게실 고양이는 이름표가 없어 메뉴 이름으로 확인한다)
+    await rightClickCat(page);
+    await page.getByRole("menu", { name: "콩떡이 이름·털색 바꾸기" }).waitFor({ timeout: 5000 });
+    await page.getByRole("menuitem", { name: "원래 이름으로" }).waitFor({ timeout: 5000 });
+  }
+}
+
+/** '새 창으로 열기'를 눌러 뜬 창에서 넘기기·원본 크기를 확인하고, 첫 장(화면 맞춤)으로 돌려 그 창을 돌려준다 */
+async function openShotWindow(page) {
+  const [win] = await Promise.all([page.waitForEvent("popup"), page.getByRole("button", { name: /새 창으로 열기$/ }).first().click()]);
+  const image = (n) => win.getByRole("img", { name: `바뀐 화면 캡처 ${n}` }).waitFor({ timeout: 15000 });
+  await win.setViewportSize(page.viewportSize());
+  await image(1);
+  await win.keyboard.press("ArrowRight");
+  await image(2);
+  await win.getByRole("button", { name: "이전 캡처" }).click();
+  await image(1);
+  await win.getByRole("button", { name: "원본 크기" }).click();
+  const full = await win.locator("img").evaluate((el) => el.width === el.naturalWidth);
+  if (!full) throw new Error("원본 크기로 보이지 않아요");
+  await win.getByRole("button", { name: "화면 맞춤" }).click();
+  const fits = await win.locator("img").evaluate((el) => el.getBoundingClientRect().bottom <= innerHeight && el.getBoundingClientRect().right <= innerWidth);
+  if (!fits) throw new Error("화면에 맞춰지지 않아요");
+  console.log("  OK   새 창: 넘기기(→·이전) · 원본 크기 · 화면 맞춤");
+  return win;
+}
+
+/** 화면마다 앱을 여는 동작. 새로 열 때마다 호출된다 (이전 화면의 탭 선택 등이 남지 않게). */
+async function openScreen(page, screen, o, data) {
+  const narrow = o.width <= 820;
+  const phoneTab = (label) => page.getByRole("tablist", { name: "화면" }).getByRole("tab", { name: new RegExp(`^${label}(\\s*\\d+)?$`) }); // "사무실 1": a badge may follow
+  const focus = data.focus;
+  await page.evaluate(
+    ({ screen, focus, dark, edit }) => {
+      const app = window.__app;
+      const set = { dark, critters: true, error: null, dashboardOpen: screen === "dashboard" || screen === "draft" };
+      if (screen === "home") set.view = { name: "home" };
+      else if (screen === "agent") {
+        const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
+        const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
+        if (a) Object.assign(set, { view: { name: "agent", id: a.id }, projectId: focus });
+      } else if (screen === "settings") Object.assign(set, { view: { name: "settings" }, projectId: focus });
+      else Object.assign(set, { view: { name: "main" }, projectId: focus ?? app.getState().projectId });
+      app.setState(set);
+      if (screen === "edit" && edit) window.__openEdit(edit.projectId, edit.taskId, edit.path);
+    },
+    { screen, focus, dark: o.theme === "dark", edit: data.edit },
+  );
+  await page.waitForTimeout(150);
+  if (narrow) {
+    if (screen === "office" || screen === "team") await phoneTab("사무실").click();
+    if (screen === "board") await phoneTab("보드").click();
+    if (screen === "chat") await phoneTab("총괄").click();
+  }
+  if (screen === "mode-menu" || screen === "pptx-mode") {
+    // 맨 위 '모드' 버튼으로 작업 모드 목록을 연다 (폭 820 이하에서는 아래 시트)
+    await page.getByRole("button", { name: /^모드 / }).click();
+    const list = page.getByRole("menu", { name: "작업 모드" });
+    await list.waitFor();
+    if (screen === "pptx-mode") {
+      await list.getByRole("menuitemradio", { name: /PPTX/ }).click();
+      // 폭이 좁으면 미리보기 탭으로 간 뒤에 기다린다 (그 전엔 영역이 숨어 있다)
+      if (narrow) await page.getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
+      await page.getByRole("region", { name: "발표 자료 미리보기" }).waitFor({ timeout: 5000 });
+    }
+  }
+  if (screen.startsWith("account")) {
+    await page.evaluate(() => window.__app.getState().openAccounts());
+    await page.getByRole("dialog", { name: "계정" }).waitFor();
+    if (screen === "account-end") await page.getByRole("dialog", { name: "계정" }).evaluate((el) => (el.scrollTop = el.scrollHeight));
+  }
+  if (screen.startsWith("install-")) await page.getByRole("alertdialog").waitFor({ timeout: 15000 });
+  if (screen === "arrange" || screen === "lift") {
+    if (narrow) await phoneTab("사무실").click();
+    await page.locator(".of-lounge [data-piece]").first().waitFor({ timeout: 15000 }).catch(() => {});
+    if (screen === "arrange") await arrangeLounge(page);
+    else await liftLoungeCat(page);
+  }
+  if (screen === "grab") {
+    if (narrow) await phoneTab("사무실").click();
+    await grabCats(page, o);
+  }
+  if (screen.startsWith("coat-")) {
+    if (narrow) await phoneTab("사무실").click();
+    await rightClickCat(page);
+    if (screen === "coat-done") {
+      // 지금 색이 아닌 것 중 마지막 털색을 고른다
+      const other = page.getByRole("menu").locator('[role="menuitemradio"][aria-checked="false"]');
+      if (await other.count()) await other.last().click();
+    }
+  }
+  if (screen.startsWith("name-")) {
+    if (narrow) await phoneTab("사무실").click();
+    await renameCat(page, screen);
+  }
+  if (screen.startsWith("shop")) {
+    await page.getByRole("button", { name: /츄르 상점/ }).click();
+    // 뽑기 연출: 버튼을 누른 뒤 --wait 만큼 기다렸다 찍는다 (흔들리는 중은 짧게, 결과는 연출이 끝난 뒤)
+    if (screen === "shop-earn") await page.getByRole("tab", { name: "츄르 받는 법" }).click();
+    if (["shop-roll", "shop-new", "shop-dup"].includes(screen)) await page.getByRole("button", { name: /고양이 뽑기/ }).click();
+  }
+  if (screen === "reward") await page.evaluate(() => window.__app.getState().showReward({ kind: "attend", amount: 80, streak: 7 }));
+  if (screen === "gift") {
+    const gift = { id: "gift:update-0.3.13", amount: 250, label: "업데이트 보상", message: "새 버전으로 업데이트한 보상으로 츄르를 드려요" };
+    await page.evaluate((gift) => window.__app.getState().showReward({ kind: "gift", amount: gift.amount, streak: 0, gift }), gift);
+  }
+  if (screen === "draft") {
+    // 빈 대시보드에 할 일을 적고 초안을 만든 뒤, 미리보기가 뜰 때까지 기다린다
+    await page.getByLabel("하는 일을 설명해 주세요").fill("고객 문의 엑셀에서 답 안 단 문의만 보고, 슬랙 고객센터 채널도 같이 보고 싶어요");
+    await page.getByRole("button", { name: "초안 만들기" }).click();
+    await page.getByText("이렇게 만들어 볼까요?").waitFor({ timeout: 15000 });
+  }
+  if (screen === "history" || screen === "history-detail") {
+    // 팀 탭의 날짜 칸반. history-detail은 '오늘' 칸의 첫 카드를 눌러 자세한 내용을 띄운다
+    if (narrow) await phoneTab("사무실").click();
+    await page.getByRole("tablist", { name: "팀 요약" }).getByRole("tab").nth(1).click();
+    await page.getByRole("region", { name: "지금 칸" }).waitFor({ timeout: 5000 });
+    if (screen === "history-detail") {
+      await page.getByRole("region", { name: "오늘 칸" }).locator("li button").first().click();
+      await page.getByRole("complementary", { name: /자세한 내용$/ }).waitFor({ timeout: 5000 });
+    }
+  }
+  if (screen === "result-links") {
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /^T-\d+ 미리보기$/ }).first().waitFor({ timeout: 5000 });
+  }
+  if (screen === "shots" || screen === "shot-window") {
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /바뀐 화면 \d+장 보기/ }).first().click();
+    await page.getByRole("img", { name: "바뀐 화면 캡처 1" }).waitFor({ timeout: 5000 });
+    if (screen === "shot-window") return openShotWindow(page);
+  }
+  if (screen === "result-window") {
+    // 진행 기록을 펼쳐 가장 최근에 끝난 카드를 누르고, 창에서 미리보기를 누른다
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /진행 기록/ }).click();
+    await page.getByRole("list", { name: "끝난 카드" }).getByRole("button").first().click();
+    const win = page.getByRole("dialog", { name: /결과$/ });
+    await win.getByRole("button", { name: "미리보기" }).click();
+    await win.locator("iframe").waitFor({ timeout: 5000 });
+  }
+  if (screen === "team-off") {
+    // 작업 보드에서 첫 번째 총괄의 [없애기]를 눌러 확인 창을 띄운다
+    if (narrow) await phoneTab("보드").click();
+    await page.getByRole("button", { name: /총괄 없애기$/ }).first().click();
+    await page.getByRole("alertdialog", { name: /총괄 끄기 확인$/ }).waitFor({ timeout: 5000 });
+  }
+  if (screen === "team") {
+    // 팀 요약 탭 줄에서 첫 번째 팀 (0번은 🏢 사무실)
+    await page.getByRole("tablist", { name: "팀 요약" }).getByRole("tab").nth(1).click();
+  }
+}
+
+async function capture(browser, base, o, data, log) {
+  const errors = [];
+  const saved = [];
+  const phone = o.width <= 500;
+  for (const screen of o.screens) {
+    const ctx = await browser.newContext({
+      viewport: { width: o.width, height: o.height },
+      deviceScaleFactor: o.scale,
+      isMobile: phone,
+      hasTouch: phone,
+      colorScheme: o.theme === "dark" ? "dark" : "light",
+    });
+    const page = await ctx.newPage();
+    page.on("pageerror", (e) => errors.push(`[${screen}] ${e.message}`));
+    await ctx.route("**/api/**", (route) => {
+      const cmd = new URL(route.request().url()).pathname.replace(/^\/api\//, "");
+      const args = JSON.parse(route.request().postData() || "{}");
+      // 실제 백엔드처럼 Err는 400과 한국어 문장으로 돌려준다 (transport.call이 Error로 바꾼다)
+      try {
+        const shown = { ...data, install: INSTALL_ISSUES[screen] };
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fakeApi(cmd, args, cmd === "install_check" ? shown : data) ?? null) });
+      } catch (e) {
+        route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify(e.message) });
+      }
+    });
+    // --perf: 앱의 이벤트 소켓을 가짜 백엔드가 받는다 (스냅샷을 실제 앱과 같은 길로 보낸다)
+    let ws = null;
+    if (o.perf) {
+      await page.addInitScript(PERF_INIT);
+      await page.routeWebSocket(/\/api\/events/, (w) => (ws = w));
+    }
+    await page.goto(base, { waitUntil: "domcontentloaded" });
+    // 팀 목록이 가짜 데이터로 채워질 때까지 기다린다 (앱이 시작하면서 불러온다)
+    await page.waitForFunction((n) => !!window.__app && Object.keys(window.__app.getState().teams).length >= n, Object.keys(data.teams).length, { timeout: 30000 });
+    // 새 창을 여는 화면은 그 창을 돌려준다: 그 창을 찍는다
+    const shown = (await openScreen(page, screen, o, data)) ?? page;
+    shown.on("pageerror", (e) => shown !== page && errors.push(`[${screen}] ${e.message}`));
+    await shown.waitForTimeout(o.wait);
+    if (o.perf) {
+      if (!ws) throw new Error("앱이 이벤트 소켓을 열지 않았어요");
+      const rows = await runPerf(page, ws, o, data, log);
+      const file = path.join(o.out, `perf-${o.name || o.scenario}-${screen}-${o.width}.json`);
+      fs.writeFileSync(file, JSON.stringify(rows, null, 2));
+      saved.push(file);
+    }
+
+    const stem = `${o.name || o.scenario}-${screen}-${o.width}-${o.theme}`;
+    for (let i = 0; i < o.frames; i++) {
+      if (i > 0) await shown.waitForTimeout(o.interval);
+      // 백엔드 연결 배지("다시 연결 중…")는 가짜 데이터라 항상 뜬다. 화면에서만 가린다.
+      // React가 만든 노드는 지우지 않는다: 지우면 그 앞에 새 창(고양이 메뉴 등)을 넣을 때 insertBefore 오류로 화면 전체가 하얘진다
+      await shown.evaluate(() => document.querySelectorAll('[role="status"]').forEach((el) => el.textContent?.includes("다시 연결") && (el.style.display = "none")));
+      const suffix = o.frames > 1 ? `-${String(i + 1).padStart(2, "0")}` : "";
+      const file = path.join(o.out, `${stem}${suffix}.png`);
+      await shown.screenshot({ path: file, animations: "allow", timeout: 60000 });
+      saved.push(file);
+    }
+    log(`✓ ${screen}: ${o.frames}장`);
+    await ctx.close();
+  }
+  return { saved, errors };
+}
+
+async function main() {
+  const o = parseArgs(process.argv.slice(2));
+  if (o.help) return console.log(HELP);
+  if (o.list) {
+    console.log("시나리오:");
+    for (const s of SCENARIO_NAMES()) console.log(`  ${s}`);
+    console.log("\n화면:");
+    for (const [k, v] of Object.entries(SCREENS)) console.log(`  ${k.padEnd(9)} ${v}`);
+    return;
+  }
+  validate(o);
+  const data = buildScenario(o.scenario);
+  fs.mkdirSync(o.out, { recursive: true });
+
+  const port = await freePort();
+  const log = (m) => console.log(m);
+  let server;
+  let browser;
+  let stopping = false;
+  const cleanup = async () => {
+    if (stopping) return;
+    stopping = true;
+    await browser?.close().catch(() => {});
+    await server?.close().catch(() => {});
+  };
+  process.on("SIGINT", () => void cleanup().then(() => process.exit(130)));
+  process.on("SIGTERM", () => void cleanup().then(() => process.exit(143)));
+
+  try {
+    server = await createServer({
+      root: ROOT,
+      configFile: path.join(ROOT, "vite.config.ts"),
+      logLevel: "error",
+      clearScreen: false,
+      server: { host: "127.0.0.1", port, strictPort: true, hmr: false },
+    });
+    await server.listen();
+    const base = `http://127.0.0.1:${port}/`;
+    browser = await launchBrowser();
+    const { saved, errors } = await capture(browser, base, o, data, log);
+    console.log(`\n저장 ${saved.length}장:`);
+    for (const f of saved) console.log(`  ${f}`);
+    if (errors.length) {
+      console.log(`\n⚠ 화면에서 오류 ${errors.length}건:`);
+      for (const e of errors.slice(0, 10)) console.log(`  ${e}`);
+    }
+  } finally {
+    await cleanup();
+  }
+}
+
+main().then(
+  () => process.exit(0),
+  (e) => {
+    console.error(`화면 캡처 실패: ${e.message}`);
+    process.exit(1);
+  },
+);
