@@ -5,8 +5,8 @@ import { useApp } from "../store";
 import { api, type GachaInfo } from "../lib/api";
 import { EARN, RARITY_CLASS, SHOP, type ShopEntry } from "../lib/shop";
 import { COATS, type Coat } from "./critters/pixel/coats";
-import { EnhancePanel } from "./EnhancePanel";
-import { frameSize, strip } from "./critters/pixel/render";
+import { FH, FW, K } from "./critters/pixel/art";
+import { strip } from "./critters/pixel/render";
 import { ART_SIZE, shopArt } from "./shopArt";
 
 const spring = { type: "spring" as const, stiffness: 320, damping: 30 };
@@ -30,30 +30,19 @@ function ItemPicture({ e }: { e: ShopEntry }) {
 }
 
 /** 사무실과 같은 도트 고양이가 앉은 모습. silhouette면 털색 없이 회색 그림자 (아직 못 얻은 고양이) */
-export function CatPicture({ coat, silhouette = false, level = 0 }: { coat: Coat; silhouette?: boolean; level?: number }) {
-  // 그림 한 칸은 강화 단계만큼 클 수 있다(frameSize). 발은 칸 아래쪽에 맞추고, 칸보다 크면 줄여서 다 보여준다. 그림자 모양은 흰 고양이로 통일
-  const lv = silhouette ? 0 : level;
-  const url = strip(silhouette ? COATS[0] : coat, "look", [1], "plain", lv);
-  const { fw, fh } = frameSize(lv);
-  const fit = Math.min(1, 56 / fw, 56 / fh);
+export function CatPicture({ coat, silhouette = false }: { coat: Coat; silhouette?: boolean }) {
+  // 그림 한 칸(FW·K × FH·K)에서 위쪽 빈 곳(감정 표시 자리)은 잘라내고 보여준다. 그림자 모양은 흰 고양이로 통일
+  const url = strip(silhouette ? COATS[0] : coat, "look", [1], "plain");
   return (
     <span aria-hidden="true" className="relative block size-14 shrink-0 overflow-hidden rounded-[12px]" style={{ background: "var(--chip)" }}>
       <img
         src={url}
-        width={fw}
-        height={fh}
+        width={FW * K}
+        height={FH * K}
         alt=""
         draggable={false}
-        className="absolute max-w-none"
-        style={{
-          left: (56 - fw) / 2,
-          top: 49 - fh,
-          transform: fit < 1 ? `scale(${fit})` : undefined,
-          transformOrigin: "50% 100%",
-          imageRendering: "pixelated",
-          filter: silhouette ? "brightness(0) invert(0.5)" : undefined,
-          opacity: silhouette ? 0.35 : 1,
-        }}
+        className="absolute top-[-7px] left-[4px] max-w-none"
+        style={{ imageRendering: "pixelated", filter: silhouette ? "brightness(0) invert(0.5)" : undefined, opacity: silhouette ? 0.35 : 1 }}
       />
     </span>
   );
@@ -153,9 +142,7 @@ export function ShopSheet() {
   const startGacha = useApp((s) => s.startGacha);
   const releaseGacha = useApp((s) => s.releaseGacha);
   const reduce = useReducedMotion();
-  const [tab, setTab] = useState<"cat" | "enhance" | "item" | "earn">("cat");
-  /** 강화는 12종을 다 모아야 열린다 */
-  const enhanceLocked = !COATS.every((c) => owned.includes(`cat:${c.id}`));
+  const [tab, setTab] = useState<"cat" | "item" | "earn">("cat");
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<GachaInfo | null>(null);
@@ -282,7 +269,6 @@ export function ShopSheet() {
               {(
                 [
                   ["cat", "고양이"],
-                  ["enhance", enhanceLocked ? "강화 🔒" : "강화"],
                   ["item", "소품"],
                   ["earn", "츄르 받는 법"],
                 ] as const
@@ -291,7 +277,6 @@ export function ShopSheet() {
                   key={k}
                   role="tab"
                   aria-selected={tab === k}
-                  aria-label={k === "enhance" && enhanceLocked ? "강화 (잠김)" : undefined}
                   onClick={() => setTab(k)}
                   className="min-h-9 rounded-full px-4 text-[12.5px] font-medium"
                   style={tab === k ? { background: "var(--navy)", color: "var(--me-fg)" } : { border: "1px solid var(--line)" }}
@@ -393,8 +378,6 @@ export function ShopSheet() {
                   </ul>
                 </div>
               </div>
-            ) : tab === "enhance" ? (
-              <EnhancePanel />
             ) : tab === "earn" ? (
               <EarnGuide />
             ) : (

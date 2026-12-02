@@ -7,9 +7,9 @@ import { plainAction } from "./lib/plainAction";
 import { inOffice } from "./lib/crew";
 import { workNews } from "./lib/workNews";
 import { api, LOGIN_REQUIRED, type AlertKind, type Account, type Batch, type PresetName, type Project, type Provider, type TeamConfig, type TeamSnapshot, type Usage } from "./lib/api";
-import { catName, setCatNames, setChosenCoats, setEnhanceLevels, setOwnedCoats } from "./components/critters/pixel/coats";
+import { catName, setCatNames, setChosenCoats, setOwnedCoats } from "./components/critters/pixel/coats";
 import { DEFAULT_OWNED } from "./lib/shop";
-import type { ChuruReward, Enhanced, GachaPulled, Prefs } from "./lib/api";
+import type { ChuruReward, GachaPulled, Prefs } from "./lib/api";
 
 /**
  * 뽑기 연출 중에는 잔액·보유 물건·사무실 털색 반영을 미룬다 (결과가 연출보다 먼저 새지 않게).
@@ -96,15 +96,6 @@ interface AppState {
   /** 지어 준 고양이 이름 (Prefs.catNames) */
   catNames: Record<string, string>;
   setCatName(member: string, name: string | null): Promise<void>;
-  /** 고양이 강화 단계 (털색 id → 0~20, Prefs.enhance). 연출이 끝날 때까지 미뤄진다 */
-  enhance: Record<string, number>;
-  /**
-   * 고양이 강화 1회 요청 (츄르 차감·성공/실패/파괴는 뒷단이 정한다). 결과 반영은 `releaseEnhance()` 전까지 미룬다.
-   * 실패(잔액 부족 등)면 바로 풀리고 이유를 돌려준다.
-   */
-  startEnhance(coat: string): Promise<{ ok: true; res: Enhanced } | { ok: false; reason: string }>;
-  /** 강화 연출이 끝났을 때(또는 닫았을 때) 미뤄 둔 반영을 한다 */
-  releaseEnhance(): void;
   /** the 상점 sheet is open */
   shopOpen: boolean;
   /** rewards waiting to flash beside the 츄르 balance ("+20 출석"), oldest first */
@@ -251,16 +242,10 @@ export const useApp = create<AppState>((set, get) => {
     setChosenCoats(coats);
     const catNames = p.catNames ?? {};
     setCatNames(catNames);
-    const enhance = p.enhance ?? {};
-    setEnhanceLevels(enhance);
-    // a new coat renames, repaints or re-levels teammates: every screen showing them draws again
+    // a new coat renames and repaints teammates: every screen showing them draws again
     set((s) => {
-      const same =
-        owned.join() === s.owned.join() &&
-        JSON.stringify(coats) === JSON.stringify(s.coats) &&
-        JSON.stringify(catNames) === JSON.stringify(s.catNames) &&
-        JSON.stringify(enhance) === JSON.stringify(s.enhance);
-      return { churu: p.churu ?? 0, owned, coats, catNames, enhance, ...(same ? {} : { teams: Object.fromEntries(Object.entries(s.teams).map(([id, t]) => [id, tagTeam(t)])) }) };
+      const same = owned.join() === s.owned.join() && JSON.stringify(coats) === JSON.stringify(s.coats) && JSON.stringify(catNames) === JSON.stringify(s.catNames);
+      return { churu: p.churu ?? 0, owned, coats, catNames, ...(same ? {} : { teams: Object.fromEntries(Object.entries(s.teams).map(([id, t]) => [id, tagTeam(t)])) }) };
     });
   };
   const releaseGacha = () => {
@@ -301,22 +286,7 @@ export const useApp = create<AppState>((set, get) => {
     owned: [...DEFAULT_OWNED],
     coats: {},
     catNames: {},
-    enhance: {},
     shopOpen: false,
-    startEnhance: async (coat: string) => {
-      holding = true;
-      try {
-        const res = await api.enhanceCat(coat);
-        // 연출 중이면 미룬다. 이미 풀렸다면(연출을 닫은 뒤 도착) 바로 반영한다
-        if (holding) held = res.prefs;
-        else applyPrefs(res.prefs);
-        return { ok: true, res };
-      } catch (e) {
-        releaseGacha();
-        return { ok: false, reason: msg(e) };
-      }
-    },
-    releaseEnhance: () => releaseGacha(),
 
     setCoat: guard(async (member: string, coat: string | null) => applyPrefs(await api.setCoat(member, coat))),
     setCatName: guard(async (member: string, name: string | null) => applyPrefs(await api.setCatName(member, name))),
