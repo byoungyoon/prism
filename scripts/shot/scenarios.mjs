@@ -429,6 +429,12 @@ const SCENARIOS = {
   },
 
   // 고양이 뽑기 시연 (fresh 사무실 위에): gacha = 츄르 넉넉, 새 고양이가 나옴 / gacha-dup = 같은 고양이가 나옴 / gacha-legend = 레전더리(샴)가 나옴 / gacha-poor = 츄르 부족
+  // PPTX 모드: 데모팀의 적용 대기 카드(T-21)가 발표 자료(.pptx)를 가지고 있다 (미리보기 화면용)
+  pptx: (now) => {
+    const d = SCENARIOS.history(now);
+    d.results["T-21"].live = [{ path: "shots/fixtures/발표자료.pptx", size: 52340 }];
+    return d;
+  },
   "gacha": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:calico" }),
   "gacha-dup": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:grey" }),
   "gacha-legend": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:siamese" }),

@@ -130,6 +130,9 @@ pub struct Settings {
     /// let members do safe things (reading, building, local commits…) without asking anyone
     #[serde(default = "yes")]
     pub auto_allow_safe: bool,
+    /// 작업 모드 (앱 전체): "default" | "pptx". 그 밖의 값은 "default"로 본다
+    #[serde(default = "default_work_mode")]
+    pub work_mode: String,
     /// 츄르 잔액 (토큰 TOKENS_PER_CHURU개당 1개씩 쌓인다)
     #[serde(default)]
     pub churu: u64,
@@ -174,6 +177,19 @@ fn default_owned() -> Vec<String> {
     vec!["cat:white".into()]
 }
 
+fn default_work_mode() -> String {
+    "default".into()
+}
+
+/// The work modes: "default" | "pptx". Any other text counts as "default".
+pub fn normalize_work_mode(mode: &str) -> &'static str {
+    if mode == "pptx" {
+        "pptx"
+    } else {
+        "default"
+    }
+}
+
 /// 토큰 12,500개당 츄르 1개. 토큰 = input + output + cache_write (cache_read는 뺀다).
 /// 이 컴퓨터 최근 4주 주간 평균 약 2,990만 토큰(입력+출력+캐시생성, 캐시읽기 제외)
 /// → 4주 약 1억 1,960만 토큰 ≈ 약 4,800츄르(25,000개당 1개)로 처음 정했고, 이후 받는 양을 2배(약 9,600츄르)로 늘림.
@@ -193,6 +209,7 @@ impl Default for Settings {
             work_alert: true,
             alert_primed: false,
             auto_allow_safe: true,
+            work_mode: default_work_mode(),
             churu: 0,
             owned: default_owned(),
             coats: BTreeMap::new(),
@@ -619,6 +636,24 @@ impl Projects {
         self.prefs.lock().unwrap().auto_allow_safe
     }
 
+    /// The work mode now: "default" or "pptx".
+    pub fn work_mode(&self) -> String {
+        normalize_work_mode(&self.prefs.lock().unwrap().work_mode).to_string()
+    }
+
+    /// Save the work mode. Returns whether it changed.
+    pub fn set_work_mode(&self, mode: &str) -> bool {
+        let new = normalize_work_mode(mode);
+        let changed = {
+            let mut p = self.prefs.lock().unwrap();
+            let changed = p.work_mode != new;
+            p.work_mode = new.to_string();
+            changed
+        };
+        self.save_prefs();
+        changed
+    }
+
     /// Remember which teams are clocked in (for "지난번 팀 다시 출근").
     pub fn set_last_teams(&self, ids: Vec<String>) {
         {
@@ -989,6 +1024,24 @@ pub fn prefs_set_auto_allow_safe(projects: State<'_, Projects>, on: bool) -> Set
     projects.prefs.lock().unwrap().auto_allow_safe = on;
     projects.save_prefs();
     projects.prefs.lock().unwrap().clone()
+}
+
+/// 작업 모드 읽기 ("default" | "pptx").
+#[tauri::command]
+pub fn get_work_mode(projects: State<'_, Projects>) -> String {
+    projects.work_mode()
+}
+
+/// 작업 모드 바꾸기. 바뀌었으면 진행 중이 아닌 총괄은 새 대화로 이어서 새 도구·안내문을 받는다.
+#[tauri::command]
+pub fn set_work_mode(app: AppHandle, projects: State<'_, Projects>, mode: String) -> String {
+    let changed = projects.set_work_mode(&mode);
+    if changed {
+        if let Some(teams) = app.try_state::<std::sync::Arc<crate::team::TeamManager>>() {
+            teams.work_mode_changed();
+        }
+    }
+    projects.work_mode()
 }
 
 #[tauri::command]
@@ -1619,4 +1672,33 @@ mod create_tests {
         eprintln!("AFTER  make {:.0} ms, screen stalled {:.1} ms", avg(&after, 0), avg(&after, 1));
         let _ = std::fs::remove_dir_all(&root);
     }
+}
+
+#[cfg(test)]
+mod work_mode_tests {
+    use super::*;
+
+    #[test]
+    fn only_pptx_is_pptx_everything_else_is_default() {
+        assert_eq!(normalize_work_mode("pptx"), "pptx");
+        assert_eq!(normalize_work_mode("default"), "default");
+        assert_eq!(normalize_work_mode(""), "default");
+        assert_eq!(normalize_work_mode("PPTX"), "default");
+        assert_eq!(normalize_work_mode("docs"), "default");
+    }
+
+    #[test]
+    fn a_saved_file_without_the_field_reads_as_default() {
+        let s: Settings = serde_json::from_str(r#"{"root":null}"#).unwrap();
+        assert_eq!(s.work_mode, "default");
+        assert_eq!(Settings::default().work_mode, "default");
+    }
+}
+
+/// 저장 창에서 사용자가 고른 경로에 파일을 쓴다 (데스크톱 전용, 원격에는 열지 않는다).
+#[tauri::command]
+pub fn file_write_bytes(path: String, b64: String) -> Result<(), String> {
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+        .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| format!("파일을 저장하지 못했어요: {e}"))
 }

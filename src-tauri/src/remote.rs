@@ -322,6 +322,8 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "project_create" => ok(p::project_create(app.clone(), arg(&a, "name")?).await?),
         "project_touch" => ok(p::project_touch(projects(), arg(&a, "id")?)?),
         "prefs_get" => ok(p::prefs_get(projects())),
+        "get_work_mode" => ok(p::get_work_mode(projects())),
+        "set_work_mode" => ok(p::set_work_mode(app.clone(), projects(), arg(&a, "mode")?)),
         "reward_attend" => ok(p::reward_attend(app.clone(), projects())),
         "reward_pet" => ok(p::reward_pet(app.clone(), projects())),
         // 츄르 쓰기: 상점·뽑기와 고양이 이름·털색. 바뀐 값은 "prefs" 이벤트로 Mac과 모든 기기에 간다
