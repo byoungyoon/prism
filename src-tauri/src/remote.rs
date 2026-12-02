@@ -323,7 +323,7 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "project_touch" => ok(p::project_touch(projects(), arg(&a, "id")?)?),
         "prefs_get" => ok(p::prefs_get(projects())),
         "get_work_mode" => ok(p::get_work_mode(projects())),
-        "set_work_mode" => ok(p::set_work_mode(app.clone(), projects(), arg(&a, "mode")?)),
+        "set_work_mode" => ok(p::set_work_mode(projects(), arg(&a, "mode")?)),
         "reward_attend" => ok(p::reward_attend(app.clone(), projects())),
         "reward_pet" => ok(p::reward_pet(app.clone(), projects())),
         // 츄르 쓰기: 상점·뽑기와 고양이 이름·털색. 바뀐 값은 "prefs" 이벤트로 Mac과 모든 기기에 간다
@@ -349,6 +349,7 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "usage_get" => ok(t::usage_get(teams())),
         "usage_refresh" => ok(t::usage_refresh(app.clone()).await),
         "lead_send" => ok(t::lead_send(teams(), arg(&a, "projectId")?, arg(&a, "text")?)?),
+        "deck_send" => ok(t::deck_send(teams(), arg(&a, "projectId")?, arg(&a, "text")?)?),
         "team_branches" => ok(t::team_branches(app.clone(), arg(&a, "projectId")?).await?),
         "team_set_branch" => ok(t::team_set_branch(app.clone(), arg(&a, "projectId")?, arg(&a, "branch")?, arg(&a, "create")?).await?),
         "team_storage" => ok(t::team_storage(app.clone(), arg(&a, "projectId")?).await?),

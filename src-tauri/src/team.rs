@@ -2054,6 +2054,8 @@ struct Team {
     agents: Vec<Agent>,
     tasks: Vec<Task>,
     chat: Vec<ChatMsg>,
+    /// the PPTX tab's own conversation with its AI (`DECK_ID`), kept apart from the 총괄's
+    deck_chat: Vec<ChatMsg>,
     events: Vec<LogEvent>,
     next_task: u32,
     next_msg: u64,
@@ -2086,6 +2088,10 @@ pub struct TeamSnapshot {
     pub agents: Vec<Agent>,
     pub tasks: Vec<Task>,
     pub chat: Vec<ChatMsg>,
+    /// the PPTX tab's conversation (recent part), apart from the 총괄's `chat`
+    pub deck_chat: Vec<ChatMsg>,
+    /// the PPTX tab's AI, if it ever started (not in `agents`: it isn't one of the team on screen)
+    pub deck: Option<Agent>,
     pub events: Vec<LogEvent>,
     pub cost_usd: f64,
     /// tokens used: today's totals, and per card (filled in by `TeamManager::with_usage`)
@@ -2104,6 +2110,8 @@ struct SavedTeam {
     agents: Vec<Agent>,
     tasks: Vec<Task>,
     chat: Vec<ChatMsg>,
+    #[serde(default)]
+    deck_chat: Vec<ChatMsg>,
     events: Vec<LogEvent>,
     next_task: u32,
     next_msg: u64,
@@ -2224,7 +2232,7 @@ fn work_dir(team: &mut Team, role: &str, task: Option<&Task>, parent: Option<&st
             }
             Ok((path.to_string_lossy().into_owned(), Some(branch)))
         }
-        _ if role == "lead" => Ok((team.cwd.clone(), team.branch.clone())),
+        _ if role == "lead" || role == DECK_ID => Ok((team.cwd.clone(), team.branch.clone())),
         _ => Ok((parent_cwd, None)),
     }
 }
@@ -2572,6 +2580,15 @@ const NOTES_KEEP: usize = 20;
 
 /// The 총괄's reply: a 'report' entry when the turn was started by workers' reports (tagged with
 /// their cards), otherwise a plain 'lead' line.
+/// The PPTX tab's AI: its id and role. It works alone on `발표자료.pptx` in the 총괄 folder, with its
+/// own session and conversation (`Team::deck_chat`), so the 총괄's team talk never mixes with it.
+pub const DECK_ID: &str = "deck";
+
+/// A member as the screens get it (its `limit_wait` filled in).
+fn shown_agent(a: &Agent) -> Agent {
+    Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }
+}
+
 fn say_reply(team: &mut Team, report: Option<Vec<String>>, text: String) {
     let kind = if report.is_some() { "report" } else { "lead" };
     let id = team.say(kind, text, None);
@@ -2832,6 +2849,16 @@ impl Team {
         self.trim_history();
         self.next_msg
     }
+    /// A line in the PPTX tab's own conversation ("me" | "lead"), apart from the 총괄's chat.
+    fn say_deck(&mut self, kind: &str, text: String) -> u64 {
+        self.next_msg += 1;
+        self.deck_chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids: vec![], at: now_ms(), escalation: None, permission: None, batch: vec![] });
+        if self.deck_chat.len() > CHAT_KEEP + TRIM_SLACK {
+            let cut = self.deck_chat.len() - CHAT_KEEP;
+            self.archived.extend(self.deck_chat.drain(..cut).map(Archived::Chat));
+        }
+        self.next_msg
+    }
     /// Keep a long-running team light: past `CHAT_KEEP` messages and `DONE_TASKS_KEEP` finished
     /// cards, the oldest move to `archived` (appended to the history file on the next save).
     /// Questions still waiting, open cards and cards the kept conversation or members refer to stay.
@@ -2894,9 +2921,11 @@ impl Team {
             branch: self.branch.clone(),
             home: self.home.clone(),
             team: self.project.team.clone(),
-            agents: self.agents.iter().map(|a| Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }).collect(),
+            agents: self.agents.iter().filter(|a| a.role != DECK_ID).map(shown_agent).collect(),
             tasks: snapshot_tasks(&self.tasks, &chat),
             chat,
+            deck_chat: self.deck_chat[self.deck_chat.len().saturating_sub(SNAPSHOT_CHAT)..].to_vec(),
+            deck: self.agent(DECK_ID).map(shown_agent),
             events: self.events.iter().take(SNAPSHOT_EVENTS).cloned().collect(),
             cost_usd: self.cost(),
             usage: Default::default(),
@@ -2978,6 +3007,7 @@ impl TeamManager {
                     agents: t.agents.clone(),
                     tasks: t.tasks.clone(),
                     chat: t.chat.clone(),
+                    deck_chat: t.deck_chat.clone(),
                     events: t.events.clone(),
                     next_task: t.next_task,
                     next_msg: t.next_msg,
@@ -3053,6 +3083,7 @@ impl TeamManager {
                     agents,
                     tasks,
                     chat: saved.chat,
+                    deck_chat: saved.deck_chat,
                     events: saved.events,
                     next_task: saved.next_task,
                     next_msg: saved.next_msg,
@@ -3209,6 +3240,7 @@ impl TeamManager {
             agents: vec![],
             tasks: vec![],
             chat: vec![],
+            deck_chat: vec![],
             events: vec![],
             next_task: 0,
             next_msg: 0,
@@ -3282,7 +3314,7 @@ impl TeamManager {
         // the 총괄 works wherever the team works (a moved one starts a fresh conversation there)
         if team.cwd != was {
             let cwd = team.cwd.clone();
-            for a in team.agents.iter_mut().filter(|a| a.role == "lead") {
+            for a in team.agents.iter_mut().filter(|a| a.role == "lead" || a.role == DECK_ID) {
                 a.cwd = cwd.clone();
                 a.branch = None;
             }
@@ -3438,12 +3470,13 @@ impl TeamManager {
     fn spawn_agent(&self, team: &mut Team, role: &str, task_id: Option<String>, parent: Option<String>) -> Result<String, String> {
         let cfg = team.project.team.clone();
         let role_cfg = match role {
-            "lead" => &cfg.lead,
+            "lead" | DECK_ID => &cfg.lead,
             "mgr" => &cfg.managers,
             _ => &cfg.workers,
         };
         let (id, name, model) = match role {
             "lead" => ("lead".to_string(), "총괄".to_string(), cfg.lead.model.clone()),
+            DECK_ID => (DECK_ID.to_string(), "PPTX".to_string(), cfg.lead.model.clone()),
             "mgr" => {
                 let letter = (b'A' + team.next_mgr % 26) as char;
                 team.next_mgr += 1;
@@ -3478,7 +3511,7 @@ impl TeamManager {
             kind: role_cfg.agent.clone(),
             model,
             effort: role_cfg.effort.clone(),
-            status: if role == "lead" { "wait".into() } else { "work".into() },
+            status: if role == "lead" || role == DECK_ID { "wait".into() } else { "work".into() },
             task_id,
             parent_id: parent,
             pty_id: None,
@@ -3552,10 +3585,8 @@ impl TeamManager {
             (Some(home), Some(work)) if a.role == "lead" => Some((home, work)),
             _ => None,
         };
-        // the app-wide work mode ("default" | "pptx"): PPTX makes the 총괄 work alone on the deck (no team,
-        // so no workers' folders to read) and gives everyone the design tools
+        // the app-wide work mode ("default" | "pptx"): PPTX gives everyone the design tools
         let work_mode = self.app.try_state::<Projects>().map(|p| p.work_mode()).unwrap_or_else(|| "default".into());
-        let pptx = work_mode == "pptx";
         let system = prompts::system(&prompts::Scope {
             role: &a.role,
             can_use_managers: cfg.managers.max > 0,
@@ -3563,9 +3594,8 @@ impl TeamManager {
             task_id: task.as_ref().map(|t| t.id.as_str()).unwrap_or("?"),
             knowledge: (&shared_notes, &team_notes),
             workspace,
-            workers_dir: (reads_workers && !pptx).then_some(workers_dir_s.as_str()),
+            workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
             run: &team.run,
-            pptx,
         });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh
@@ -3889,12 +3919,12 @@ impl TeamManager {
                 // (For the 총괄 the mark alone matters: it shows "멈추고 다시" and fails a 묶음 지시.)
                 if error {
                     let why = format!("오류로 일이 멈췄어요: {}", short(result.as_deref().unwrap_or("알 수 없는 오류"), 200));
-                    let broke = team.agent(aid).is_some_and(|a| a.role == "lead" || crate::faults::on_open_work(a, &team.tasks).is_some() && a.status != "block");
+                    let broke = team.agent(aid).is_some_and(|a| a.role == "lead" || a.role == DECK_ID || crate::faults::on_open_work(a, &team.tasks).is_some() && a.status != "block");
                     if broke {
                         if let Some(a) = team.agent_mut(aid) {
                             a.stuck = Some(why);
                         }
-                        if role != "lead" {
+                        if role != "lead" && role != DECK_ID {
                             self.queue_fault(pid, aid);
                         }
                     }
@@ -3915,8 +3945,11 @@ impl TeamManager {
                     // a turn spent only on a teammate's permission request ends with "—": nothing to tell the user
                     // (the model sometimes answers with another lone mark, so that turn drops any punctuation-only reply)
                     let bare = text.trim().chars().count() <= 2 && !text.chars().any(char::is_alphanumeric);
-                    if role == "lead" && (error || (!matches!(text.trim(), "—" | "-" | "–") && !(permission_turn && bare))) {
+                    let worth_saying = error || (!matches!(text.trim(), "—" | "-" | "–") && !(permission_turn && bare));
+                    if role == "lead" && worth_saying {
                         say_reply(team, report, text.trim().to_string());
+                    } else if role == DECK_ID && worth_saying {
+                        team.say_deck("lead", text.trim().to_string());
                     } else if error {
                         let name = team.name_of(aid);
                         team.log(format!("{name}: {}", short(&text, 120)), Some("block"));
@@ -3989,7 +4022,7 @@ impl TeamManager {
             }
         }
         // a 팀장·작업자 whose card is over just finished: no "unexpectedly stopped" note
-        let over = team.agent(aid).is_some_and(|a| a.role != "lead" && card_over(a, &team.tasks));
+        let over = team.agent(aid).is_some_and(|a| a.role != "lead" && a.role != DECK_ID && card_over(a, &team.tasks));
         if let Some(a) = team.agent_mut(aid) {
             if over && a.status != "off" {
                 a.status = "done".into();
@@ -4006,10 +4039,13 @@ impl TeamManager {
                 };
                 // (a failed turn just before may already say why: keep that)
                 a.stuck.get_or_insert_with(|| format!("{name}이(가) 예상치 못하게 꺼졌어요"));
-                let lead = a.role == "lead";
+                let role = a.role.clone();
                 team.log(note, Some("block"));
-                if lead {
-                    team.say("lead", format!("문제가 생겨 멈췄어요: {name} 프로그램이 꺼졌어요. 아래 '멈추고 다시'를 누르면 하던 대화를 이어서 다시 시작해요."), None);
+                let say = format!("문제가 생겨 멈췄어요: {name} 프로그램이 꺼졌어요. 아래 '멈추고 다시'를 누르면 하던 대화를 이어서 다시 시작해요.");
+                if role == "lead" {
+                    team.say("lead", say, None);
+                } else if role == DECK_ID {
+                    team.say_deck("lead", say);
                 } else {
                     self.queue_fault(pid, aid);
                 }
@@ -4185,25 +4221,6 @@ impl TeamManager {
     /// "총괄 대화 새로 시작": the 총괄 writes a short hand-over memo, then its session ends and a new one
     /// (same folder and branch) starts with that memo and the card list as its first message. Cards,
     /// workers and their folders stay; the chat history stays on screen with a divider.
-    /// The work mode was switched. A 총괄 that is at work on its team gets a new conversation, the same way
-    /// the 새 대화 button does it, so it picks up the new tools and instructions. One that is busy keeps its
-    /// conversation (it gets the change the next time it starts); teams without a running 총괄 are untouched.
-    pub fn work_mode_changed(&self) {
-        let pids: Vec<String> = self.teams.lock().unwrap().keys().cloned().collect();
-        for pid in pids {
-            let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/lead"));
-            if !alive {
-                continue;
-            }
-            let mut teams = self.teams.lock().unwrap();
-            if let Some(team) = teams.get_mut(&pid) {
-                if let Err(e) = self.start_renew(team, false) {
-                    team.log(format!("작업 모드를 바꿨지만 총괄을 새로 시작하지 못했다: {e}"), None);
-                }
-            }
-        }
-    }
-
     pub fn lead_renew(&self, pid: &str) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
@@ -4434,6 +4451,42 @@ impl TeamManager {
         Ok(())
     }
 
+    /// A message for the PPTX tab's AI (its own conversation, never the 총괄's). It starts with the
+    /// team's first message to it, and comes back with its saved session when it was off (app restarted,
+    /// team clocked out and in), so the deck conversation carries on.
+    pub fn deck_send(&self, pid: &str, text: String) -> Result<(), String> {
+        let mut teams = self.teams.lock().unwrap();
+        let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
+        if !team.agent("lead").is_some_and(|a| a.status != "off" && a.status != "done") {
+            return Err("팀이 출근한 뒤에 말할 수 있어요.".into());
+        }
+        team.say_deck("me", text.clone());
+        let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/{DECK_ID}"));
+        let started = if alive {
+            Ok(())
+        } else if let Some(a) = team.agent(DECK_ID).cloned() {
+            let resume = (!a.session_id.is_empty()).then_some(a.session_id.clone());
+            self.launch_agent(team, DECK_ID, resume).or_else(|_| self.launch_agent(team, DECK_ID, None))
+        } else {
+            self.spawn_agent(team, DECK_ID, None, None).map(|_| ())
+        };
+        let sent = match started {
+            Ok(()) => self.inject(team, DECK_ID, text),
+            Err(e) => {
+                team.log(format!("PPTX AI를 시작하지 못했다: {e}"), Some("block"));
+                false
+            }
+        };
+        if !sent {
+            if let Some(a) = team.agent_mut(DECK_ID) {
+                a.stuck = Some("PPTX AI가 응답할 수 없는 상태예요".into());
+            }
+            team.say_deck("lead", "문제가 생겨 멈췄어요: PPTX AI가 지금 메시지를 받을 수 없는 상태예요. 아래 '멈추고 다시'를 눌러 다시 시작해 주세요.".into());
+        }
+        self.emit(team);
+        Ok(())
+    }
+
     pub fn answer_escalation(&self, pid: &str, msg_id: u64, answer: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("no team")?;
@@ -4635,25 +4688,28 @@ impl TeamManager {
         let mut teams = self.teams.lock().unwrap();
         for team in teams.values_mut() {
             let pid = team.project.id.clone();
-            let stalled: Vec<(String, String, bool)> = team
+            let stalled: Vec<(String, String, String)> = team
                 .agents
                 .iter()
                 .filter(|a| a.status == "work" && a.stuck.is_none() && running.contains(&format!("{pid}/{}", a.id)))
                 .filter(|a| now.saturating_sub(a.last_active.max(a.status_since)) > STALL_AFTER_MS)
                 // a long command, a request waiting on the user, or its members' results: waiting, not silent
                 .filter(|a| !crate::faults::waiting_legitimately(a, &team.tasks, &team.chat, now))
-                .map(|a| (a.id.clone(), a.name.clone(), a.role == "lead"))
+                .map(|a| (a.id.clone(), a.name.clone(), a.role.clone()))
                 .collect();
             if stalled.is_empty() {
                 continue;
             }
-            for (aid, name, lead) in stalled {
+            for (aid, name, role) in stalled {
                 let mins = STALL_AFTER_MS / 60_000;
                 if let Some(a) = team.agent_mut(&aid) {
                     a.stuck = Some(format!("{mins}분째 응답이 없어요"));
                 }
-                if lead {
-                    team.say("lead", format!("응답이 없어요: {mins}분째 아무 소식이 없어요. 오래 걸리는 작업일 수도 있지만, 멈춘 것 같으면 아래 '멈추고 다시'를 눌러 주세요."), None);
+                let say = format!("응답이 없어요: {mins}분째 아무 소식이 없어요. 오래 걸리는 작업일 수도 있지만, 멈춘 것 같으면 아래 '멈추고 다시'를 눌러 주세요.");
+                if role == "lead" {
+                    team.say("lead", say, None);
+                } else if role == DECK_ID {
+                    team.say_deck("lead", say);
                 } else {
                     team.log(format!("{name}이(가) {mins}분째 응답이 없다."), Some("block"));
                 }
@@ -5299,6 +5355,8 @@ impl TeamManager {
                     }
                     if agent.role == "lead" {
                         say_reply(team, report, text.trim().to_string());
+                    } else if agent.role == DECK_ID {
+                        team.say_deck("lead", text.trim().to_string());
                     }
                 }
             }
@@ -5333,25 +5391,11 @@ impl TeamManager {
     // ── MCP ───────────────────────────────────────────
 
     pub fn tools_for(&self, pid: &str, aid: &str) -> Vec<Value> {
-        let pptx = self.pptx_mode();
         let teams = self.teams.lock().unwrap();
         let role = teams.get(pid).and_then(|t| t.agent(aid)).map(|a| a.role.clone()).unwrap_or_default();
         let can_mgr = teams.get(pid).map(|t| t.project.team.managers.max > 0).unwrap_or(false);
         drop(teams);
-        Self::tools_in_mode(&role, can_mgr, pptx)
-    }
-
-    /// The app-wide work mode is PPTX (one 총괄 edits the deck alone).
-    fn pptx_mode(&self) -> bool {
-        self.app.try_state::<Projects>().is_some_and(|p| p.work_mode() == "pptx")
-    }
-
-    /// `prism_tools` as one role sees it in the given work mode: in PPTX the 총괄 has no team to manage.
-    fn tools_in_mode(role: &str, can_mgr: bool, pptx: bool) -> Vec<Value> {
-        Self::prism_tools(role, can_mgr)
-            .into_iter()
-            .filter(|t| !pptx_blocks_tool(role, pptx, t["name"].as_str().unwrap_or_default()))
-            .collect()
+        Self::prism_tools(&role, can_mgr)
     }
 
     /// The prism tools one role sees ("lead" | "mgr" | "worker"); nothing else is listed to it.
@@ -5433,6 +5477,8 @@ impl TeamManager {
             "lead" => vec![delegate, list, message, complete, restart, decide, approve],
             "mgr" => vec![delegate, list, message, complete, restart, report, progress, escalate, decide, approve],
             "worker" => vec![report, progress, escalate, approve],
+            // the PPTX tab's AI: no team to manage, nothing to report — only its permission requests
+            DECK_ID => vec![approve],
             _ => vec![],
         }
     }
@@ -5445,11 +5491,10 @@ impl TeamManager {
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
                 .unwrap_or_default()
         };
-        let pptx = self.pptx_mode();
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 없습니다")?;
         let me = team.agent(aid).cloned().ok_or("알 수 없는 에이전트")?;
-        if pptx_blocks_tool(&me.role, pptx, tool) {
+        if deck_blocks_tool(&me.role, tool) {
             return Err(PPTX_NO_TEAM.into());
         }
 
@@ -6214,6 +6259,11 @@ pub fn lead_send(teams: Teams<'_>, project_id: String, text: String) -> Result<(
 }
 
 #[tauri::command]
+pub fn deck_send(teams: Teams<'_>, project_id: String, text: String) -> Result<(), String> {
+    teams.deck_send(&project_id, text)
+}
+
+#[tauri::command]
 pub async fn lead_renew(app: AppHandle, project_id: String) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Arc<TeamManager>>().lead_renew(&project_id)).await.map_err(|e| e.to_string())?
 }
@@ -6871,16 +6921,13 @@ pub fn task_engine_files(teams: Teams<'_>, project_id: String, task_id: String, 
     Ok(engine_files_of(spot.worktree.as_deref(), &exts))
 }
 
-/// The team tools the PPTX 총괄 doesn't have: it makes the deck itself, with no subtasks or members.
-/// Permission handling (approve, decide_permission) stays.
-const PPTX_TEAM_TOOLS: &[&str] = &["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent"];
-
-/// The refusal when the PPTX 총괄 calls a team tool anyway.
+/// The refusal when the PPTX tab's AI calls a team tool anyway.
 const PPTX_NO_TEAM: &str = "PPTX 모드에서는 쓸 수 없어요. 발표 자료는 혼자 직접 만들어요.";
 
-/// Whether a member is refused a tool in the PPTX work mode (only the 총괄 has its tools cut).
-fn pptx_blocks_tool(role: &str, pptx: bool, tool: &str) -> bool {
-    pptx && role == "lead" && PPTX_TEAM_TOOLS.contains(&tool)
+/// Whether a member is refused a prism tool: the PPTX tab's AI has no team, cards or reports — it
+/// only asks for permission (`approve`).
+fn deck_blocks_tool(role: &str, tool: &str) -> bool {
+    role == DECK_ID && tool != "approve"
 }
 
 /// Whether a member gets the design tools (figcraft·deckcraft). In the PPTX work mode every member does;
@@ -6893,7 +6940,7 @@ fn wants_design_tools(
     folder_has_engine_files: impl FnOnce() -> bool,
     team_has_design: impl FnOnce() -> bool,
 ) -> bool {
-    if work_mode == "pptx" {
+    if work_mode == "pptx" || role == DECK_ID {
         return true;
     }
     match role {
@@ -7812,6 +7859,7 @@ mod windows_path_tests {
             agents: vec![agent],
             tasks: vec![],
             chat: vec![],
+            deck_chat: vec![],
             events: vec![],
             next_task: 0,
             next_msg: 0,
@@ -8020,6 +8068,7 @@ mod history_tests {
             agents: vec![],
             tasks: vec![],
             chat: vec![],
+            deck_chat: vec![],
             events: vec![],
             next_task: 0,
             next_msg: 0,
@@ -8139,41 +8188,32 @@ mod history_tests {
 
 #[cfg(test)]
 mod work_mode_tests {
-    use super::{pptx_blocks_tool, wants_design_tools, PPTX_NO_TEAM, TeamManager};
+    use super::{deck_blocks_tool, wants_design_tools, TeamManager, DECK_ID, PPTX_NO_TEAM};
 
-    fn names(role: &str, can_mgr: bool, pptx: bool) -> Vec<String> {
-        TeamManager::tools_in_mode(role, can_mgr, pptx).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
-    }
-
-    #[test]
-    fn pptx_lead_sees_no_team_tools_but_keeps_permissions() {
-        let lead = names("lead", true, true);
-        for gone in ["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent"] {
-            assert!(!lead.iter().any(|n| n == gone), "{gone} should be hidden in PPTX mode, got {lead:?}");
-        }
-        assert!(lead.iter().any(|n| n == "decide_permission"));
-        assert!(lead.iter().any(|n| n == "approve"));
-    }
-
-    #[test]
-    fn default_mode_and_other_roles_keep_their_tools() {
-        assert!(names("lead", true, false).iter().any(|n| n == "delegate"));
-        assert_eq!(names("lead", true, false), names_full("lead", true));
-        assert_eq!(names("mgr", true, true), names_full("mgr", true));
-        assert_eq!(names("worker", true, true), names_full("worker", true));
-    }
-
-    fn names_full(role: &str, can_mgr: bool) -> Vec<String> {
+    fn names(role: &str, can_mgr: bool) -> Vec<String> {
         TeamManager::prism_tools(role, can_mgr).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     }
 
     #[test]
-    fn pptx_refuses_team_tool_calls_from_the_lead_only() {
-        assert!(pptx_blocks_tool("lead", true, "delegate"));
-        assert!(pptx_blocks_tool("lead", true, "restart_agent"));
-        assert!(!pptx_blocks_tool("lead", true, "decide_permission"));
-        assert!(!pptx_blocks_tool("lead", false, "delegate"));
-        assert!(!pptx_blocks_tool("mgr", true, "delegate"));
+    fn the_deck_ai_sees_only_the_permission_tool() {
+        assert_eq!(names(DECK_ID, true), ["approve"]);
+    }
+
+    #[test]
+    fn the_lead_keeps_its_team_tools() {
+        let lead = names("lead", true);
+        for keep in ["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent", "decide_permission", "approve"] {
+            assert!(lead.iter().any(|n| n == keep), "{keep} missing: {lead:?}");
+        }
+    }
+
+    #[test]
+    fn the_deck_ai_is_refused_team_tool_calls() {
+        assert!(deck_blocks_tool(DECK_ID, "delegate"));
+        assert!(deck_blocks_tool(DECK_ID, "report"));
+        assert!(!deck_blocks_tool(DECK_ID, "approve"));
+        assert!(!deck_blocks_tool("lead", "delegate"));
+        assert!(!deck_blocks_tool("mgr", "delegate"));
         assert!(PPTX_NO_TEAM.contains("PPTX 모드에서는 쓸 수 없어요"));
     }
 
@@ -8182,6 +8222,11 @@ mod work_mode_tests {
         for role in ["lead", "mgr", "worker"] {
             assert!(wants_design_tools("pptx", role, false, || false, || false), "{role}");
         }
+    }
+
+    #[test]
+    fn the_deck_ai_always_has_the_design_tools() {
+        assert!(wants_design_tools("default", DECK_ID, false, || false, || false));
     }
 
     #[test]

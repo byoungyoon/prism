@@ -106,7 +106,6 @@ export function DeckRegion({ frame, on, onOff }: { frame: RefObject<HTMLIFrameEl
     const lead = pid ? s.teams[pid]?.agents.find((a) => a.role === "lead") : undefined;
     return !!lead && lead.status !== "off";
   });
-  const sendToLead = useApp((s) => s.sendToLead);
   const setError = useApp((s) => s.setError);
   const overlay = useRef<HTMLDivElement>(null);
   const start = useRef<{ x: number; y: number } | null>(null);
@@ -182,7 +181,7 @@ export function DeckRegion({ frame, on, onOff }: { frame: RefObject<HTMLIFrameEl
     const w = frame.current?.contentWindow;
     if (!order || !picked || !pid || !w || !overlay.current) return;
     if (!live) {
-      setError("총괄이 출근해 있어야 보낼 수 있어요");
+      setError("팀이 출근해 있어야 보낼 수 있어요");
       return;
     }
     setSending(true);
@@ -219,7 +218,8 @@ export function DeckRegion({ frame, on, onOff }: { frame: RefObject<HTMLIFrameEl
         const path = await api.attachBlob(pid, `선택영역-슬라이드${g.index + 1}-${Date.now()}.png`, png).catch(() => null);
         if (path) body += `${ATTACH_MARK}${path}`;
       }
-      await sendToLead(body, pid);
+      // the PPTX tab's own conversation, not the 총괄's
+      await api.sendToDeck(pid, body);
       clear();
       onOff();
     } catch (e) {
