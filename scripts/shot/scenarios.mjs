@@ -433,6 +433,8 @@ const SCENARIOS = {
   pptx: (now) => {
     const d = SCENARIOS.history(now);
     d.results["T-21"].live = [{ path: "shots/fixtures/발표자료.pptx", size: 52340 }];
+    // 미리보기는 총괄 폴더의 발표자료.pptx를 본다 (있는 파일이 없으면 빈 상태 문구가 뜬다)
+    d.leadFile = "shots/fixtures/발표자료.pptx";
     return d;
   },
   "gacha": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:calico" }),
