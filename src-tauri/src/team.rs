@@ -51,9 +51,15 @@ pub struct Agent {
     /// when it last showed any sign of life (thought, message, tool use) — tells "slow" from "stuck"
     #[serde(default)]
     pub last_active: u64,
-    /// when the tool it is running now started (none between tools): a long command is waiting, not silence
+    /// since when it has had a tool running (none between tools): a long command is waiting, not silence
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_since: Option<u64>,
+    /// the tools running now (ids from the engine); `tool_since` clears when the last one returns
+    #[serde(skip)]
+    pub tools_open: Vec<String>,
+    /// its `stuck` is a usage limit: a wait until it resets, not a breakdown (set for the screens)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limit_wait: bool,
     /// why it looks stuck (no sign of life for a long time, or its process ended unexpectedly) —
     /// the UI offers "멈추고 다시" while this is set
     #[serde(default)]
@@ -2873,7 +2879,7 @@ impl Team {
             branch: self.branch.clone(),
             home: self.home.clone(),
             team: self.project.team.clone(),
-            agents: self.agents.clone(),
+            agents: self.agents.iter().map(|a| Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }).collect(),
             tasks: snapshot_tasks(&self.tasks, &chat),
             chat,
             events: self.events.iter().take(SNAPSHOT_EVENTS).cloned().collect(),
@@ -3473,6 +3479,8 @@ impl TeamManager {
             thought: None,
             last_active: now,
             tool_since: None,
+            tools_open: vec![],
+            limit_wait: false,
             stuck: None,
             resume_as: None,
             context: 0,
@@ -3750,7 +3758,7 @@ impl TeamManager {
                 return;
             }
             Event::Text(ref t) => self.push_entry(pid, aid, "text", t.clone()),
-            Event::Tool { ref name, ref input } => {
+            Event::Tool { ref name, ref input, .. } => {
                 let payload = json!({ "tool_name": name, "tool_input": input });
                 if let Some(line) = describe_tool(&payload) {
                     self.push_entry(pid, aid, "tool", line);
@@ -3779,6 +3787,7 @@ impl TeamManager {
                 if let Some(a) = team.agent_mut(aid) {
                     a.thought = None;
                     a.tool_since = None;
+                    a.tools_open.clear();
                     a.last_active = now_ms();
                 }
             }
@@ -3787,31 +3796,38 @@ impl TeamManager {
                     // the end is what it's on now
                     let tail: String = t.chars().rev().take(240).collect::<Vec<_>>().into_iter().rev().collect();
                     a.thought = Some(tail);
-                    a.tool_since = None;
                     a.last_active = now_ms();
                 }
             }
             Event::Text(t) => {
                 if let Some(a) = team.agent_mut(aid) {
                     a.last_note = Some(short(&t, 200));
-                    a.tool_since = None;
                     a.last_active = now_ms();
                 }
             }
-            Event::ToolEnd => {
+            Event::ToolEnd { id } => {
                 if let Some(a) = team.agent_mut(aid) {
-                    a.tool_since = None;
+                    a.tools_open.retain(|t| *t != id);
+                    if a.tools_open.is_empty() {
+                        a.tool_since = None;
+                    }
                     a.last_active = now_ms();
                 }
             }
-            Event::Tool { name, input } => {
+            Event::Tool { name, input, id } => {
                 let payload = json!({ "tool_name": name, "tool_input": input });
+                if let (Some(id), Some(a)) = (id, team.agent_mut(aid)) {
+                    if a.tools_open.is_empty() {
+                        a.tool_since = Some(now_ms());
+                    }
+                    a.tools_open.push(id);
+                    a.last_active = now_ms();
+                }
                 if let (Some(act), Some(a)) = (Activity::of(&payload), team.agent_mut(aid)) {
                     if a.status != "block" {
                         a.status = "work".into();
                     }
                     a.activity.push(act);
-                    a.tool_since = Some(now_ms());
                     a.last_active = now_ms();
                     if a.activity.len() > 8 {
                         a.activity.remove(0);
@@ -3842,6 +3858,7 @@ impl TeamManager {
                 if let Some(a) = team.agent_mut(aid) {
                     a.thought = None;
                     a.tool_since = None;
+                    a.tools_open.clear();
                     a.last_active = now_ms();
                     if let Some(c) = cost {
                         a.cost_usd = c;
@@ -4588,7 +4605,7 @@ impl TeamManager {
                 .filter(|a| a.status == "work" && a.stuck.is_none() && running.contains(&format!("{pid}/{}", a.id)))
                 .filter(|a| now.saturating_sub(a.last_active.max(a.status_since)) > STALL_AFTER_MS)
                 // a long command, a request waiting on the user, or its members' results: waiting, not silent
-                .filter(|a| a.role == "lead" || !crate::faults::waiting_legitimately(a, &team.tasks, &team.chat, now))
+                .filter(|a| !crate::faults::waiting_legitimately(a, &team.tasks, &team.chat, now))
                 .map(|a| (a.id.clone(), a.name.clone(), a.role == "lead"))
                 .collect();
             if stalled.is_empty() {
@@ -7080,6 +7097,8 @@ mod restart_tests {
             thought: None,
             last_active: 0,
             tool_since: None,
+            tools_open: vec![],
+            limit_wait: false,
             stuck: None,
             resume_as: None,
             context: 0,
@@ -7703,6 +7722,8 @@ mod handover_tests {
             thought: None,
             last_active: 0,
             tool_since: None,
+            tools_open: vec![],
+            limit_wait: false,
             stuck: None,
             resume_as: None,
             context,
