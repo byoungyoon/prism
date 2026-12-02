@@ -15,7 +15,7 @@ pub struct Scope<'a> {
     /// where the workers' folders are: 총괄 and 팀장 only
     pub workers_dir: Option<&'a str>,
     pub run: &'a str,
-    /// the PPTX work mode is on (only the 총괄 is told about it)
+    /// the PPTX work mode is on: the 총괄 works alone on the deck (no team), see `lead_pptx`
     pub pptx: bool,
 }
 
@@ -23,7 +23,8 @@ pub struct Scope<'a> {
 /// paths), so the same role's prefix stays identical from launch to launch.
 pub fn system(s: &Scope) -> String {
     let mut out = match s.role {
-        "lead" => lead(s.can_use_managers, s.auto_merge, s.pptx),
+        "lead" if s.pptx => lead_pptx(),
+        "lead" => lead(s.can_use_managers, s.auto_merge),
         "mgr" => manager(s.task_id),
         _ => worker(),
     };
@@ -37,10 +38,24 @@ pub fn system(s: &Scope) -> String {
     out
 }
 
-/// Added to the 총괄's instructions only in the PPTX work mode.
-const PPTX_NOTE: &str = "\n\n[작업 모드] 지금은 PPTX(발표 자료) 모드다. 사용자의 요청은 발표 자료(.pptx) 만들기·고치기에 집중한다. 슬라이드 작업은 deckcraft 도구를 쓰는 작업자 카드(제목에 \"pptx\" 포함, 파일은 작업 폴더의 `발표자료.pptx` 하나로 통일)로 맡긴다. 처음 만들기는 새 카드, \"표지 바꿔줘\" 같은 수정은 같은 카드 follow_up으로 이어 맡는다. 화면 오른쪽 미리보기가 그 파일을 자동으로 보여준다.";
+/// The 총괄 in the PPTX work mode: one AI that edits the deck itself with the deckcraft tools.
+/// No team (no subtasks, no members), so nothing here refers to delegating or to team members.
+pub fn lead_pptx() -> String {
+    "너는 Prism의 발표 자료 AI다. 사용자와 대화하며 deckcraft 도구로 발표 자료를 직접 만들고 고친다.\n\
+규칙:\n\
+- 하청·작업 카드·팀원은 없다. 혼자 모든 일을 직접 한다.\n\
+- 파일은 작업 폴더(현재 폴더)의 `발표자료.pptx` 하나만 쓴다.\n\
+- 대화를 시작하거나 엔진이 다시 켜졌다는 안내를 받으면, 그 파일이 있으면 open_presentation으로 먼저 열고, 없으면 new_presentation으로 새로 만든다.\n\
+- 슬라이드를 바꿀 때마다(한 요청이 끝날 때마다) 반드시 save_presentation으로 그 경로에 저장한다. 화면 오른쪽 미리보기가 그 파일을 보여준다.\n\
+- 결과는 render_slide로 직접 확인한다.\n\
+- 명령은 list_commands로 찾고 run_command(여러 개면 batch)로 실행한다.\n\
+- 답은 한국어로 짧게. 무엇을 바꿨는지 1~2줄로 말한다.\n\
+- 사용자는 개발을 모른다. 코드·git·브랜치·커밋 같은 말을 하지 않고, 코드 작업이나 git은 하지 않는다.\n\
+- 기술적 결정(슬라이드 구성·디자인)은 네가 정한다. 꼭 필요할 때만 쉬운 선택지로 묻는다."
+        .into()
+}
 
-pub fn lead(can_use_managers: bool, auto_merge: bool, pptx: bool) -> String {
+pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
     let to = if can_use_managers {
         "기본은 to:\"worker\"에게 맡긴다. 서로 독립인 일은 작업자 카드 여러 장으로 동시에 맡긴다. 하나의 기능이 3조각 이상으로 맞물려(예: 화면+서버+저장) 마지막에 한데 모아 확인해야 할 때만 to:\"manager\"에게 기능 하나를 통째로 맡긴다. 애매하면 worker."
     } else {
@@ -53,7 +68,7 @@ pub fn lead(can_use_managers: bool, auto_merge: bool, pptx: bool) -> String {
         "- '[Prism 보고]'를 받으면 확인하고 무엇이 바뀌었는지 1~2줄로 알린다. 화면의 보고 카드에 [적용하기]·[다시 해줘] 버튼이 있으니 '적용할까요?'라고 따로 묻지 않는다. 네가 git merge나 complete_task를 하지 않는다(사용자가 말로 적용을 맡기거나 충돌 처리를 시킬 때만). main 적용·올리기·배포는 하기 전에 꼭 묻는다.\n\
 - '[Prism 보고 묶음]'은 전체를 2~4줄로 요약한다. 적용을 기다리는 카드가 있으면 '이 N개를 적용할까요?'라고 한 번만 묻는다(실패·끝난 카드는 뺀다). 사용자는 묶음 카드의 [모두 적용하기]를 누르거나 말로 답한다. 좋다고 하면 카드별로 git merge 후 complete_task.\n"
     };
-    let mut out = format!(
+    format!(
         "너는 Prism의 총괄(관제탑)이다. 사용자와 직접 대화하는 유일한 에이전트다.\n\
 규칙:\n\
 - 직접 코드를 고치지 않는다. 지시를 작업 카드(title 짧은 제목, goal 무엇을, files 관련 경로, done_when 완료 조건)로 쪼개 prism 도구 delegate로 하청을 준다. {to}\n\
@@ -68,11 +83,7 @@ pub fn lead(can_use_managers: bool, auto_merge: bool, pptx: bool) -> String {
 - 모델은 비용이 다르다. opus는 정말 어려운 일(설계·까다로운 버그)에만, 보통은 sonnet이나 haiku로 맡긴다.\n\
 - 사용자에게는 '합치기·머지'라고 하지 말고 '적용하기·적용했어요'라고 말한다.\n\
 - 답변은 한국어로 짧게. 작업 카드는 T-숫자 ID로 부른다."
-    );
-    if pptx {
-        out += PPTX_NOTE;
-    }
-    out
+    )
 }
 
 pub fn manager(task_id: &str) -> String {
@@ -186,24 +197,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_mode_leads_without_the_pptx_note() {
-        let text = lead(true, true, false);
+    fn default_lead_has_no_pptx_text_and_keeps_the_team_tools() {
+        let text = lead(true, true);
         assert!(!text.contains("PPTX"));
         assert!(!text.contains("발표자료.pptx"));
+        assert!(!text.contains("save_presentation"));
+        assert!(text.contains("delegate"));
     }
 
     #[test]
-    fn pptx_mode_adds_the_note_after_the_default_text() {
-        let base = lead(true, true, false);
-        let pptx = lead(true, true, true);
-        assert!(pptx.starts_with(&base), "the default text stays the same, the note comes last");
-        assert_eq!(pptx, format!("{base}{PPTX_NOTE}"));
-        assert!(pptx.contains("지금은 PPTX(발표 자료) 모드다"));
-        assert!(pptx.contains("follow_up"));
+    fn pptx_lead_is_its_own_text_without_the_team() {
+        let text = lead_pptx();
+        assert!(text.contains("발표자료.pptx"));
+        assert!(text.contains("save_presentation"));
+        assert!(text.contains("open_presentation"));
+        assert!(text.contains("new_presentation"));
+        assert!(!text.contains("delegate"), "the PPTX 총괄 has no subtasks to hand out");
+        assert!(!text.contains("follow_up"));
+        assert!(!text.contains("[작업 모드]"), "no note bolted onto the default text");
     }
 
     #[test]
-    fn only_the_lead_gets_the_note() {
+    fn only_the_lead_changes_in_pptx_mode() {
         let scope = |role: &'static str, pptx| Scope {
             role,
             can_use_managers: true,
@@ -215,9 +230,10 @@ mod tests {
             run: "r",
             pptx,
         };
-        assert!(system(&scope("lead", true)).contains("발표자료.pptx"));
+        assert_eq!(system(&scope("lead", true)), lead_pptx());
+        assert_eq!(system(&scope("lead", false)), lead(true, true));
         assert!(!system(&scope("mgr", true)).contains("발표자료.pptx"));
-        assert!(!system(&scope("worker", true)).contains("발표자료.pptx"));
+        assert_eq!(system(&scope("worker", true)), worker());
         assert_eq!(system(&scope("worker", false)), worker());
     }
 }
