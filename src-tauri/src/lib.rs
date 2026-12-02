@@ -277,6 +277,7 @@ pub fn run() {
             projects::prefs_get,
             projects::get_work_mode,
             projects::set_work_mode,
+            projects::file_write_bytes,
             projects::prefs_set,
             projects::prefs_set_auto_resume,
             projects::prefs_set_confirm_quit,

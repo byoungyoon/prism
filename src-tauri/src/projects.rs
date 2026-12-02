@@ -1694,3 +1694,11 @@ mod work_mode_tests {
         assert_eq!(Settings::default().work_mode, "default");
     }
 }
+
+/// 저장 창에서 사용자가 고른 경로에 파일을 쓴다 (데스크톱 전용, 원격에는 열지 않는다).
+#[tauri::command]
+pub fn file_write_bytes(path: String, b64: String) -> Result<(), String> {
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+        .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
+    std::fs::write(&path, bytes).map_err(|e| format!("파일을 저장하지 못했어요: {e}"))
+}
