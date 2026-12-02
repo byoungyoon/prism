@@ -78,8 +78,8 @@ const SCREENS = {
   "name-menu": "이름을 바꾼 고양이를 다시 우클릭한 모습 ('원래 이름으로')",
   "name-long": "너무 긴 이름을 적고 Enter를 눌렀을 때",
   "name-hold": "터치로 고양이를 길게 눌러 메뉴를 띄운 모습",
-  "mode-menu": "맨 위 '모드' 버튼을 눌러 작업 모드 목록을 연 모습 (폭 390이면 아래에서 올라오는 시트)",
-  "pptx-mode": "PPTX 모드: 모드 목록에서 PPTX를 고른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 미리보기 오른쪽; -s pptx)",
+  "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
+  "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 미리보기 오른쪽; -s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
   "account-end": "계정 화면을 맨 아래까지 내린 모습",
@@ -613,14 +613,13 @@ async function openScreen(page, screen, o, data) {
     if (screen === "chat") await phoneTab("총괄").click();
   }
   if (screen === "mode-menu" || screen === "pptx-mode") {
-    // 맨 위 '모드' 버튼으로 작업 모드 목록을 연다 (폭 820 이하에서는 아래 시트)
-    await page.getByRole("button", { name: /^모드 / }).click();
-    const list = page.getByRole("menu", { name: "작업 모드" });
-    await list.waitFor();
+    // 맨 위 작업 모드 탭 (기본 · PPTX)
+    const tabs = page.getByRole("tablist", { name: "작업 모드" });
+    await tabs.waitFor();
     if (screen === "pptx-mode") {
-      await list.getByRole("menuitemradio", { name: /PPTX/ }).click();
+      await tabs.getByRole("tab", { name: /PPTX/ }).click();
       // 폭이 좁으면 미리보기 탭으로 간 뒤에 기다린다 (그 전엔 영역이 숨어 있다)
-      if (narrow) await page.getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
+      if (narrow) await page.getByRole("tabpanel", { name: "PPTX 탭" }).getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
       await page.getByRole("region", { name: "발표 자료 미리보기" }).waitFor({ timeout: 5000 });
     }
   }
