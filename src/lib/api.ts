@@ -58,6 +58,21 @@ export interface StorageInfo {
   reclaimableBytes: number;
 }
 
+/** one kept version of 발표자료.pptx */
+export interface DeckVersion {
+  id: string;
+  /** bytes */
+  size: number;
+  /** when this version was made (ms since 1970) */
+  at: number;
+}
+
+/** kept versions of 발표자료.pptx, newest first: back = 한 단계 전으로 targets, forward = 다시 앞으로 targets */
+export interface DeckHistory {
+  back: DeckVersion[];
+  forward: DeckVersion[];
+}
+
 export interface CleanupReport {
   removed: number;
   freedBytes: number;
@@ -578,6 +593,12 @@ export const api = {
   leadFileBytes: (projectId: string, path: string) => call<{ b64: string; stamp: string }>("lead_file_bytes", { projectId, path }),
   /** "mtimeNs:size" | "git:<sha>" | "missing" (the 총괄 folder's file) */
   leadFileStamp: (projectId: string, path: string) => call<string>("lead_file_stamp", { projectId, path }),
+  /** kept earlier versions of the 총괄 folder's 발표자료.pptx (saved automatically on every settled change, up to 20 per side), newest first */
+  deckHistory: (projectId: string) => call<DeckHistory>("deck_history_list", { projectId }),
+  /** 한 단계 전으로: the deck becomes back[0]; the deck as it was goes to forward. Fails with a plain message when there is nothing to go back to */
+  deckUndo: (projectId: string) => call<DeckHistory>("deck_undo", { projectId }),
+  /** 다시 앞으로: undoes a deckUndo (the deck becomes forward[0]). A new change after an undo moves forward into back */
+  deckRedo: (projectId: string) => call<DeckHistory>("deck_redo", { projectId }),
   /** one order to several teams: the batch keeps track of them and makes a summary when all are done */
   batchCreate: (projectIds: string[], text: string) => call<Batch>("batch_create", { projectIds, text }),
   batchList: () => call<Batch[]>("batch_list"),
