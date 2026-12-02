@@ -275,7 +275,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       return;
     }
     const slide = slides[f.index];
-    const hit = hitTop(slide, p.x, p.y);
+    // 영역 지정: any drag on a slide picks a region (it never moves a shape)
+    const hit = regionMode ? null : hitTop(slide, p.x, p.y);
     if (!hit) {
       // empty frame: marquee select on this slide
       const base = e.shiftKey && selection.slide === f.index ? selection.ids : [];

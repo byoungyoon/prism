@@ -27,8 +27,8 @@ export interface Guide {
 
 export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 8;
-/** gap between slide frames on the board: 48 px at 100% */
-export const FRAME_GAP = 48 * EMU_PX;
+/** gap between slide frames on the board: 120 px at 100% (the frame name above each slide stays clear when zoomed out) */
+export const FRAME_GAP = 120 * EMU_PX;
 /** how close (screen px) an edge must be to snap */
 export const SNAP_PX = 6;
 /** the smallest a shape may get: 1 px */

@@ -81,6 +81,7 @@ const SCREENS = {
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
+  "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
   "account-end": "계정 화면을 맨 아래까지 내린 모습",
@@ -613,23 +614,36 @@ async function openScreen(page, screen, o, data) {
     if (screen === "board") await phoneTab("보드").click();
     if (screen === "chat") await phoneTab("총괄").click();
   }
-  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region") {
+  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor") {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
     await tabs.waitFor();
-    if (screen === "pptx-mode" || screen === "pptx-region") {
+    if (screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor") {
       await tabs.getByRole("tab", { name: /PPTX/ }).click();
       // 폭이 좁으면 미리보기 탭으로 간 뒤에 기다린다 (그 전엔 영역이 숨어 있다)
       if (narrow) await page.getByRole("tabpanel", { name: "PPTX 탭" }).getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
       await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
     }
+    if (screen === "pptx-cursor") {
+      // 가짜 커서 이벤트 (AgentCursors.__demoCursorEvent, 개발 서버에서 window에 붙는다)
+      await page.waitForFunction(() => typeof window.__demoCursorEvent === "function");
+      await page.waitForTimeout(400);
+      await page.evaluate(() => {
+        const projectId = window.__app.getState().projectId;
+        const ev = (agentId, name, input, tool) => ({ projectId, agentId, name, phase: "start", call: { engine: "deckcraft", tool, input } });
+        window.__demoCursorEvent(ev("w1", "W1", { index: 0, id: 4, fill: "#F5B301" }, "shape.set"));
+        window.__demoCursorEvent(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
+      });
+      await page.waitForTimeout(900);
+    }
     if (screen === "pptx-region") {
       // 미리보기가 준비돼야 '영역 지정' 버튼이 생긴다 (엔진이 설치돼 있어야 함)
       await page.getByRole("button", { name: "영역 지정" }).click({ timeout: 20000 });
       const box = await page.getByRole("region", { name: "발표 자료 편집" }).boundingBox();
-      await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.3);
+      // 맞춤 보기에서 슬라이드 1은 가운데 위쪽: 그 안에서 드래그한다
+      await page.mouse.move(box.x + box.width * 0.36, box.y + box.height * 0.24);
       await page.mouse.down();
-      await page.mouse.move(box.x + box.width * 0.55, box.y + box.height * 0.45, { steps: 6 });
+      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.36, { steps: 6 });
       await page.mouse.up();
       await page.getByRole("textbox", { name: "이 영역에 시킬 일" }).fill("여기 글씨 크게");
     }

@@ -24,7 +24,7 @@ const slide = (shapes) => ({ width: W, height: H, shapes });
 test("슬라이드 프레임은 세로로 간격을 두고 쌓인다", () => {
   const f = layoutFrames([{ width: W, height: H }, { width: W, height: H }]);
   assert.equal(f[0].y, 0);
-  assert.equal(f[1].y, H + 48 * 9525);
+  assert.equal(f[1].y, H + 120 * 9525);
   assert.equal(f[1].x, 0);
   assert.equal(f[1].index, 1);
 });
@@ -55,7 +55,7 @@ test("맞춤 보기는 모든 프레임을 가운데 두고 화면 안에 넣는
   const frames = layoutFrames([{ width: W, height: H }, { width: W, height: H }]);
   const v = fitView(frames, 1200, 800);
   const top = boardToScreen(v, 0, 0);
-  const bottom = boardToScreen(v, 0, 2 * H + 48 * 9525);
+  const bottom = boardToScreen(v, 0, 2 * H + 120 * 9525);
   assert.ok(top.y >= 0 && bottom.y <= 800);
   assert.ok(Math.abs((top.y + bottom.y) / 2 - 400) < 1);
 });
