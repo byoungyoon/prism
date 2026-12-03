@@ -163,14 +163,22 @@ pub fn resolve(program: &str) -> (String, Vec<String>) {
         }
     }
     #[cfg(unix)]
-    for dir in std::env::split_paths(&path) {
-        use std::os::unix::fs::PermissionsExt;
-        let cand = dir.join(program);
-        if cand.metadata().map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0).unwrap_or(false) {
-            return (cand.to_string_lossy().into_owned(), vec![]);
-        }
+    if let Some(found) = find_unix(std::env::split_paths(&path), program) {
+        return (found, vec![]);
     }
     (program.into(), vec![])
+}
+
+/// Unix lookup: the first executable `program` in `dirs`, as the path it was found at. A symlink
+/// (`~/.local/bin/claude` → `…/versions/<ver>`) is checked through to its target but kept as the
+/// link — never resolved — so the next lookup follows the link to whatever version it names now.
+/// A link whose target is gone (mid-update) is skipped.
+#[cfg(unix)]
+fn find_unix(dirs: impl Iterator<Item = PathBuf>, program: &str) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    dirs.map(|d| d.join(program))
+        .find(|c| c.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0))
+        .map(|c| c.to_string_lossy().into_owned())
 }
 
 pub fn which(program: &str) -> Option<String> {
@@ -538,6 +546,37 @@ pub fn ensure_claude_trust(dir: &str, config_dir: Option<&str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Claude Code's self-update moves `bin/claude` (a link) to a new version and deletes the old one.
+    #[cfg(unix)]
+    #[test]
+    fn unix_lookup_keeps_the_link_and_follows_an_update() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let root = std::env::temp_dir().join(format!("prism-which-{}", uuid::Uuid::new_v4()));
+        let (bin, versions) = (root.join("bin"), root.join("versions"));
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::create_dir_all(&versions).unwrap();
+        let make = |v: &str| {
+            let f = versions.join(v);
+            std::fs::write(&f, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+            f
+        };
+        let link = bin.join("claude");
+        let v1 = make("1.0.0");
+        symlink(&v1, &link).unwrap();
+        let find = || find_unix([bin.clone()].into_iter(), "claude");
+        // the link itself, not the version it points at
+        assert_eq!(find().as_deref(), Some(link.to_str().unwrap()));
+        // mid-update: link points at a deleted version → not found (not a stale path)
+        std::fs::remove_file(&v1).unwrap();
+        assert_eq!(find(), None);
+        let v2 = make("2.0.0");
+        std::fs::remove_file(&link).unwrap();
+        symlink(&v2, &link).unwrap();
+        assert_eq!(find().as_deref(), Some(link.to_str().unwrap()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn windows_lookup_prefers_exe_then_cmd_in_folder_order() {

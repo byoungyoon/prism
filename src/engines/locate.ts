@@ -45,7 +45,7 @@ function unwrap(call: EngineCall): { name: string; args: Rec } {
 }
 
 /** node or shape ids the call points at */
-function idsOf(args: Rec): number[] {
+export function idsOf(args: Rec): number[] {
   const out: number[] = [];
   for (const k of ["ids", "id", "parent", "node", "nodeId", "shape", "shapeId"]) {
     const v = args[k];
@@ -57,7 +57,7 @@ function idsOf(args: Rec): number[] {
   return out;
 }
 
-const slideOf = (args: Rec): number | undefined => num(args.index) ?? num(args.slide) ?? num(args.slideIndex);
+export const slideOf = (args: Rec): number | undefined => num(args.index) ?? num(args.slide) ?? num(args.slideIndex);
 
 // ── figcraft ──────────────────────────────────────────────────────────
 

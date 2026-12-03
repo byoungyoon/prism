@@ -1032,15 +1032,10 @@ pub fn get_work_mode(projects: State<'_, Projects>) -> String {
     projects.work_mode()
 }
 
-/// 작업 모드 바꾸기. 바뀌었으면 진행 중이 아닌 총괄은 새 대화로 이어서 새 도구·안내문을 받는다.
+/// 작업 모드 바꾸기. 총괄은 그대로다 (PPTX 탭은 따로 자기 AI와 대화한다).
 #[tauri::command]
-pub fn set_work_mode(app: AppHandle, projects: State<'_, Projects>, mode: String) -> String {
-    let changed = projects.set_work_mode(&mode);
-    if changed {
-        if let Some(teams) = app.try_state::<std::sync::Arc<crate::team::TeamManager>>() {
-            teams.work_mode_changed();
-        }
-    }
+pub fn set_work_mode(projects: State<'_, Projects>, mode: String) -> String {
+    projects.set_work_mode(&mode);
     projects.work_mode()
 }
 

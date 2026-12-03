@@ -5,8 +5,10 @@ mod clis;
 mod dashboard;
 mod engines;
 mod faults;
+mod fonts;
 mod install;
 mod launch;
+mod lead_watch;
 mod projects;
 mod prompts;
 mod pty;
@@ -62,6 +64,22 @@ fn ask_before_quit(app: &tauri::AppHandle, kind: &str) -> bool {
         let _ = app.emit("quit-ask", serde_json::json!({ "kind": kind, "working": working }));
     }
     ask
+}
+
+/// Finishes a main-window close that the web view held back (the PPTX tab writes its waiting save
+/// first; a web-view close listener makes Tauri leave the close to the page). The window goes
+/// unless the "working members" question applies; that question was already sent by the
+/// CloseRequested handler below, and its [끄기] closes again through here.
+#[tauri::command]
+fn main_window_close(app: tauri::AppHandle) {
+    let Some(teams) = app.try_state::<Arc<team::TeamManager>>() else { return };
+    let confirm_on = app.try_state::<projects::Projects>().map(|p| p.confirm_quit()).unwrap_or(true);
+    let ask = should_ask_quit(CONFIRMED.load(Ordering::SeqCst), PREPARED.load(Ordering::SeqCst), confirm_on, teams.working_count());
+    if !ask {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.destroy();
+        }
+    }
 }
 
 /// The user pressed [끄기] in the question: let the window close (or the app quit) go through.
@@ -278,6 +296,7 @@ pub fn run() {
             projects::get_work_mode,
             projects::set_work_mode,
             projects::file_write_bytes,
+            fonts::korean_fonts,
             projects::prefs_set,
             projects::prefs_set_auto_resume,
             projects::prefs_set_confirm_quit,
@@ -295,6 +314,7 @@ pub fn run() {
             projects::reward_pet,
             app_prepare_restart,
             app_quit_confirm,
+            main_window_close,
             shot_window::shots_open,
             install_check,
             install_fix,
@@ -321,6 +341,7 @@ pub fn run() {
             team::attach_bytes,
             team::team_get,
             team::lead_send,
+            team::deck_send,
             team::lead_renew,
             team::task_follow_up,
             team::team_branches,
@@ -341,7 +362,16 @@ pub fn run() {
             team::task_file_save,
             team::task_engine_files,
             team::lead_file_bytes,
+            team::lead_file_save,
             team::lead_file_stamp,
+            team::deck_history_list,
+            team::deck_undo,
+            team::deck_redo,
+            team::deck_draft_save,
+            team::deck_draft_load,
+            team::deck_draft_clear,
+            team::lead_file_watch,
+            team::lead_file_unwatch,
             team::agent_message,
             team::agent_set_model,
             team::agent_kill,

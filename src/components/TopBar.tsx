@@ -9,7 +9,7 @@ import { Book, Moon, PanelLeft, PanelRight, Phone, Plus, Sun } from "./icons";
 import { KnowledgeSheet } from "./KnowledgeSheet";
 import { ShopSheet } from "./ShopSheet";
 import { RemoteCard } from "./RemoteCard";
-import { ModeButton } from "../modes/ModeButton";
+import { ModeTabs } from "../modes/ModeTabs";
 import { useWorkMode } from "../modes/store";
 import { useShallow } from "zustand/react/shallow";
 
@@ -319,7 +319,7 @@ export function TopBar() {
   const account = topAccount(accounts);
   const hasProject = useApp((s) => !!s.projectId);
   const onHome = view.name === "home";
-  // PPTX 모드는 팀 없이 AI 하나와 일하니 팀 버튼과 작업 보드 칸을 두지 않는다
+  // PPTX 탭은 팀 없이 AI 하나와 일하니 팀 버튼·작업 보드 칸도, 츄르·지식도 두지 않는다
   const pptx = useWorkMode((s) => s.mode) === "pptx";
 
   // team things (preset, settings, clock-out, alerts) live in each 총괄's header now
@@ -335,14 +335,14 @@ export function TopBar() {
           <PanelLeft />
         </button>
       )}
+      <ModeTabs />
       {hasProject && !onHome && !pptx && <AddTeam />}
       {!onHome && !pptx && <ClockInAll />}
 
       <div data-tauri-drag-region className="flex-auto self-stretch" />
 
-      <ModeButton />
-      <ChurruButton />
-      <KnowledgeButton />
+      {!pptx && <ChurruButton />}
+      {!pptx && <KnowledgeButton />}
       {!isRemote && <PhoneAccess />}
       <UsageMeter />
       <button

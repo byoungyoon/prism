@@ -2054,6 +2054,8 @@ struct Team {
     agents: Vec<Agent>,
     tasks: Vec<Task>,
     chat: Vec<ChatMsg>,
+    /// the PPTX tab's own conversation with its AI (`DECK_ID`), kept apart from the 총괄's
+    deck_chat: Vec<ChatMsg>,
     events: Vec<LogEvent>,
     next_task: u32,
     next_msg: u64,
@@ -2086,6 +2088,10 @@ pub struct TeamSnapshot {
     pub agents: Vec<Agent>,
     pub tasks: Vec<Task>,
     pub chat: Vec<ChatMsg>,
+    /// the PPTX tab's conversation (recent part), apart from the 총괄's `chat`
+    pub deck_chat: Vec<ChatMsg>,
+    /// the PPTX tab's AI, if it ever started (not in `agents`: it isn't one of the team on screen)
+    pub deck: Option<Agent>,
     pub events: Vec<LogEvent>,
     pub cost_usd: f64,
     /// tokens used: today's totals, and per card (filled in by `TeamManager::with_usage`)
@@ -2104,6 +2110,8 @@ struct SavedTeam {
     agents: Vec<Agent>,
     tasks: Vec<Task>,
     chat: Vec<ChatMsg>,
+    #[serde(default)]
+    deck_chat: Vec<ChatMsg>,
     events: Vec<LogEvent>,
     next_task: u32,
     next_msg: u64,
@@ -2147,6 +2155,9 @@ pub struct TeamManager {
     /// "project/agent" that was sent a message (`deliver`) → when. Cleared by any sign of life from
     /// it; if none comes for `NO_REPLY_AFTER_MS`, the 총괄 is told (see `check_no_reply`)
     delivered: Mutex<HashMap<String, u64>>,
+    /// engine tool calls running now: tool id → the `engine://cursor` start event sent for it (its
+    /// end repeats it with `phase: "end"`)
+    cursor_calls: Mutex<HashMap<String, Value>>,
     /// launch number per "project/agent": events from an older process of the same member (one that
     /// was stopped and replaced) are dropped, so its late exit can't knock out the new one
     launches: Mutex<HashMap<String, u64>>,
@@ -2165,7 +2176,22 @@ pub struct TeamManager {
     missed: Mutex<HashMap<String, Vec<String>>>,
     /// facts for the 총괄 that need no answer (the user applied/undid a card): said with its next wake, not on their own
     notes: Mutex<HashMap<String, Vec<String>>>,
+    /// "project/card" whose member couldn't start because its CLI wasn't found (being updated) →
+    /// when that first happened. The card stays queued and is tried again (see `CLI_WAIT_MS`)
+    cli_waits: Mutex<HashMap<String, u64>>,
     watchdog: std::sync::Once,
+}
+
+/// How long a card waits for a missing CLI (one updating itself) before it fails.
+const CLI_WAIT_MS: u64 = 3 * 60_000;
+
+/// What the card shows while it waits for its CLI to come back.
+const CLI_WAIT_NOTE: &str = "AI 프로그램이 업데이트 중이에요. 잠시 뒤 다시 시도해요";
+
+/// A member couldn't start: keep its card queued and try again later (`true`), or fail it.
+/// Only a missing CLI is waited for, and only up to `CLI_WAIT_MS` from the first miss.
+fn keeps_waiting(err: &str, first_miss: Option<u64>, now: u64) -> bool {
+    crate::structured::cli_missing(err) && first_miss.is_none_or(|t| now.saturating_sub(t) < CLI_WAIT_MS)
 }
 
 /// What's said to a member that was mid-work when the app went away.
@@ -2209,7 +2235,7 @@ fn work_dir(team: &mut Team, role: &str, task: Option<&Task>, parent: Option<&st
             }
             Ok((path.to_string_lossy().into_owned(), Some(branch)))
         }
-        _ if role == "lead" => Ok((team.cwd.clone(), team.branch.clone())),
+        _ if role == "lead" || role == DECK_ID => Ok((team.cwd.clone(), team.branch.clone())),
         _ => Ok((parent_cwd, None)),
     }
 }
@@ -2557,6 +2583,15 @@ const NOTES_KEEP: usize = 20;
 
 /// The 총괄's reply: a 'report' entry when the turn was started by workers' reports (tagged with
 /// their cards), otherwise a plain 'lead' line.
+/// The PPTX tab's AI: its id and role. It works alone on `발표자료.pptx` in the 총괄 folder, with its
+/// own session and conversation (`Team::deck_chat`), so the 총괄's team talk never mixes with it.
+pub const DECK_ID: &str = "deck";
+
+/// A member as the screens get it (its `limit_wait` filled in).
+fn shown_agent(a: &Agent) -> Agent {
+    Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }
+}
+
 fn say_reply(team: &mut Team, report: Option<Vec<String>>, text: String) {
     let kind = if report.is_some() { "report" } else { "lead" };
     let id = team.say(kind, text, None);
@@ -2817,6 +2852,16 @@ impl Team {
         self.trim_history();
         self.next_msg
     }
+    /// A line in the PPTX tab's own conversation ("me" | "lead"), apart from the 총괄's chat.
+    fn say_deck(&mut self, kind: &str, text: String) -> u64 {
+        self.next_msg += 1;
+        self.deck_chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids: vec![], at: now_ms(), escalation: None, permission: None, batch: vec![] });
+        if self.deck_chat.len() > CHAT_KEEP + TRIM_SLACK {
+            let cut = self.deck_chat.len() - CHAT_KEEP;
+            self.archived.extend(self.deck_chat.drain(..cut).map(Archived::Chat));
+        }
+        self.next_msg
+    }
     /// Keep a long-running team light: past `CHAT_KEEP` messages and `DONE_TASKS_KEEP` finished
     /// cards, the oldest move to `archived` (appended to the history file on the next save).
     /// Questions still waiting, open cards and cards the kept conversation or members refer to stay.
@@ -2879,9 +2924,11 @@ impl Team {
             branch: self.branch.clone(),
             home: self.home.clone(),
             team: self.project.team.clone(),
-            agents: self.agents.iter().map(|a| Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }).collect(),
+            agents: self.agents.iter().filter(|a| a.role != DECK_ID).map(shown_agent).collect(),
             tasks: snapshot_tasks(&self.tasks, &chat),
             chat,
+            deck_chat: self.deck_chat[self.deck_chat.len().saturating_sub(SNAPSHOT_CHAT)..].to_vec(),
+            deck: self.agent(DECK_ID).map(shown_agent),
             events: self.events.iter().take(SNAPSHOT_EVENTS).cloned().collect(),
             cost_usd: self.cost(),
             usage: Default::default(),
@@ -2893,7 +2940,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -2963,6 +3010,7 @@ impl TeamManager {
                     agents: t.agents.clone(),
                     tasks: t.tasks.clone(),
                     chat: t.chat.clone(),
+                    deck_chat: t.deck_chat.clone(),
                     events: t.events.clone(),
                     next_task: t.next_task,
                     next_msg: t.next_msg,
@@ -3038,6 +3086,7 @@ impl TeamManager {
                     agents,
                     tasks,
                     chat: saved.chat,
+                    deck_chat: saved.deck_chat,
                     events: saved.events,
                     next_task: saved.next_task,
                     next_msg: saved.next_msg,
@@ -3194,6 +3243,7 @@ impl TeamManager {
             agents: vec![],
             tasks: vec![],
             chat: vec![],
+            deck_chat: vec![],
             events: vec![],
             next_task: 0,
             next_msg: 0,
@@ -3267,7 +3317,7 @@ impl TeamManager {
         // the 총괄 works wherever the team works (a moved one starts a fresh conversation there)
         if team.cwd != was {
             let cwd = team.cwd.clone();
-            for a in team.agents.iter_mut().filter(|a| a.role == "lead") {
+            for a in team.agents.iter_mut().filter(|a| a.role == "lead" || a.role == DECK_ID) {
                 a.cwd = cwd.clone();
                 a.branch = None;
             }
@@ -3423,12 +3473,13 @@ impl TeamManager {
     fn spawn_agent(&self, team: &mut Team, role: &str, task_id: Option<String>, parent: Option<String>) -> Result<String, String> {
         let cfg = team.project.team.clone();
         let role_cfg = match role {
-            "lead" => &cfg.lead,
+            "lead" | DECK_ID => &cfg.lead,
             "mgr" => &cfg.managers,
             _ => &cfg.workers,
         };
         let (id, name, model) = match role {
             "lead" => ("lead".to_string(), "총괄".to_string(), cfg.lead.model.clone()),
+            DECK_ID => (DECK_ID.to_string(), "PPTX".to_string(), cfg.lead.model.clone()),
             "mgr" => {
                 let letter = (b'A' + team.next_mgr % 26) as char;
                 team.next_mgr += 1;
@@ -3463,7 +3514,7 @@ impl TeamManager {
             kind: role_cfg.agent.clone(),
             model,
             effort: role_cfg.effort.clone(),
-            status: if role == "lead" { "wait".into() } else { "work".into() },
+            status: if role == "lead" || role == DECK_ID { "wait".into() } else { "work".into() },
             task_id,
             parent_id: parent,
             pty_id: None,
@@ -3537,10 +3588,8 @@ impl TeamManager {
             (Some(home), Some(work)) if a.role == "lead" => Some((home, work)),
             _ => None,
         };
-        // the app-wide work mode ("default" | "pptx"): PPTX makes the 총괄 work alone on the deck (no team,
-        // so no workers' folders to read) and gives everyone the design tools
+        // the app-wide work mode ("default" | "pptx"): PPTX gives everyone the design tools
         let work_mode = self.app.try_state::<Projects>().map(|p| p.work_mode()).unwrap_or_else(|| "default".into());
-        let pptx = work_mode == "pptx";
         let system = prompts::system(&prompts::Scope {
             role: &a.role,
             can_use_managers: cfg.managers.max > 0,
@@ -3548,9 +3597,8 @@ impl TeamManager {
             task_id: task.as_ref().map(|t| t.id.as_str()).unwrap_or("?"),
             knowledge: (&shared_notes, &team_notes),
             workspace,
-            workers_dir: (reads_workers && !pptx).then_some(workers_dir_s.as_str()),
+            workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
             run: &team.run,
-            pptx,
         });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh
@@ -3808,6 +3856,11 @@ impl TeamManager {
                 }
             }
             Event::ToolEnd { id } => {
+                if let Some(mut ev) = self.cursor_calls.lock().unwrap().remove(&id) {
+                    ev["phase"] = json!("end");
+                    ev["at"] = json!(now_ms());
+                    let _ = self.app.emit("engine://cursor", ev);
+                }
                 if let Some(a) = team.agent_mut(aid) {
                     a.tools_open.retain(|t| *t != id);
                     if a.tools_open.is_empty() {
@@ -3818,6 +3871,14 @@ impl TeamManager {
             }
             Event::Tool { name, input, id } => {
                 let payload = json!({ "tool_name": name, "tool_input": input });
+                if let Some(call) = engine_call(&payload) {
+                    let who = team.agent(aid).map(|a| a.name.clone()).unwrap_or_default();
+                    let ev = cursor_event(pid, aid, &who, call, id.as_deref(), now_ms());
+                    if let Some(id) = &id {
+                        self.cursor_calls.lock().unwrap().insert(id.clone(), ev.clone());
+                    }
+                    let _ = self.app.emit("engine://cursor", ev);
+                }
                 if let (Some(id), Some(a)) = (id, team.agent_mut(aid)) {
                     if a.tools_open.is_empty() {
                         a.tool_since = Some(now_ms());
@@ -3874,12 +3935,12 @@ impl TeamManager {
                 // (For the 총괄 the mark alone matters: it shows "멈추고 다시" and fails a 묶음 지시.)
                 if error {
                     let why = format!("오류로 일이 멈췄어요: {}", short(result.as_deref().unwrap_or("알 수 없는 오류"), 200));
-                    let broke = team.agent(aid).is_some_and(|a| a.role == "lead" || crate::faults::on_open_work(a, &team.tasks).is_some() && a.status != "block");
+                    let broke = team.agent(aid).is_some_and(|a| a.role == "lead" || a.role == DECK_ID || crate::faults::on_open_work(a, &team.tasks).is_some() && a.status != "block");
                     if broke {
                         if let Some(a) = team.agent_mut(aid) {
                             a.stuck = Some(why);
                         }
-                        if role != "lead" {
+                        if role != "lead" && role != DECK_ID {
                             self.queue_fault(pid, aid);
                         }
                     }
@@ -3900,8 +3961,11 @@ impl TeamManager {
                     // a turn spent only on a teammate's permission request ends with "—": nothing to tell the user
                     // (the model sometimes answers with another lone mark, so that turn drops any punctuation-only reply)
                     let bare = text.trim().chars().count() <= 2 && !text.chars().any(char::is_alphanumeric);
-                    if role == "lead" && (error || (!matches!(text.trim(), "—" | "-" | "–") && !(permission_turn && bare))) {
+                    let worth_saying = error || (!matches!(text.trim(), "—" | "-" | "–") && !(permission_turn && bare));
+                    if role == "lead" && worth_saying {
                         say_reply(team, report, text.trim().to_string());
+                    } else if role == DECK_ID && worth_saying {
+                        team.say_deck("lead", text.trim().to_string());
                     } else if error {
                         let name = team.name_of(aid);
                         team.log(format!("{name}: {}", short(&text, 120)), Some("block"));
@@ -3974,7 +4038,7 @@ impl TeamManager {
             }
         }
         // a 팀장·작업자 whose card is over just finished: no "unexpectedly stopped" note
-        let over = team.agent(aid).is_some_and(|a| a.role != "lead" && card_over(a, &team.tasks));
+        let over = team.agent(aid).is_some_and(|a| a.role != "lead" && a.role != DECK_ID && card_over(a, &team.tasks));
         if let Some(a) = team.agent_mut(aid) {
             if over && a.status != "off" {
                 a.status = "done".into();
@@ -3991,10 +4055,13 @@ impl TeamManager {
                 };
                 // (a failed turn just before may already say why: keep that)
                 a.stuck.get_or_insert_with(|| format!("{name}이(가) 예상치 못하게 꺼졌어요"));
-                let lead = a.role == "lead";
+                let role = a.role.clone();
                 team.log(note, Some("block"));
-                if lead {
-                    team.say("lead", format!("문제가 생겨 멈췄어요: {name} 프로그램이 꺼졌어요. 아래 '멈추고 다시'를 누르면 하던 대화를 이어서 다시 시작해요."), None);
+                let say = format!("문제가 생겨 멈췄어요: {name} 프로그램이 꺼졌어요. 아래 '멈추고 다시'를 누르면 하던 대화를 이어서 다시 시작해요.");
+                if role == "lead" {
+                    team.say("lead", say, None);
+                } else if role == DECK_ID {
+                    team.say_deck("lead", say);
                 } else {
                     self.queue_fault(pid, aid);
                 }
@@ -4170,25 +4237,6 @@ impl TeamManager {
     /// "총괄 대화 새로 시작": the 총괄 writes a short hand-over memo, then its session ends and a new one
     /// (same folder and branch) starts with that memo and the card list as its first message. Cards,
     /// workers and their folders stay; the chat history stays on screen with a divider.
-    /// The work mode was switched. A 총괄 that is at work on its team gets a new conversation, the same way
-    /// the 새 대화 button does it, so it picks up the new tools and instructions. One that is busy keeps its
-    /// conversation (it gets the change the next time it starts); teams without a running 총괄 are untouched.
-    pub fn work_mode_changed(&self) {
-        let pids: Vec<String> = self.teams.lock().unwrap().keys().cloned().collect();
-        for pid in pids {
-            let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/lead"));
-            if !alive {
-                continue;
-            }
-            let mut teams = self.teams.lock().unwrap();
-            if let Some(team) = teams.get_mut(&pid) {
-                if let Err(e) = self.start_renew(team, false) {
-                    team.log(format!("작업 모드를 바꿨지만 총괄을 새로 시작하지 못했다: {e}"), None);
-                }
-            }
-        }
-    }
-
     pub fn lead_renew(&self, pid: &str) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
@@ -4419,6 +4467,42 @@ impl TeamManager {
         Ok(())
     }
 
+    /// A message for the PPTX tab's AI (its own conversation, never the 총괄's). It starts with the
+    /// team's first message to it, and comes back with its saved session when it was off (app restarted,
+    /// team clocked out and in), so the deck conversation carries on.
+    pub fn deck_send(&self, pid: &str, text: String) -> Result<(), String> {
+        let mut teams = self.teams.lock().unwrap();
+        let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
+        if !team.agent("lead").is_some_and(|a| a.status != "off" && a.status != "done") {
+            return Err("팀이 출근한 뒤에 말할 수 있어요.".into());
+        }
+        team.say_deck("me", text.clone());
+        let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/{DECK_ID}"));
+        let started = if alive {
+            Ok(())
+        } else if let Some(a) = team.agent(DECK_ID).cloned() {
+            let resume = (!a.session_id.is_empty()).then_some(a.session_id.clone());
+            self.launch_agent(team, DECK_ID, resume).or_else(|_| self.launch_agent(team, DECK_ID, None))
+        } else {
+            self.spawn_agent(team, DECK_ID, None, None).map(|_| ())
+        };
+        let sent = match started {
+            Ok(()) => self.inject(team, DECK_ID, text),
+            Err(e) => {
+                team.log(format!("PPTX AI를 시작하지 못했다: {e}"), Some("block"));
+                false
+            }
+        };
+        if !sent {
+            if let Some(a) = team.agent_mut(DECK_ID) {
+                a.stuck = Some("PPTX AI가 응답할 수 없는 상태예요".into());
+            }
+            team.say_deck("lead", "문제가 생겨 멈췄어요: PPTX AI가 지금 메시지를 받을 수 없는 상태예요. 아래 '멈추고 다시'를 눌러 다시 시작해 주세요.".into());
+        }
+        self.emit(team);
+        Ok(())
+    }
+
     pub fn answer_escalation(&self, pid: &str, msg_id: u64, answer: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("no team")?;
@@ -4585,7 +4669,26 @@ impl TeamManager {
                     m.check_stalls();
                 }
             });
+            start_deck_watch(self.app.clone());
         });
+    }
+
+    /// Cards waiting for a CLI that was updating itself (see `keeps_waiting`): try starting them again.
+    fn retry_cli_waits(&self) {
+        let waiting: HashSet<String> = self.cli_waits.lock().unwrap().keys().filter_map(|k| k.split('/').next()).map(String::from).collect();
+        if waiting.is_empty() {
+            return;
+        }
+        let mut teams = self.teams.lock().unwrap();
+        for pid in waiting {
+            match teams.get_mut(&pid) {
+                Some(team) => {
+                    self.process_queue(team);
+                    self.emit(team);
+                }
+                None => self.cli_waits.lock().unwrap().retain(|k, _| !k.starts_with(&format!("{pid}/"))),
+            }
+        }
     }
 
     /// Members mid-turn with no sign of life for a long time: tell the person (once per silence)
@@ -4597,29 +4700,33 @@ impl TeamManager {
         self.check_no_reply(now);
         self.close_idle_reviewers(now);
         self.check_faults(now);
+        self.retry_cli_waits();
         let running: std::collections::HashSet<String> = self.drivers.lock().unwrap().keys().cloned().collect();
         let mut teams = self.teams.lock().unwrap();
         for team in teams.values_mut() {
             let pid = team.project.id.clone();
-            let stalled: Vec<(String, String, bool)> = team
+            let stalled: Vec<(String, String, String)> = team
                 .agents
                 .iter()
                 .filter(|a| a.status == "work" && a.stuck.is_none() && running.contains(&format!("{pid}/{}", a.id)))
                 .filter(|a| now.saturating_sub(a.last_active.max(a.status_since)) > STALL_AFTER_MS)
                 // a long command, a request waiting on the user, or its members' results: waiting, not silent
                 .filter(|a| !crate::faults::waiting_legitimately(a, &team.tasks, &team.chat, now))
-                .map(|a| (a.id.clone(), a.name.clone(), a.role == "lead"))
+                .map(|a| (a.id.clone(), a.name.clone(), a.role.clone()))
                 .collect();
             if stalled.is_empty() {
                 continue;
             }
-            for (aid, name, lead) in stalled {
+            for (aid, name, role) in stalled {
                 let mins = STALL_AFTER_MS / 60_000;
                 if let Some(a) = team.agent_mut(&aid) {
                     a.stuck = Some(format!("{mins}분째 응답이 없어요"));
                 }
-                if lead {
-                    team.say("lead", format!("응답이 없어요: {mins}분째 아무 소식이 없어요. 오래 걸리는 작업일 수도 있지만, 멈춘 것 같으면 아래 '멈추고 다시'를 눌러 주세요."), None);
+                let say = format!("응답이 없어요: {mins}분째 아무 소식이 없어요. 오래 걸리는 작업일 수도 있지만, 멈춘 것 같으면 아래 '멈추고 다시'를 눌러 주세요.");
+                if role == "lead" {
+                    team.say("lead", say, None);
+                } else if role == DECK_ID {
+                    team.say_deck("lead", say);
                 } else {
                     team.log(format!("{name}이(가) {mins}분째 응답이 없다."), Some("block"));
                 }
@@ -5265,6 +5372,8 @@ impl TeamManager {
                     }
                     if agent.role == "lead" {
                         say_reply(team, report, text.trim().to_string());
+                    } else if agent.role == DECK_ID {
+                        team.say_deck("lead", text.trim().to_string());
                     }
                 }
             }
@@ -5299,25 +5408,11 @@ impl TeamManager {
     // ── MCP ───────────────────────────────────────────
 
     pub fn tools_for(&self, pid: &str, aid: &str) -> Vec<Value> {
-        let pptx = self.pptx_mode();
         let teams = self.teams.lock().unwrap();
         let role = teams.get(pid).and_then(|t| t.agent(aid)).map(|a| a.role.clone()).unwrap_or_default();
         let can_mgr = teams.get(pid).map(|t| t.project.team.managers.max > 0).unwrap_or(false);
         drop(teams);
-        Self::tools_in_mode(&role, can_mgr, pptx)
-    }
-
-    /// The app-wide work mode is PPTX (one 총괄 edits the deck alone).
-    fn pptx_mode(&self) -> bool {
-        self.app.try_state::<Projects>().is_some_and(|p| p.work_mode() == "pptx")
-    }
-
-    /// `prism_tools` as one role sees it in the given work mode: in PPTX the 총괄 has no team to manage.
-    fn tools_in_mode(role: &str, can_mgr: bool, pptx: bool) -> Vec<Value> {
-        Self::prism_tools(role, can_mgr)
-            .into_iter()
-            .filter(|t| !pptx_blocks_tool(role, pptx, t["name"].as_str().unwrap_or_default()))
-            .collect()
+        Self::prism_tools(&role, can_mgr)
     }
 
     /// The prism tools one role sees ("lead" | "mgr" | "worker"); nothing else is listed to it.
@@ -5399,6 +5494,8 @@ impl TeamManager {
             "lead" => vec![delegate, list, message, complete, restart, decide, approve],
             "mgr" => vec![delegate, list, message, complete, restart, report, progress, escalate, decide, approve],
             "worker" => vec![report, progress, escalate, approve],
+            // the PPTX tab's AI: no team to manage, nothing to report — only its permission requests
+            DECK_ID => vec![approve],
             _ => vec![],
         }
     }
@@ -5411,11 +5508,10 @@ impl TeamManager {
                 .map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect::<Vec<_>>())
                 .unwrap_or_default()
         };
-        let pptx = self.pptx_mode();
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 없습니다")?;
         let me = team.agent(aid).cloned().ok_or("알 수 없는 에이전트")?;
-        if pptx_blocks_tool(&me.role, pptx, tool) {
+        if deck_blocks_tool(&me.role, tool) {
             return Err(PPTX_NO_TEAM.into());
         }
 
@@ -5472,6 +5568,7 @@ impl TeamManager {
                 let t = team.tasks.iter().find(|t| t.id == id).unwrap();
                 match &t.assignee {
                     Some(a) => format!("{id} 배정 → {} ({}). 끝나면 '[Prism 보고]'가 옵니다. 기다리지 말고 다음 일을 하세요.", team.name_of(a), team.agent(a).map(|x| x.model.clone()).unwrap_or_default()),
+                    None if t.summary.as_deref() == Some(CLI_WAIT_NOTE) => format!("{id} 대기 중: {CLI_WAIT_NOTE}. Prism이 알아서 다시 시작하니 같은 카드를 새로 만들지 마세요."),
                     None => format!("{id} 대기열에 들어갔어요 (동시 실행 한도). 자리가 나면 자동 배정됩니다."),
                 }
             }
@@ -5860,7 +5957,11 @@ impl TeamManager {
             match made {
                 Ok(aid) => {
                     let name = team.name_of(&aid);
+                    let waited = self.cli_waits.lock().unwrap().remove(&format!("{}/{tid}", team.project.id)).is_some();
                     if let Some(t) = team.task_mut(&tid) {
+                        if waited {
+                            t.summary = None;
+                        }
                         t.assignee = Some(aid);
                         t.who = Some(name.clone());
                         t.stage = "running".into();
@@ -5871,6 +5972,23 @@ impl TeamManager {
                     team.log(format!("{tid}이(가) {name}에게 배정됐다."), None);
                 }
                 Err(e) => {
+                    let key = format!("{}/{tid}", team.project.id);
+                    let now = now_ms();
+                    let first = self.cli_waits.lock().unwrap().get(&key).copied();
+                    if keeps_waiting(&e, first, now) {
+                        // the CLI is updating itself: the card waits (queued) and the watchdog tries again
+                        self.cli_waits.lock().unwrap().entry(key).or_insert(now);
+                        self.start_watchdog();
+                        if let Some(t) = team.task_mut(&tid) {
+                            t.summary = Some(CLI_WAIT_NOTE.into());
+                            t.updated_at = now;
+                        }
+                        if first.is_none() {
+                            team.log(format!("{tid}: {CLI_WAIT_NOTE}"), None);
+                        }
+                        continue;
+                    }
+                    self.cli_waits.lock().unwrap().remove(&key);
                     if let Some(t) = team.task_mut(&tid) {
                         t.stage = "failed".into();
                         t.summary = Some(format!("에이전트 시작 실패: {e}"));
@@ -5885,6 +6003,9 @@ impl TeamManager {
 }
 
 fn start_failed_notice(tid: &str, why: &str) -> String {
+    if crate::structured::cli_missing(why) {
+        return format!("[Prism 고장 알림] {tid}의 작업자를 시작하지 못해 카드가 실패했어요: {why}\nAI 프로그램(CLI)을 찾지 못했어요. 지금 같은 카드를 다시 만들어도 같은 이유로 실패하니 새로 만들지 말고, 사용자에게 쉬운 말로 알려 프로그램 설치·업데이트를 확인해 달라고 하세요.");
+    }
     format!("[Prism 고장 알림] {tid}의 작업자를 시작하지 못해 카드가 실패했어요: {why}\n원인을 확인한 뒤 필요하면 다시 맡기고, 해결할 수 없으면 사용자에게 쉬운 말로 알려주세요.")
 }
 
@@ -5927,6 +6048,12 @@ fn engine_call(payload: &Value) -> Option<Value> {
     let input = payload.get("tool_input").map(|v| slim(v, 0)).unwrap_or(Value::Null);
     let input = if input.to_string().len() > 4000 { slim(&input, 2) } else { input };
     Some(json!({ "engine": engine, "tool": name, "input": if input.is_object() { input } else { json!({}) } }))
+}
+
+/// The `engine://cursor` event for a member's engine tool call: the canvas moves that member's
+/// cursor to what the call touches as soon as it starts (`phase: "start"`), before the change lands.
+fn cursor_event(pid: &str, aid: &str, name: &str, call: Value, tool_id: Option<&str>, at: u64) -> Value {
+    json!({ "projectId": pid, "agentId": aid, "name": name, "call": call, "toolId": tool_id, "at": at, "phase": "start" })
 }
 
 /// A small copy of a tool argument: short strings, numbers, short lists, a few levels deep.
@@ -5972,6 +6099,24 @@ mod engine_call_tests {
         assert_eq!(v["input"]["params"]["ids"], json!([68, 70]));
         assert_eq!(v["input"]["params"]["props"]["keys"], json!(["fills"]));
         assert!(v["input"].get("body").is_none());
+    }
+
+    #[test]
+    fn cursor_event_carries_who_and_what() {
+        let call = engine_call(&json!({
+            "tool_name": "mcp__deckcraft__set_text",
+            "tool_input": { "id": 7, "text": "안녕" }
+        }))
+        .unwrap();
+        let v = cursor_event("p1", "w1", "W1", call, Some("t9"), 42);
+        assert_eq!(v["projectId"], "p1");
+        assert_eq!(v["agentId"], "w1");
+        assert_eq!(v["name"], "W1");
+        assert_eq!(v["call"]["engine"], "deckcraft");
+        assert_eq!(v["call"]["tool"], "set_text");
+        assert_eq!(v["call"]["input"]["id"], 7);
+        assert_eq!(v["phase"], "start");
+        assert_eq!(v["toolId"], "t9");
     }
 
     #[test]
@@ -6152,6 +6297,11 @@ pub fn task_follow_up(teams: Teams<'_>, project_id: String, task_id: String, tex
 #[tauri::command]
 pub fn lead_send(teams: Teams<'_>, project_id: String, text: String) -> Result<(), String> {
     teams.lead_send(&project_id, text)
+}
+
+#[tauri::command]
+pub fn deck_send(teams: Teams<'_>, project_id: String, text: String) -> Result<(), String> {
+    teams.deck_send(&project_id, text)
 }
 
 #[tauri::command]
@@ -6770,6 +6920,59 @@ pub fn task_file_save(teams: Teams<'_>, project_id: String, task_id: String, pat
     write_atomic(&wt, &rel, &bytes)
 }
 
+/// Writes a file into the 총괄's work folder (atomically) and returns its new stamp. The PPTX
+/// canvas saves the person's edits to 발표자료.pptx this way, so the 총괄 sees them too.
+#[tauri::command]
+pub fn lead_file_save(teams: Teams<'_>, project_id: String, path: String, b64: String) -> Result<String, String> {
+    let rel = rel_path(&path)?;
+    let spot = teams.lead_spot(&project_id)?;
+    let wt = spot.worktree.ok_or("총괄의 작업 폴더가 없어서 저장할 수 없어요")?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+        .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
+    // the deck's own history keeps the version this save replaces (한 단계 전으로 can take it back)
+    if rel.as_path() == std::path::Path::new(deck_versions::DECK_FILE) {
+        deck_versions::keep_before_save(&wt, &bytes)?;
+    }
+    write_atomic(&wt, &rel, &bytes)
+}
+
+/// The 총괄's unsaved-edit copy of the deck: `.prism/deck-draft.pptx`. The PPTX canvas writes it before
+/// each save and clears it once the save lands, so a copy left behind means a save never finished.
+fn draft_rel() -> PathBuf {
+    PathBuf::from(".prism").join("deck-draft.pptx")
+}
+
+#[tauri::command]
+pub fn deck_draft_save(teams: Teams<'_>, project_id: String, b64: String) -> Result<(), String> {
+    let spot = teams.lead_spot(&project_id)?;
+    let wt = spot.worktree.ok_or("총괄의 작업 폴더가 없어서 저장할 수 없어요")?;
+    let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
+        .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
+    write_atomic(&wt, &draft_rel(), &bytes).map(|_| ())
+}
+
+/// The leftover draft as base64, or None when there is none.
+#[tauri::command]
+pub fn deck_draft_load(teams: Teams<'_>, project_id: String) -> Result<Option<String>, String> {
+    let spot = teams.lead_spot(&project_id)?;
+    let Some(wt) = spot.worktree else { return Ok(None) };
+    match std::fs::read(wt.join(draft_rel())) {
+        Ok(bytes) => Ok(Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes))),
+        Err(_) => Ok(None),
+    }
+}
+
+#[tauri::command]
+pub fn deck_draft_clear(teams: Teams<'_>, project_id: String) -> Result<(), String> {
+    let spot = teams.lead_spot(&project_id)?;
+    let Some(wt) = spot.worktree else { return Ok(()) };
+    match std::fs::remove_file(wt.join(draft_rel())) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("임시본을 지우지 못했어요: {e}")),
+    }
+}
+
 /// A file in the 총괄's work folder as raw bytes (PPTX mode reads the deck this way). Same rules as
 /// `task_file_bytes`: the path stays inside the folder, and the team's branch is the fallback.
 #[tauri::command]
@@ -6786,6 +6989,598 @@ pub fn lead_file_stamp(teams: Teams<'_>, project_id: String, path: String) -> Re
     let rel = rel_path(&path)?;
     let spot = teams.lead_spot(&project_id)?;
     Ok(stamp_spot(&spot, &rel)?.unwrap_or_else(|| "missing".into()))
+}
+
+// ── 발표 자료 되돌리기: earlier versions of the 총괄's deck ───────────────
+
+impl TeamManager {
+    /// The 총괄's work folder (where `발표자료.pptx` lives).
+    fn lead_dir(&self, pid: &str) -> Result<PathBuf, String> {
+        let teams = self.teams.lock().unwrap();
+        let team = teams.get(pid).ok_or("팀이 없습니다")?;
+        Some(PathBuf::from(&team.cwd)).filter(|p| p.is_dir()).ok_or_else(|| "총괄 폴더를 찾을 수 없어요".to_string())
+    }
+
+    /// Every running team's 총괄 folder.
+    fn lead_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self.teams.lock().unwrap().values().map(|t| PathBuf::from(&t.cwd)).collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+}
+
+/// Looks at every 총괄's deck every 2 seconds and keeps the version before each settled change
+/// (see `deck_versions::poll`). Started once, with the watchdog.
+fn start_deck_watch(app: AppHandle) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        std::thread::spawn(move || {
+            let mut seen: HashMap<PathBuf, deck_versions::Watch> = HashMap::new();
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                let Some(m) = app.try_state::<Arc<TeamManager>>() else { continue };
+                let dirs = m.lead_dirs();
+                seen.retain(|d, _| dirs.contains(d));
+                for d in dirs {
+                    let w = seen.entry(d.clone()).or_default();
+                    if let Err(e) = deck_versions::poll(&d, w, std::time::Instant::now()) {
+                        eprintln!("[deck-history] {}: {e}", d.display());
+                    }
+                }
+            }
+        });
+    });
+}
+
+/// The kept versions of the 총괄's `발표자료.pptx`: `back` (한 단계 전으로 goes to back[0]) and
+/// `forward` (다시 앞으로 goes to forward[0]), newest first.
+#[tauri::command]
+pub fn deck_history_list(teams: Teams<'_>, project_id: String) -> Result<deck_versions::DeckHistory, String> {
+    deck_versions::list(&teams.lead_dir(&project_id)?)
+}
+
+/// Puts the deck one version back; the version it replaces goes to `forward`. Returns the new list.
+#[tauri::command]
+pub fn deck_undo(teams: Teams<'_>, project_id: String) -> Result<deck_versions::DeckHistory, String> {
+    let dir = teams.lead_dir(&project_id)?;
+    deck_versions::step(&dir, deck_versions::Stack::Back)?;
+    deck_versions::list(&dir)
+}
+
+/// Undoes a `deck_undo`: the deck goes one version forward again. Returns the new list.
+#[tauri::command]
+pub fn deck_redo(teams: Teams<'_>, project_id: String) -> Result<deck_versions::DeckHistory, String> {
+    let dir = teams.lead_dir(&project_id)?;
+    deck_versions::step(&dir, deck_versions::Stack::Forward)?;
+    deck_versions::list(&dir)
+}
+
+/// The deck's version history, kept in `<총괄 폴더>/.prism/deck-history/`:
+/// - `last.pptx`: a copy of the deck as it last settled (so the version before a change is still at hand)
+/// - `back/`: earlier versions (undo), `forward/`: versions undone (redo); at most `KEEP` each.
+///
+/// File names give the order things were kept in; a file's modified time is when that version was made.
+pub mod deck_versions {
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+    use serde::Serialize;
+
+    /// The deck the PPTX 총괄 makes, in its folder.
+    pub const DECK_FILE: &str = "발표자료.pptx";
+    /// How many versions each stack keeps.
+    pub const KEEP: usize = 20;
+    /// How long the deck's size and time must stay the same before a change counts (it may still be being written).
+    pub const SETTLE: Duration = Duration::from_secs(3);
+
+    /// One change at a time across the watcher and the commands.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    pub enum Stack {
+        Back,
+        Forward,
+    }
+
+    impl Stack {
+        fn dir(self, root: &Path) -> PathBuf {
+            root.join(match self {
+                Stack::Back => "back",
+                Stack::Forward => "forward",
+            })
+        }
+        fn other(self) -> Stack {
+            match self {
+                Stack::Back => Stack::Forward,
+                Stack::Forward => Stack::Back,
+            }
+        }
+    }
+
+    #[derive(Serialize, Debug)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DeckVersion {
+        pub id: String,
+        pub size: u64,
+        /// when this version was made (ms since 1970)
+        pub at: u64,
+    }
+
+    #[derive(Serialize, Debug)]
+    #[serde(rename_all = "camelCase")]
+    pub struct DeckHistory {
+        /// earlier versions, newest first (한 단계 전으로 → back[0])
+        pub back: Vec<DeckVersion>,
+        /// undone versions, newest first (다시 앞으로 → forward[0])
+        pub forward: Vec<DeckVersion>,
+    }
+
+    /// What the watcher remembers about one folder's deck.
+    #[derive(Default)]
+    pub struct Watch {
+        /// the deck's (modified, size) when last looked at, and since when it has been that
+        seen: Option<((SystemTime, u64), Instant)>,
+        /// the (modified, size) already handled
+        done: Option<(SystemTime, u64)>,
+    }
+
+    fn root(dir: &Path) -> PathBuf {
+        dir.join(".prism").join("deck-history")
+    }
+
+    fn deck(dir: &Path) -> PathBuf {
+        dir.join(DECK_FILE)
+    }
+
+    fn last(dir: &Path) -> PathBuf {
+        root(dir).join("last.pptx")
+    }
+
+    fn stamp(meta: &std::fs::Metadata) -> (SystemTime, u64) {
+        (meta.modified().unwrap_or(UNIX_EPOCH), meta.len())
+    }
+
+    /// A whole .pptx (zip): starts with a local header and has the end-of-central-directory record
+    /// near the end. A deck caught half-written fails this.
+    pub fn looks_complete(bytes: &[u8]) -> bool {
+        if bytes.len() < 26 || !bytes.starts_with(b"PK\x03\x04") {
+            return false;
+        }
+        let tail = &bytes[bytes.len().saturating_sub(22 + 65_535)..];
+        tail.windows(4).any(|w| w == b"PK\x05\x06")
+    }
+
+    /// A name that sorts after every one made before it (microseconds, bumped when two come at once).
+    fn fresh_name() -> String {
+        static PREV: Mutex<u64> = Mutex::new(0);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0);
+        let mut prev = PREV.lock().unwrap_or_else(|e| e.into_inner());
+        *prev = now.max(*prev + 1);
+        format!("{:020}.pptx", *prev)
+    }
+
+    /// The stack's files, oldest first.
+    fn entries(root: &Path, s: Stack) -> Vec<PathBuf> {
+        let Ok(read) = std::fs::read_dir(s.dir(root)) else { return vec![] };
+        let mut v: Vec<PathBuf> = read
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x == "pptx"))
+            .collect();
+        v.sort();
+        v
+    }
+
+    /// Moves `src` onto the top of a stack, dropping its oldest past `KEEP`.
+    fn push(root: &Path, s: Stack, src: &Path) -> Result<(), String> {
+        let d = s.dir(root);
+        std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
+        std::fs::rename(src, d.join(fresh_name())).map_err(|e| format!("이전 판을 보관하지 못했어요: {e}"))?;
+        let all = entries(root, s);
+        for old in all.iter().take(all.len().saturating_sub(KEEP)) {
+            let _ = std::fs::remove_file(old);
+        }
+        Ok(())
+    }
+
+    /// Writes `bytes` to `to` through a temp file + rename, giving it the modified time `at`.
+    fn write_file(to: &Path, bytes: &[u8], at: Option<SystemTime>) -> Result<(), String> {
+        use std::io::Write;
+        let dir = to.parent().ok_or("경로가 잘못됐어요")?;
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let name = to.file_name().ok_or("파일 이름이 없어요")?.to_string_lossy().into_owned();
+        let tmp = to.with_file_name(format!(".{name}.{}.tmp", uuid::Uuid::new_v4()));
+        let write = || -> std::io::Result<()> {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(bytes)?;
+            f.sync_all()?;
+            if let Some(at) = at {
+                f.set_modified(at)?;
+            }
+            drop(f);
+            std::fs::rename(&tmp, to)
+        };
+        write().map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            format!("파일을 저장하지 못했어요: {e}")
+        })
+    }
+
+    /// The deck now reads `bytes` (made at `at`): if that differs from the last settled version,
+    /// that version goes on `back`. Versions undone before (forward) go on `back` too, so a new
+    /// change after an undo loses nothing. True when something was kept.
+    fn settle(dir: &Path, bytes: &[u8], at: SystemTime) -> Result<bool, String> {
+        let root = root(dir);
+        let last = last(dir);
+        let changed = match std::fs::read(&last) {
+            Ok(prev) if prev == bytes => return Ok(false),
+            Ok(_) => true,
+            Err(_) => false, // first look: nothing earlier to keep
+        };
+        if changed {
+            for f in entries(&root, Stack::Forward) {
+                push(&root, Stack::Back, &f)?;
+            }
+            push(&root, Stack::Back, &last)?;
+        }
+        write_file(&last, bytes, Some(at))?;
+        Ok(changed)
+    }
+
+    /// Called right before the 총괄's deck is written (a save from the PPTX canvas or an import): the
+    /// file as it is now is kept first if it isn't on record yet, so the version being replaced can
+    /// be taken back. The new bytes then become the record, so the watcher doesn't count our own save.
+    pub fn keep_before_save(dir: &Path, new_bytes: &[u8]) -> Result<(), String> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(cur) = std::fs::read(deck(dir)) {
+            if looks_complete(&cur) {
+                let at = std::fs::metadata(deck(dir)).and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now());
+                settle(dir, &cur, at)?;
+            }
+        }
+        if looks_complete(new_bytes) {
+            settle(dir, new_bytes, SystemTime::now())?;
+        }
+        Ok(())
+    }
+
+    /// One look at the deck in `dir` (the watcher calls this every couple of seconds). A change counts
+    /// once the deck's size and time have stayed the same for `SETTLE` and it reads as a whole file.
+    /// True when the version before it was kept.
+    pub fn poll(dir: &Path, w: &mut Watch, now: Instant) -> Result<bool, String> {
+        let meta = match std::fs::metadata(deck(dir)) {
+            Ok(m) if m.is_file() => m,
+            _ => {
+                *w = Watch::default();
+                return Ok(false);
+            }
+        };
+        let st = stamp(&meta);
+        if w.done == Some(st) {
+            return Ok(false);
+        }
+        match w.seen {
+            Some((s, since)) if s == st => {
+                if now.saturating_duration_since(since) < SETTLE {
+                    return Ok(false);
+                }
+            }
+            _ => {
+                w.seen = Some((st, now));
+                return Ok(false);
+            }
+        }
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let bytes = std::fs::read(deck(dir)).map_err(|e| e.to_string())?;
+        // it changed while being read: look again next time
+        if std::fs::metadata(deck(dir)).map(|m| stamp(&m)).ok() != Some(st) {
+            w.seen = None;
+            return Ok(false);
+        }
+        w.done = Some(st);
+        if !looks_complete(&bytes) {
+            return Ok(false);
+        }
+        settle(dir, &bytes, st.0)
+    }
+
+    /// One step: `Back` = 한 단계 전으로, `Forward` = 다시 앞으로. The deck as it is now is kept on
+    /// the other stack first, so the step can be taken back.
+    pub fn step(dir: &Path, from: Stack) -> Result<(), String> {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let root = root(dir);
+        let deck = deck(dir);
+        let meta = std::fs::metadata(&deck).map_err(|_| format!("{DECK_FILE} 파일이 없어요"))?;
+        let cur = std::fs::read(&deck).map_err(|e| e.to_string())?;
+        if !looks_complete(&cur) {
+            return Err("발표 자료를 저장하는 중이에요. 잠시 뒤 다시 해 주세요".into());
+        }
+        // a change the watcher hasn't settled yet still counts as a version
+        settle(dir, &cur, stamp(&meta).0)?;
+        let Some(top) = entries(&root, from).pop() else {
+            return Err(match from {
+                Stack::Back => "되돌릴 이전 판이 없어요".into(),
+                Stack::Forward => "다시 앞으로 갈 판이 없어요".into(),
+            });
+        };
+        let restored = std::fs::read(&top).map_err(|e| e.to_string())?;
+        // the deck as it is now goes on the other stack (last.pptx holds exactly it)
+        push(&root, from.other(), &last(dir))?;
+        // the chosen version becomes the settled one, so the watcher won't keep the restore as a change
+        std::fs::rename(&top, last(dir)).map_err(|e| e.to_string())?;
+        write_file(&deck, &restored, None)
+    }
+
+    /// Both stacks, newest first.
+    pub fn list(dir: &Path) -> Result<DeckHistory, String> {
+        let root = root(dir);
+        let side = |s: Stack| -> Vec<DeckVersion> {
+            entries(&root, s)
+                .into_iter()
+                .rev()
+                .filter_map(|p| {
+                    let meta = std::fs::metadata(&p).ok()?;
+                    let at = meta.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+                    let id = p.file_stem()?.to_string_lossy().into_owned();
+                    Some(DeckVersion { id, size: meta.len(), at })
+                })
+                .collect()
+        };
+        Ok(DeckHistory { back: side(Stack::Back), forward: side(Stack::Forward) })
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn tmp_dir(name: &str) -> PathBuf {
+            let d = std::env::temp_dir().join(format!("prism-deckhist-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&d);
+            std::fs::create_dir_all(&d).unwrap();
+            d
+        }
+
+        /// a tiny "whole" pptx with `body` inside
+        fn pptx(body: &str) -> Vec<u8> {
+            let mut v = b"PK\x03\x04".to_vec();
+            v.extend_from_slice(body.as_bytes());
+            v.extend_from_slice(b"PK\x05\x06");
+            v.extend_from_slice(&[0u8; 18]);
+            v
+        }
+
+        fn deck_is(dir: &Path, body: &str) {
+            assert_eq!(std::fs::read(deck(dir)).unwrap(), pptx(body), "deck should read {body}");
+        }
+
+        /// writes the deck and lets the watcher see it settle
+        fn change(dir: &Path, w: &mut Watch, t: &mut Instant, body: &str) -> bool {
+            std::fs::write(deck(dir), pptx(body)).unwrap();
+            assert!(!poll(dir, w, *t).unwrap(), "a fresh change is not kept at once");
+            *t += SETTLE + Duration::from_millis(1);
+            let kept = poll(dir, w, *t).unwrap();
+            *t += Duration::from_secs(1);
+            kept
+        }
+
+        fn bodies(dir: &Path, s: Stack) -> Vec<Vec<u8>> {
+            entries(&root(dir), s).iter().rev().map(|p| std::fs::read(p).unwrap()).collect()
+        }
+
+        #[test]
+        fn keep_before_save_keeps_the_replaced_version() {
+            let dir = tmp_dir("keep-before-save");
+            std::fs::write(deck(&dir), pptx("one")).unwrap();
+            keep_before_save(&dir, &pptx("two")).unwrap();
+            std::fs::write(deck(&dir), pptx("two")).unwrap();
+            let back = entries(&root(&dir), Stack::Back);
+            assert_eq!(back.len(), 1, "the replaced version is kept once");
+            assert_eq!(std::fs::read(&back[0]).unwrap(), pptx("one"));
+            // the save itself is on record: the watcher's look at it adds nothing
+            let mut w = Watch::default();
+            assert_eq!(poll(&dir, &mut w, Instant::now()).unwrap(), false);
+            assert_eq!(entries(&root(&dir), Stack::Back).len(), 1);
+        }
+
+        #[test]
+        fn keeps_the_version_before_each_change() {
+            let dir = tmp_dir("keep");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            assert!(!change(&dir, &mut w, &mut t, "v1"), "first look: nothing earlier");
+            assert!(change(&dir, &mut w, &mut t, "v2-longer"));
+            assert!(change(&dir, &mut w, &mut t, "v3"));
+            assert_eq!(bodies(&dir, Stack::Back), [pptx("v2-longer"), pptx("v1")]);
+            let l = list(&dir).unwrap();
+            assert_eq!(l.back.len(), 2);
+            assert_eq!(l.back[0].size, pptx("v2-longer").len() as u64);
+            assert!(l.back[0].id > l.back[1].id && l.back[0].at > 0);
+            // nothing new: nothing kept
+            assert!(!poll(&dir, &mut w, t + SETTLE * 2).unwrap());
+            assert_eq!(list(&dir).unwrap().back.len(), 2);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn waits_for_the_deck_to_settle_and_be_whole() {
+            let dir = tmp_dir("settle");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            change(&dir, &mut w, &mut t, "v1");
+            std::fs::write(deck(&dir), pptx("v2-longer")).unwrap();
+            assert!(!poll(&dir, &mut w, t).unwrap());
+            assert!(!poll(&dir, &mut w, t + Duration::from_secs(1)).unwrap(), "still settling");
+            // half-written (no end record): never kept
+            std::fs::write(deck(&dir), b"PK\x03\x04half-written....................").unwrap();
+            assert!(!poll(&dir, &mut w, t + Duration::from_secs(2)).unwrap());
+            assert!(!poll(&dir, &mut w, t + Duration::from_secs(9)).unwrap());
+            assert!(list(&dir).unwrap().back.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn keeps_at_most_twenty() {
+            let dir = tmp_dir("max");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            for i in 0..25 {
+                change(&dir, &mut w, &mut t, &format!("version {i:03}"));
+            }
+            let back = bodies(&dir, Stack::Back);
+            assert_eq!(back.len(), KEEP);
+            assert_eq!(back[0], pptx("version 023"));
+            assert_eq!(back[KEEP - 1], pptx("version 004"));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn undo_and_redo() {
+            let dir = tmp_dir("undo");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            for v in ["v1", "v2", "v3"] {
+                change(&dir, &mut w, &mut t, v);
+            }
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v2");
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v1");
+            assert_eq!(step(&dir, Stack::Back).unwrap_err(), "되돌릴 이전 판이 없어요");
+            // the watcher sees the restored deck but keeps nothing new
+            assert!(!poll(&dir, &mut w, t).unwrap());
+            assert!(!poll(&dir, &mut w, t + SETTLE * 2).unwrap());
+            assert_eq!(bodies(&dir, Stack::Forward), [pptx("v2"), pptx("v3")]);
+            step(&dir, Stack::Forward).unwrap();
+            deck_is(&dir, "v2");
+            step(&dir, Stack::Forward).unwrap();
+            deck_is(&dir, "v3");
+            assert_eq!(step(&dir, Stack::Forward).unwrap_err(), "다시 앞으로 갈 판이 없어요");
+            assert_eq!(bodies(&dir, Stack::Back), [pptx("v2"), pptx("v1")]);
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn a_new_change_after_undo_loses_nothing() {
+            let dir = tmp_dir("branch");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            for v in ["v1", "v2", "v3"] {
+                change(&dir, &mut w, &mut t, v);
+            }
+            step(&dir, Stack::Back).unwrap(); // deck v2, forward [v3]
+            assert!(change(&dir, &mut w, &mut t, "v4"));
+            assert!(list(&dir).unwrap().forward.is_empty());
+            assert_eq!(bodies(&dir, Stack::Back), [pptx("v2"), pptx("v3"), pptx("v1")]);
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v2");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn undo_counts_a_change_the_watcher_has_not_settled() {
+            let dir = tmp_dir("unsettled");
+            let (mut w, mut t) = (Watch::default(), Instant::now());
+            change(&dir, &mut w, &mut t, "v1");
+            std::fs::write(deck(&dir), pptx("v2")).unwrap(); // not polled yet
+            step(&dir, Stack::Back).unwrap();
+            deck_is(&dir, "v1");
+            step(&dir, Stack::Forward).unwrap();
+            deck_is(&dir, "v2");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn no_deck_no_step() {
+            let dir = tmp_dir("none");
+            assert!(step(&dir, Stack::Back).unwrap_err().contains("없어요"));
+            assert!(list(&dir).unwrap().back.is_empty());
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        #[test]
+        fn whole_pptx_check() {
+            assert!(looks_complete(&pptx("x")));
+            assert!(!looks_complete(b"PK\x03\x04 no end record here at all"));
+            assert!(!looks_complete(b"not a zip"));
+        }
+    }
+}
+
+/// 총괄 폴더 감시: (프로젝트, 상대 경로) → 감시자. 같은 파일은 하나만 두고 참조 수로 센다.
+static LEAD_WATCHES: std::sync::LazyLock<Mutex<crate::lead_watch::Refs<(String, String), LeadWatch>>> =
+    std::sync::LazyLock::new(|| Mutex::new(crate::lead_watch::Refs::new()));
+
+/// 감시자를 쥐고 있는 값. 떨어지면(참조 0) 감시가 멈추고, 워커 스레드도 알아서 끝난다.
+pub struct LeadWatch {
+    _watcher: notify::RecommendedWatcher,
+}
+
+/// Watches a file in the 총괄's work folder. A change (create, edit or delete) is reported as
+/// `lead-file://changed` only after the write has settled: size and mtime stay the same across
+/// two samples 250ms apart. Watching the same file twice keeps one watcher (counted); fails when the
+/// OS can't watch, so the UI can fall back to polling.
+#[tauri::command]
+pub fn lead_file_watch(app: AppHandle, teams: Teams<'_>, project_id: String, path: String) -> Result<(), String> {
+    let rel = rel_path(&path)?;
+    let mgr = teams.inner().clone();
+    let wt = mgr.lead_spot(&project_id)?.worktree.ok_or("총괄의 작업 폴더가 없어서 감시할 수 없어요")?;
+    let key = (project_id.clone(), rel.to_string_lossy().into_owned());
+    LEAD_WATCHES
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .acquire(key, || start_lead_watch(app, mgr, project_id, rel, wt))
+}
+
+/// Releases one watch of the file; the watcher stops when the last one is released.
+#[tauri::command]
+pub fn lead_file_unwatch(project_id: String, path: String) -> Result<(), String> {
+    let rel = rel_path(&path)?;
+    let key = (project_id, rel.to_string_lossy().into_owned());
+    LEAD_WATCHES.lock().unwrap_or_else(|e| e.into_inner()).release(&key);
+    Ok(())
+}
+
+fn start_lead_watch(app: AppHandle, mgr: Arc<TeamManager>, project_id: String, rel: PathBuf, wt: PathBuf) -> Result<LeadWatch, String> {
+    use notify::{RecursiveMode, Watcher};
+    let full = wt.join(&rel);
+    // 파일이 아직 없으면 있는 가장 가까운 상위 폴더를 지켜본다. 그 안에서 뭔가 바뀔 때마다 파일을 확인한다.
+    let mut dir = full.parent().ok_or("파일 경로가 잘못됐어요")?.to_path_buf();
+    while !dir.is_dir() {
+        dir = dir.parent().ok_or("파일 경로가 잘못됐어요")?.to_path_buf();
+    }
+    check_inside(&wt, &dir)?;
+
+    let spot = mgr.lead_spot(&project_id)?;
+    let mut last = stamp_spot(&spot, &rel)?.unwrap_or_else(|| "missing".into());
+
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut watcher = notify::recommended_watcher(move |_res: notify::Result<notify::Event>| {
+        // 오류 이벤트도 '뭔가 바뀌었을 수 있음'으로 보고 확인한다
+        let _ = tx.send(());
+    })
+    .map_err(|e| format!("이 기기에서는 파일 감시를 쓸 수 없어요: {e}"))?;
+    watcher
+        .watch(&dir, RecursiveMode::NonRecursive)
+        .map_err(|e| format!("파일 감시를 시작할 수 없어요: {e}"))?;
+
+    let path = rel.to_string_lossy().into_owned();
+    std::thread::spawn(move || {
+        while crate::lead_watch::drain_until_quiet(&rx) {
+            let sample = || disk_file(&wt, &rel).ok().flatten().map(|(_, meta)| disk_stamp(&meta));
+            if !crate::lead_watch::wait_settled(sample, std::thread::sleep, crate::lead_watch::MAX_SETTLE_ROUNDS) {
+                continue;
+            }
+            let Ok(spot) = mgr.lead_spot(&project_id) else { continue };
+            let exists = matches!(disk_file(&wt, &rel), Ok(Some(_)));
+            let Ok(stamp) = stamp_spot(&spot, &rel).map(|s| s.unwrap_or_else(|| "missing".into())) else { continue };
+            if stamp == last {
+                continue;
+            }
+            last = stamp.clone();
+            let _ = app.emit(
+                "lead-file://changed",
+                json!({ "projectId": project_id, "path": path, "stamp": stamp, "exists": exists }),
+            );
+        }
+    });
+    Ok(LeadWatch { _watcher: watcher })
 }
 
 /// A file found in a task's work copy that an engine can open.
@@ -6812,16 +7607,13 @@ pub fn task_engine_files(teams: Teams<'_>, project_id: String, task_id: String, 
     Ok(engine_files_of(spot.worktree.as_deref(), &exts))
 }
 
-/// The team tools the PPTX 총괄 doesn't have: it makes the deck itself, with no subtasks or members.
-/// Permission handling (approve, decide_permission) stays.
-const PPTX_TEAM_TOOLS: &[&str] = &["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent"];
-
-/// The refusal when the PPTX 총괄 calls a team tool anyway.
+/// The refusal when the PPTX tab's AI calls a team tool anyway.
 const PPTX_NO_TEAM: &str = "PPTX 모드에서는 쓸 수 없어요. 발표 자료는 혼자 직접 만들어요.";
 
-/// Whether a member is refused a tool in the PPTX work mode (only the 총괄 has its tools cut).
-fn pptx_blocks_tool(role: &str, pptx: bool, tool: &str) -> bool {
-    pptx && role == "lead" && PPTX_TEAM_TOOLS.contains(&tool)
+/// Whether a member is refused a prism tool: the PPTX tab's AI has no team, cards or reports — it
+/// only asks for permission (`approve`).
+fn deck_blocks_tool(role: &str, tool: &str) -> bool {
+    role == DECK_ID && tool != "approve"
 }
 
 /// Whether a member gets the design tools (figcraft·deckcraft). In the PPTX work mode every member does;
@@ -6834,7 +7626,7 @@ fn wants_design_tools(
     folder_has_engine_files: impl FnOnce() -> bool,
     team_has_design: impl FnOnce() -> bool,
 ) -> bool {
-    if work_mode == "pptx" {
+    if work_mode == "pptx" || role == DECK_ID {
         return true;
     }
     match role {
@@ -7753,6 +8545,7 @@ mod windows_path_tests {
             agents: vec![agent],
             tasks: vec![],
             chat: vec![],
+            deck_chat: vec![],
             events: vec![],
             next_task: 0,
             next_msg: 0,
@@ -7961,6 +8754,7 @@ mod history_tests {
             agents: vec![],
             tasks: vec![],
             chat: vec![],
+            deck_chat: vec![],
             events: vec![],
             next_task: 0,
             next_msg: 0,
@@ -8080,41 +8874,32 @@ mod history_tests {
 
 #[cfg(test)]
 mod work_mode_tests {
-    use super::{pptx_blocks_tool, wants_design_tools, PPTX_NO_TEAM, TeamManager};
+    use super::{deck_blocks_tool, wants_design_tools, TeamManager, DECK_ID, PPTX_NO_TEAM};
 
-    fn names(role: &str, can_mgr: bool, pptx: bool) -> Vec<String> {
-        TeamManager::tools_in_mode(role, can_mgr, pptx).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
-    }
-
-    #[test]
-    fn pptx_lead_sees_no_team_tools_but_keeps_permissions() {
-        let lead = names("lead", true, true);
-        for gone in ["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent"] {
-            assert!(!lead.iter().any(|n| n == gone), "{gone} should be hidden in PPTX mode, got {lead:?}");
-        }
-        assert!(lead.iter().any(|n| n == "decide_permission"));
-        assert!(lead.iter().any(|n| n == "approve"));
-    }
-
-    #[test]
-    fn default_mode_and_other_roles_keep_their_tools() {
-        assert!(names("lead", true, false).iter().any(|n| n == "delegate"));
-        assert_eq!(names("lead", true, false), names_full("lead", true));
-        assert_eq!(names("mgr", true, true), names_full("mgr", true));
-        assert_eq!(names("worker", true, true), names_full("worker", true));
-    }
-
-    fn names_full(role: &str, can_mgr: bool) -> Vec<String> {
+    fn names(role: &str, can_mgr: bool) -> Vec<String> {
         TeamManager::prism_tools(role, can_mgr).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect()
     }
 
     #[test]
-    fn pptx_refuses_team_tool_calls_from_the_lead_only() {
-        assert!(pptx_blocks_tool("lead", true, "delegate"));
-        assert!(pptx_blocks_tool("lead", true, "restart_agent"));
-        assert!(!pptx_blocks_tool("lead", true, "decide_permission"));
-        assert!(!pptx_blocks_tool("lead", false, "delegate"));
-        assert!(!pptx_blocks_tool("mgr", true, "delegate"));
+    fn the_deck_ai_sees_only_the_permission_tool() {
+        assert_eq!(names(DECK_ID, true), ["approve"]);
+    }
+
+    #[test]
+    fn the_lead_keeps_its_team_tools() {
+        let lead = names("lead", true);
+        for keep in ["delegate", "list_tasks", "message_agent", "complete_task", "restart_agent", "decide_permission", "approve"] {
+            assert!(lead.iter().any(|n| n == keep), "{keep} missing: {lead:?}");
+        }
+    }
+
+    #[test]
+    fn the_deck_ai_is_refused_team_tool_calls() {
+        assert!(deck_blocks_tool(DECK_ID, "delegate"));
+        assert!(deck_blocks_tool(DECK_ID, "report"));
+        assert!(!deck_blocks_tool(DECK_ID, "approve"));
+        assert!(!deck_blocks_tool("lead", "delegate"));
+        assert!(!deck_blocks_tool("mgr", "delegate"));
         assert!(PPTX_NO_TEAM.contains("PPTX 모드에서는 쓸 수 없어요"));
     }
 
@@ -8123,6 +8908,11 @@ mod work_mode_tests {
         for role in ["lead", "mgr", "worker"] {
             assert!(wants_design_tools("pptx", role, false, || false, || false), "{role}");
         }
+    }
+
+    #[test]
+    fn the_deck_ai_always_has_the_design_tools() {
+        assert!(wants_design_tools("default", DECK_ID, false, || false, || false));
     }
 
     #[test]
@@ -8140,5 +8930,27 @@ mod work_mode_tests {
     fn unknown_mode_text_counts_as_default() {
         assert!(!wants_design_tools("PPTX", "worker", false, || false, || false));
         assert!(!wants_design_tools("", "lead", false, || false, || false));
+    }
+}
+
+#[cfg(test)]
+mod cli_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_missing_cli_is_waited_for_a_while_other_failures_are_not() {
+        let missing = "Claude 프로그램을 찾지 못했어요 — Claude가 업데이트 중일 수 있어요. 잠시 뒤 다시 시도해요";
+        assert!(keeps_waiting(missing, None, 1_000));
+        assert!(keeps_waiting(missing, Some(1_000), 1_000 + CLI_WAIT_MS - 1));
+        assert!(!keeps_waiting(missing, Some(1_000), 1_000 + CLI_WAIT_MS));
+        assert!(!keeps_waiting("작업 폴더가 없어요: /x", None, 1_000));
+        assert!(!keeps_waiting("codex 실행 실패: Permission denied", None, 1_000));
+    }
+
+    #[test]
+    fn a_boss_is_told_not_to_remake_a_card_whose_cli_is_missing() {
+        let n = start_failed_notice("T-4", "Claude 프로그램을 찾지 못했어요 — …");
+        assert!(n.contains("새로 만들지 말고"), "{n}");
+        assert!(!start_failed_notice("T-4", "다른 이유").contains("새로 만들지 말고"));
     }
 }
