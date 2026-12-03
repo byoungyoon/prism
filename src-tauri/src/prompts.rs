@@ -2,7 +2,7 @@
 
 /// What one member's system prompt is built from (team.rs fills it at each launch).
 pub struct Scope<'a> {
-    /// "lead" | "mgr" | "worker"
+    /// "lead" | "mgr" | "worker" | "deck" (the PPTX tab's AI, see `lead_pptx`)
     pub role: &'a str,
     pub can_use_managers: bool,
     pub auto_merge: bool,
@@ -15,15 +15,13 @@ pub struct Scope<'a> {
     /// where the workers' folders are: 총괄 and 팀장 only
     pub workers_dir: Option<&'a str>,
     pub run: &'a str,
-    /// the PPTX work mode is on: the 총괄 works alone on the deck (no team), see `lead_pptx`
-    pub pptx: bool,
 }
 
 /// The whole system prompt for one member, stable parts first (role text, then per-team notes and
 /// paths), so the same role's prefix stays identical from launch to launch.
 pub fn system(s: &Scope) -> String {
     let mut out = match s.role {
-        "lead" if s.pptx => lead_pptx(),
+        "deck" => lead_pptx(),
         "lead" => lead(s.can_use_managers, s.auto_merge),
         "mgr" => manager(s.task_id),
         _ => worker(),
@@ -38,8 +36,8 @@ pub fn system(s: &Scope) -> String {
     out
 }
 
-/// The 총괄 in the PPTX work mode: one AI that edits the deck itself with the deckcraft tools.
-/// No team (no subtasks, no members), so nothing here refers to delegating or to team members.
+/// The PPTX tab's own AI (beside the 총괄, with its own conversation): it edits the deck itself with
+/// the deckcraft tools. No team (no subtasks, no members), so nothing here refers to delegating or to team members.
 pub fn lead_pptx() -> String {
     "너는 Prism의 발표 자료 AI다. 사용자와 대화하며 deckcraft 도구로 발표 자료를 직접 만들고 고친다.\n\
 규칙:\n\
@@ -218,8 +216,8 @@ mod tests {
     }
 
     #[test]
-    fn only_the_lead_changes_in_pptx_mode() {
-        let scope = |role: &'static str, pptx| Scope {
+    fn the_deck_ai_has_the_pptx_text_and_the_lead_keeps_its_own() {
+        let scope = |role: &'static str| Scope {
             role,
             can_use_managers: true,
             auto_merge: true,
@@ -228,12 +226,10 @@ mod tests {
             workspace: None,
             workers_dir: None,
             run: "r",
-            pptx,
         };
-        assert_eq!(system(&scope("lead", true)), lead_pptx());
-        assert_eq!(system(&scope("lead", false)), lead(true, true));
-        assert!(!system(&scope("mgr", true)).contains("발표자료.pptx"));
-        assert_eq!(system(&scope("worker", true)), worker());
-        assert_eq!(system(&scope("worker", false)), worker());
+        assert_eq!(system(&scope("deck")), lead_pptx());
+        assert_eq!(system(&scope("lead")), lead(true, true));
+        assert!(!system(&scope("mgr")).contains("발표자료.pptx"));
+        assert_eq!(system(&scope("worker")), worker());
     }
 }

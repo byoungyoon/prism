@@ -3,6 +3,16 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { call, on, isRemote, uploadFile } from "./transport";
 
+/** `lead-file://changed` payload: a file in the 총괄 folder finished changing */
+export type LeadFileChanged = {
+  projectId: string;
+  /** relative to the 총괄 folder */
+  path: string;
+  /** "mtimeNs:size" | "git:<sha>" | "missing" */
+  stamp: string;
+  exists: boolean;
+};
+
 export type Role = "lead" | "mgr" | "worker";
 export type AgentStatus = "work" | "wait" | "block" | "done" | "off";
 export type Stage = "queued" | "running" | "review" | "done" | "failed";
@@ -56,6 +66,21 @@ export interface StorageInfo {
   /** folders the cleanup would delete now */
   reclaimable: number;
   reclaimableBytes: number;
+}
+
+/** one kept version of 발표자료.pptx */
+export interface DeckVersion {
+  id: string;
+  /** bytes */
+  size: number;
+  /** when this version was made (ms since 1970) */
+  at: number;
+}
+
+/** kept versions of 발표자료.pptx, newest first: back = 한 단계 전으로 targets, forward = 다시 앞으로 targets */
+export interface DeckHistory {
+  back: DeckVersion[];
+  forward: DeckVersion[];
 }
 
 export interface CleanupReport {
@@ -215,6 +240,10 @@ export interface TeamSnapshot {
   agents: Agent[];
   tasks: Task[];
   chat: ChatMsg[];
+  /** the PPTX tab's own conversation (apart from the 총괄's `chat`). Missing in demo snapshots */
+  deckChat?: ChatMsg[];
+  /** the PPTX tab's AI once it has started (not one of `agents`) */
+  deck?: Agent | null;
   events: LogEvent[];
   costUsd: number;
   /** tokens used: today's totals and per card. Missing in demo snapshots (screenshot tool) */
@@ -480,6 +509,8 @@ export const api = {
   setWorkMode: (mode: string) => call<void>("set_work_mode", { mode }),
   getWorkMode: () => call<string | null>("get_work_mode"),
   /** desktop only: write bytes to a path the person picked in the save dialog */
+  /** this computer's Korean fonts (regular · bold) for the DeckCraft engine, which has none of its own */
+  koreanFonts: () => call<{ name: string; b64: string }[]>("korean_fonts"),
   writeFileBytes: (path: string, b64: string) => call<void>("file_write_bytes", { path, b64 }),
   setConfirmQuit: (on: boolean) => call<Prefs>("prefs_set_confirm_quit", { on }),
   setAlert: (kind: AlertKind, on: boolean) => call<Prefs>("prefs_set_alert", { kind, on }),
@@ -570,12 +601,34 @@ export const api = {
   stopTeam: (projectId: string) => call<void>("team_stop", { projectId }),
   getTeam: (projectId: string) => call<TeamSnapshot | null>("team_get", { projectId }),
   sendToLead: (projectId: string, text: string) => call<void>("lead_send", { projectId, text }),
+  /** a message for the PPTX tab's AI (its own conversation, not the 총괄's); it starts or comes back as needed */
+  sendToDeck: (projectId: string, text: string) => call<void>("deck_send", { projectId, text }),
   /** end the 총괄's conversation and start a fresh one: it writes a hand-over memo first (cards and workers stay) */
   renewLead: (projectId: string) => call<void>("lead_renew", { projectId }),
   /** a file in the 총괄 folder (path relative to it): raw bytes (base64) + stamp */
   leadFileBytes: (projectId: string, path: string) => call<{ b64: string; stamp: string }>("lead_file_bytes", { projectId, path }),
   /** "mtimeNs:size" | "git:<sha>" | "missing" (the 총괄 folder's file) */
+  /** writes a file into the 총괄's work folder; returns its new stamp */
+  leadFileSave: (projectId: string, path: string, b64: string) => call<string>("lead_file_save", { projectId, path, b64 }),
   leadFileStamp: (projectId: string, path: string) => call<string>("lead_file_stamp", { projectId, path }),
+  /** kept earlier versions of the 총괄 folder's 발표자료.pptx (saved automatically on every settled change, up to 20 per side), newest first */
+  deckHistory: (projectId: string) => call<DeckHistory>("deck_history_list", { projectId }),
+  /** 한 단계 전으로: the deck becomes back[0]; the deck as it was goes to forward. Fails with a plain message when there is nothing to go back to */
+  deckUndo: (projectId: string) => call<DeckHistory>("deck_undo", { projectId }),
+  /** 다시 앞으로: undoes a deckUndo (the deck becomes forward[0]). A new change after an undo moves forward into back */
+  deckRedo: (projectId: string) => call<DeckHistory>("deck_redo", { projectId }),
+  /** the 총괄's unsaved-edit copy of the deck (.prism/deck-draft.pptx), written before each save */
+  deckDraftSave: (projectId: string, b64: string) => call<void>("deck_draft_save", { projectId, b64 }),
+  /** the leftover draft as base64, or null when none is left (a save never finished) */
+  deckDraftLoad: (projectId: string) => call<string | null>("deck_draft_load", { projectId }),
+  deckDraftClear: (projectId: string) => call<void>("deck_draft_clear", { projectId }),
+  /** starts watching a file in the 총괄 folder; reports `lead-file://changed` after each settled write.
+   *  Rejects when the OS can't watch it: fall back to polling `leadFileStamp`. Each call needs an `leadFileUnwatch`. */
+  leadFileWatch: (projectId: string, path: string) => call<void>("lead_file_watch", { projectId, path }),
+  /** releases one `leadFileWatch`; the watch stops after the last release */
+  leadFileUnwatch: (projectId: string, path: string) => call<void>("lead_file_unwatch", { projectId, path }),
+  /** a 총괄 folder file settled after a change; `stamp` is the same format as `leadFileStamp` ("missing" when gone) */
+  onLeadFileChanged: (fn: (e: LeadFileChanged) => void): Promise<UnlistenFn> => on<LeadFileChanged>("lead-file://changed", fn),
   /** one order to several teams: the batch keeps track of them and makes a summary when all are done */
   batchCreate: (projectIds: string[], text: string) => call<Batch>("batch_create", { projectIds, text }),
   batchList: () => call<Batch[]>("batch_list"),
@@ -633,7 +686,20 @@ export const api = {
     on<{ projectId: string; agentId: string; entry: TranscriptEntry }>("agent://entry", fn),
   onSnapshot: (fn: (s: TeamSnapshot) => void): Promise<UnlistenFn> =>
     on<TeamSnapshot>("team://snapshot", fn),
+  /** a member's engine tool call starting or ending: the PPTX canvas moves its cursor there */
+  onEngineCursor: (fn: (e: EngineCursorEvent) => void): Promise<UnlistenFn> => on<EngineCursorEvent>("engine://cursor", fn),
 };
+
+/** `engine://cursor`: a member started (or finished) an engine tool call */
+export interface EngineCursorEvent {
+  projectId: string;
+  agentId: string;
+  name: string;
+  call: EngineCall;
+  toolId?: string | null;
+  at: number;
+  phase: "start" | "end";
+}
 
 // ── terminals ─────────────────────────────────────────
 

@@ -24,7 +24,7 @@ use crate::sys;
 const TS_PORT: &str = "8443";
 /// Biggest file a remote device may attach (raw bytes, not JSON).
 const MAX_UPLOAD: usize = 50 * 1024 * 1024;
-const EVENTS: [&str; 7] = ["team://snapshot", "agent://entry", "usage://update", "cli://status", "batch-update", "prefs", "churu-reward"];
+const EVENTS: [&str; 9] = ["engine://cursor", "team://snapshot", "agent://entry", "usage://update", "cli://status", "batch-update", "prefs", "churu-reward", "lead-file://changed"];
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -323,7 +323,7 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "project_touch" => ok(p::project_touch(projects(), arg(&a, "id")?)?),
         "prefs_get" => ok(p::prefs_get(projects())),
         "get_work_mode" => ok(p::get_work_mode(projects())),
-        "set_work_mode" => ok(p::set_work_mode(app.clone(), projects(), arg(&a, "mode")?)),
+        "set_work_mode" => ok(p::set_work_mode(projects(), arg(&a, "mode")?)),
         "reward_attend" => ok(p::reward_attend(app.clone(), projects())),
         "reward_pet" => ok(p::reward_pet(app.clone(), projects())),
         // 츄르 쓰기: 상점·뽑기와 고양이 이름·털색. 바뀐 값은 "prefs" 이벤트로 Mac과 모든 기기에 간다
@@ -349,6 +349,7 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "usage_get" => ok(t::usage_get(teams())),
         "usage_refresh" => ok(t::usage_refresh(app.clone()).await),
         "lead_send" => ok(t::lead_send(teams(), arg(&a, "projectId")?, arg(&a, "text")?)?),
+        "deck_send" => ok(t::deck_send(teams(), arg(&a, "projectId")?, arg(&a, "text")?)?),
         "team_branches" => ok(t::team_branches(app.clone(), arg(&a, "projectId")?).await?),
         "team_set_branch" => ok(t::team_set_branch(app.clone(), arg(&a, "projectId")?, arg(&a, "branch")?, arg(&a, "create")?).await?),
         "team_storage" => ok(t::team_storage(app.clone(), arg(&a, "projectId")?).await?),
@@ -371,7 +372,17 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "task_file_save" => ok(t::task_file_save(teams(), arg(&a, "projectId")?, arg(&a, "taskId")?, arg(&a, "path")?, arg(&a, "b64")?)?),
         "task_engine_files" => ok(t::task_engine_files(teams(), arg(&a, "projectId")?, arg(&a, "taskId")?, arg(&a, "exts")?)?),
         "lead_file_bytes" => ok(t::lead_file_bytes(teams(), arg(&a, "projectId")?, arg(&a, "path")?)?),
+        "lead_file_save" => ok(t::lead_file_save(teams(), arg(&a, "projectId")?, arg(&a, "path")?, arg(&a, "b64")?)?),
+        "korean_fonts" => ok(crate::fonts::korean_fonts()),
         "lead_file_stamp" => ok(t::lead_file_stamp(teams(), arg(&a, "projectId")?, arg(&a, "path")?)?),
+        "deck_history_list" => ok(t::deck_history_list(teams(), arg(&a, "projectId")?)?),
+        "deck_undo" => ok(t::deck_undo(teams(), arg(&a, "projectId")?)?),
+        "deck_redo" => ok(t::deck_redo(teams(), arg(&a, "projectId")?)?),
+        "deck_draft_save" => ok(t::deck_draft_save(teams(), arg(&a, "projectId")?, arg(&a, "b64")?)?),
+        "deck_draft_load" => ok(t::deck_draft_load(teams(), arg(&a, "projectId")?)?),
+        "deck_draft_clear" => ok(t::deck_draft_clear(teams(), arg(&a, "projectId")?)?),
+        "lead_file_watch" => ok(t::lead_file_watch(app.clone(), teams(), arg(&a, "projectId")?, arg(&a, "path")?)?),
+        "lead_file_unwatch" => ok(t::lead_file_unwatch(arg(&a, "projectId")?, arg(&a, "path")?)?),
         "attach_bytes" => ok(t::attach_bytes(projects(), arg(&a, "projectId")?, arg(&a, "name")?, arg(&a, "data")?)?),
         "batch_list" => ok(batches().list()),
         "batch_create" => ok(batches().create(arg(&a, "projectIds")?, arg(&a, "text")?)?),
