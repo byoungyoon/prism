@@ -9,6 +9,7 @@ mod fonts;
 mod install;
 mod launch;
 mod lead_watch;
+mod perms;
 mod projects;
 mod prompts;
 mod pty;
@@ -316,6 +317,11 @@ pub fn run() {
             app_quit_confirm,
             main_window_close,
             shot_window::shots_open,
+            perms::perm_status,
+            perms::perm_ask_folders,
+            perms::perm_ask_screen,
+            perms::perm_ask_notify,
+            perms::perm_open_settings,
             install_check,
             install_fix,
             projects::project_set_team,

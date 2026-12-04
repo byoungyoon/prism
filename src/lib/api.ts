@@ -499,6 +499,10 @@ export interface PtyState {
   tail: string;
 }
 
+export type PermStatus = { mac: boolean; screen: boolean; fullDisk: boolean | null };
+export type FolderAccess = { id: "desktop" | "documents" | "downloads"; ok: boolean };
+export type PermPane = "full_disk" | "files" | "screen" | "notifications";
+
 export const api = {
   remoteStatus: () => call<RemoteStatus>("remote_status"),
   setRemote: (on: boolean) => call<RemoteStatus>("remote_set", { on }),
@@ -522,6 +526,16 @@ export const api = {
   /** let the held-back window close (or quit) go through after the user pressed 끄기 */
   quitConfirm: (kind: QuitKind) => call<void>("app_quit_confirm", { kind }),
   installCheck: () => call<InstallIssue | null>("install_check"),
+  /** desktop (macOS): which privacy permissions Prism has, checked without asking */
+  permStatus: () => call<PermStatus>("perm_status"),
+  /** open Desktop / Documents / Downloads once, so macOS asks now instead of in the middle of work */
+  permAskFolders: () => call<FolderAccess[]>("perm_ask_folders"),
+  /** ask for screen recording; true when allowed */
+  permAskScreen: () => call<boolean>("perm_ask_screen"),
+  /** send a test notification (macOS asks to allow notifications the first time) */
+  permAskNotify: () => call<void>("perm_ask_notify"),
+  /** open a System Settings privacy pane */
+  permOpenSettings: (pane: PermPane) => call<void>("perm_open_settings", { pane }),
   installFix: (kind: InstallKind) => call<void>("install_fix", { kind }),
   clearRestart: () => call<Prefs>("prefs_clear_restart"),
   /** save every team and member's session (marked "restarted") right before the app restarts itself */

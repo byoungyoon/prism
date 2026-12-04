@@ -59,6 +59,8 @@ const SCREENS = {
   edit: "편집 (파일 편집 화면, 엔진이 없으면 설치 안내)",
   home: "홈 (프로젝트 목록)",
   settings: "팀 설정",
+  "perms-card": "팀 설정의 'macOS 권한 준비' 칸 (다시 열기 버튼)",
+  perms: "팀 설정에서 'macOS 권한 준비 → 다시 열기'를 눌러 뜬 권한 준비 창",
   shop: "츄르 상점 (관제탑에서 츄르 잔액 버튼을 눌러 연 상태)",
   "shop-cats": "상점 고양이 탭: 뽑기 버튼·확률표·보유 목록 (일부만 보유; -s gacha)",
   "shop-poor": "상점 고양이 탭: 츄르가 모자라 뽑기 버튼이 막힌 상태 (-s gacha-poor)",
@@ -204,6 +206,13 @@ function fakeApi(cmd, args, data) {
       return data.prefs;
     case "install_check":
       return data.install ?? null;
+    // 권한 준비 창: 전체 디스크·화면 기록은 아직, 폴더는 한 번 물어본 적 없음
+    case "perm_status":
+      return { mac: true, screen: false, fullDisk: false };
+    case "perm_ask_folders":
+      return [{ id: "desktop", ok: true }, { id: "documents", ok: true }, { id: "downloads", ok: false }];
+    case "perm_ask_screen":
+      return false;
     case "prefs_set_coat": {
       const coats = { ...data.prefs?.coats };
       if (args.coat) coats[args.member] = args.coat;
@@ -601,7 +610,7 @@ async function openScreen(page, screen, o, data) {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
         if (a) Object.assign(set, { view: { name: "agent", id: a.id }, projectId: focus });
-      } else if (screen === "settings") Object.assign(set, { view: { name: "settings" }, projectId: focus });
+      } else if (screen === "settings" || screen.startsWith("perms")) Object.assign(set, { view: { name: "settings" }, projectId: focus });
       else Object.assign(set, { view: { name: "main" }, projectId: focus ?? app.getState().projectId });
       app.setState(set);
       if (screen === "edit" && edit) window.__openEdit(edit.projectId, edit.taskId, edit.path);
@@ -652,6 +661,15 @@ async function openScreen(page, screen, o, data) {
     await page.evaluate(() => window.__app.getState().openAccounts());
     await page.getByRole("dialog", { name: "계정" }).waitFor();
     if (screen === "account-end") await page.getByRole("dialog", { name: "계정" }).evaluate((el) => (el.scrollTop = el.scrollHeight));
+  }
+  if (screen.startsWith("perms")) {
+    const card = page.getByRole("heading", { name: "macOS 권한 준비" });
+    await card.waitFor({ timeout: 15000 });
+    await card.scrollIntoViewIfNeeded();
+    if (screen === "perms") {
+      await page.getByRole("button", { name: "다시 열기" }).click();
+      await page.getByRole("dialog", { name: "권한 준비하기" }).waitFor();
+    }
   }
   if (screen.startsWith("install-")) await page.getByRole("alertdialog").waitFor({ timeout: 15000 });
   if (screen === "arrange" || screen === "lift") {
