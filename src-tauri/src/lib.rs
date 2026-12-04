@@ -3,6 +3,7 @@ mod alerts;
 mod batch;
 mod clis;
 mod dashboard;
+mod drop_in;
 mod engines;
 mod faults;
 mod fonts;
@@ -310,6 +311,7 @@ pub fn run() {
             projects::get_work_mode,
             projects::set_work_mode,
             projects::file_write_bytes,
+            drop_in::drop_read,
             fonts::korean_fonts,
             projects::prefs_set,
             projects::prefs_set_auto_resume,

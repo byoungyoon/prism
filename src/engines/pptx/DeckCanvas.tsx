@@ -16,6 +16,7 @@ import {
 } from "react";
 import { FALLBACK_FONTS, findShape, EMU_PX, type Box, type Deck, type Slide } from "./model";
 import { SlideView } from "./SlideView";
+import { hasStuff, imageBlob, inDesktopApp, isOutsideDrag, listenDesktopDrops, placeDrop, skippedNote, stuffFromDataTransfer, DROP_HINT, type DropStuff } from "./dropIn";
 import {
   boardToScreen,
   boxFromPoints,
@@ -231,24 +232,65 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
   const pointerRef = useRef<{ x: number; y: number } | null>(null);
   const framesRef = useRef(frames);
   framesRef.current = frames;
-  const hasFiles = (e: RDragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+  // ── drag and drop from outside (dropIn.ts): photos, text, .txt/.md, in the app and in a browser ──
+  const [dropNote, setDropNote] = useState("");
+  const dropStuffAt = async (p: { clientX: number; clientY: number }, read: () => Promise<DropStuff>) => {
+    try {
+      const stuff = await read();
+      setDropNote(skippedNote(stuff.skipped));
+      if (!hasStuff(stuff)) return;
+      const b = toBoard(p);
+      const f = zoneAt(framesRef.current, b.x, b.y);
+      // dropped on a slide or its work area: right there; far beside the slides: the current slide's middle
+      const slideIndex = f ? f.index : selectionRef.current.slide;
+      const pics: Awaited<ReturnType<typeof readPicture>>[] = [];
+      for (const img of stuff.images) pics.push(await readPicture(imageBlob(img)).catch(() => null as never));
+      const ids = placeDrop(deck, slideIndex, f ? toSlide(f, b) : undefined, pics.filter(Boolean), stuff.texts, pictureBox);
+      if (!ids.length) return;
+      onChange();
+      onTool("select");
+      onSelect({ slide: slideIndex, ids });
+      box.current?.focus({ preventScroll: true });
+    } catch (err) {
+      setDropNote(`끌어놓은 것을 넣지 못했어요: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const dropRef = useRef(dropStuffAt);
+  dropRef.current = dropStuffAt;
+  useEffect(() => {
+    if (!dropNote) return;
+    const t = setTimeout(() => setDropNote(""), 4000);
+    return () => clearTimeout(t);
+  }, [dropNote]);
+  const overCanvas = (p: { clientX: number; clientY: number } | null) => {
+    const r = box.current?.getBoundingClientRect();
+    return !!p && !!r && r.width > 0 && p.clientX >= r.left && p.clientX <= r.right && p.clientY >= r.top && p.clientY <= r.bottom;
+  };
+  // the desktop app: Tauri takes every drag from outside (HTML drop never comes), so listen to its events
+  useEffect(
+    () =>
+      listenDesktopDrops({
+        over: (p) => setDropOver(overCanvas(p)),
+        drop: (p, read) => {
+          setDropOver(false);
+          if (overCanvas(p)) void dropRef.current(p, read);
+        },
+      }),
+    [],
+  );
   const onDragOver = (e: RDragEvent<HTMLDivElement>) => {
-    if (!hasFiles(e)) return;
+    if (!isOutsideDrag(Array.from(e.dataTransfer.types))) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "copy";
     if (!dropOver) setDropOver(true);
   };
   const onDrop = (e: RDragEvent<HTMLDivElement>) => {
-    if (!hasFiles(e)) return;
+    if (!isOutsideDrag(Array.from(e.dataTransfer.types))) return;
     e.preventDefault();
     setDropOver(false);
-    const files = imageFiles(e.dataTransfer.files);
-    if (!files.length) return;
-    const b = toBoard(e);
-    const f = zoneAt(frames, b.x, b.y);
-    // dropped on a slide or its work area: right there; far beside the slides: the current slide's middle
-    if (f) void insertPictures(files, f.index, toSlide(f, b));
-    else void insertPictures(files, selection.slide);
+    if (inDesktopApp()) return; // the window event above takes it
+    const stuff = stuffFromDataTransfer(e.dataTransfer);
+    void dropRef.current({ clientX: e.clientX, clientY: e.clientY }, () => stuff);
   };
 
   // ── geometry helpers ──
@@ -699,7 +741,12 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
 
       {dropOver && (
         <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border-2 border-dashed border-[var(--navy)] bg-[rgba(var(--navy-rgb),0.06)]">
-          <span className="rounded-md bg-white/90 px-3 py-1.5 text-[12px] text-[var(--text)] shadow">놓은 자리에 사진을 넣어요</span>
+          <span className="rounded-md bg-white/90 px-3 py-1.5 text-[12px] text-[var(--text)] shadow">{DROP_HINT}</span>
+        </div>
+      )}
+      {dropNote && (
+        <div role="status" className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md bg-white/95 px-3 py-1.5 text-[12px] text-[var(--text)] shadow">
+          {dropNote}
         </div>
       )}
 
