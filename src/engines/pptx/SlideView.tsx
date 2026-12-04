@@ -11,20 +11,26 @@ interface Props {
   ghost?: Map<number, Box> | null;
   /** a shape being edited in place: its text is hidden under the editor */
   editing?: number | null;
+  /** the work-area layer (작업대): only the shapes, unclipped and without the slide's background */
+  bare?: boolean;
 }
 
-export const SlideView = memo(function SlideView({ slide, scale, ghost, editing }: Props) {
+export const SlideView = memo(function SlideView({ slide, scale, ghost, editing, bare }: Props) {
   return (
     <div
-      className="absolute inset-0 overflow-hidden"
-      style={{
-        background: slide.background,
-        backgroundImage: slide.backgroundImage ? `url("${slide.backgroundImage}")` : undefined,
-        backgroundSize: "100% 100%",
-      }}
+      className={bare ? "absolute inset-0" : "absolute inset-0 overflow-hidden"}
+      style={
+        bare
+          ? undefined
+          : {
+              background: slide.background,
+              backgroundImage: slide.backgroundImage ? `url("${slide.backgroundImage}")` : undefined,
+              backgroundSize: "100% 100%",
+            }
+      }
     >
       {slide.shapes.map((s) => (
-        <ShapeView key={s.id} shape={s} scale={scale} slideIndex={slide.index} ghost={ghost?.get(s.id)} hideText={editing === s.id} top />
+        <ShapeView key={s.id} shape={s} scale={scale} slideIndex={slide.index} ghost={ghost?.get(s.id)} hideText={editing === s.id} top={!bare} />
       ))}
     </div>
   );

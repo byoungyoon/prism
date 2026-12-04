@@ -11,6 +11,7 @@ import { isRemote } from "../lib/transport";
 import { useApp } from "../store";
 import { Deck, shapeLabel, type Box, type Shape, type Slide } from "../engines/pptx/model";
 import { DeckEditor } from "../engines/pptx/DeckEditor";
+import { placeOf } from "../engines/pptx/canvasMath";
 import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
 import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
@@ -94,6 +95,31 @@ function applyOps(deck: Deck, ops: MergeOp[]) {
 
 const PPTX_KIND = { label: "PowerPoint", ext: "pptx", mime: PPTX_MIME };
 const PDF_KIND = { label: "PDF", ext: "pdf", mime: "application/pdf" };
+
+/**
+ * the deck to hand out (pptx로 저장): what lies wholly on the work area (작업대, off the slide) is left
+ * out. 발표자료.pptx itself keeps it where it is — PowerPoint and Keynote treat off-slide shapes as
+ * their own pasteboard (kept, never shown in a show or PDF), so reopening brings them back.
+ */
+/** how a shape off the slide is marked for the AI */
+const WORK_TAG = { in: "", edge: " (슬라이드에 걸침: 밖은 잘림)", out: " (슬라이드 밖 작업대: 발표·내보내기에 안 나옴)" } as const;
+
+function withoutWorkArea(bytes: Uint8Array): Uint8Array {
+  const out = Deck.open(bytes);
+  try {
+    let cut = false;
+    for (const sl of out.slides()) {
+      const ids = sl.shapes.filter((s) => placeOf(s, sl) === "out").map((s) => s.id);
+      if (ids.length) {
+        out.deleteShapes(sl.index, ids);
+        cut = true;
+      }
+    }
+    return cut ? out.save() : bytes;
+  } finally {
+    out.dispose();
+  }
+}
 
 /** desktop and web both save through the browser's download when the native save dialog isn't there */
 async function saveDeck(name: string, bytes: Uint8Array, kind: { label: string; ext: string; mime: string } = PPTX_KIND): Promise<void> {
@@ -697,7 +723,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     const d = deckRef.current;
     if (!d) return;
     try {
-      await saveDeck(MAIN_FILE, d.save());
+      await saveDeck(MAIN_FILE, withoutWorkArea(d.save()));
     } catch (e) {
       setError(`저장하지 못했어요: ${messageOf(e)}`);
     }
@@ -748,7 +774,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
             `- 영역(슬라이드 기준 비율 0~1): x ${ratio.x}, y ${ratio.y}, 너비 ${ratio.w}, 높이 ${ratio.h}`,
             `- 영역(EMU): x ${Math.round(box.x)}, y ${Math.round(box.y)}, cx ${Math.round(box.w)}, cy ${Math.round(box.h)}`,
             hit.length ? "- 걸친 도형:" : "- 걸친 도형: 없음 (빈 자리)",
-            ...hit.slice(0, 20).map((sh) => `  · #${sh.id} ${shapeLabel(sh)}${sh.text ? ` "${oneLine(sh.text)}"` : ""}`),
+            ...hit.slice(0, 20).map((sh) => `  · #${sh.id} ${shapeLabel(sh)}${sh.text ? ` "${oneLine(sh.text)}"` : ""}${WORK_TAG[placeOf(sh, s)]}`),
             "",
           ];
         }),

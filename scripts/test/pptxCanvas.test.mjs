@@ -9,6 +9,8 @@ import {
   hitTop,
   layoutFrames,
   mapInto,
+  placeOf,
+  zoneAt,
   marqueeIds,
   resizeBox,
   screenToBoard,
@@ -24,7 +26,8 @@ const slide = (shapes) => ({ width: W, height: H, shapes });
 test("슬라이드 프레임은 세로로 간격을 두고 쌓인다", () => {
   const f = layoutFrames([{ width: W, height: H }, { width: W, height: H }]);
   assert.equal(f[0].y, 0);
-  assert.equal(f[1].y, H + 120 * 9525);
+  // the slide's work area below, the gap, the next slide's work area above
+  assert.equal(f[1].y, H + H * 0.5 + 120 * 9525 + H * 0.5);
   assert.equal(f[1].x, 0);
   assert.equal(f[1].index, 1);
 });
@@ -55,7 +58,7 @@ test("맞춤 보기는 모든 프레임을 가운데 두고 화면 안에 넣는
   const frames = layoutFrames([{ width: W, height: H }, { width: W, height: H }]);
   const v = fitView(frames, 1200, 800);
   const top = boardToScreen(v, 0, 0);
-  const bottom = boardToScreen(v, 0, 2 * H + 120 * 9525);
+  const bottom = boardToScreen(v, 0, frames[1].y + H);
   assert.ok(top.y >= 0 && bottom.y <= 800);
   assert.ok(Math.abs((top.y + bottom.y) / 2 - 400) < 1);
 });
@@ -136,4 +139,20 @@ test("영역 선택은 걸치기만 해도 고른다", () => {
   const shapes = [box(0, 0, 100, 100, 1), box(200, 200, 100, 100, 2), box(400, 400, 10, 10, 3)];
   assert.deepEqual(marqueeIds(shapes, { x: 90, y: 90, w: 150, h: 150 }), [1, 2]);
   assert.deepEqual(marqueeIds(shapes, { x: 500, y: 0, w: 10, h: 10 }), []);
+});
+
+test("작업대: 슬라이드 둘레 절반 크기까지 그 슬라이드 자리로 잡힌다", () => {
+  const frames = layoutFrames([{ width: W, height: H }, { width: W, height: H }]);
+  assert.equal(zoneAt(frames, -W * 0.4, H / 2)?.index, 0);
+  assert.equal(zoneAt(frames, W * 1.4, -H * 0.4)?.index, 0);
+  assert.equal(zoneAt(frames, W / 2, frames[1].y - H * 0.4)?.index, 1);
+  assert.equal(zoneAt(frames, -W * 0.6, H / 2), undefined);
+});
+
+test("작업대: 슬라이드 안·걸침·밖을 가른다", () => {
+  const s = { width: W, height: H };
+  assert.equal(placeOf(box(0, 0, W, H), s), "in");
+  assert.equal(placeOf(box(-100, 0, 1000, 1000), s), "edge");
+  assert.equal(placeOf(box(W, 0, 1000, 1000), s), "out");
+  assert.equal(placeOf(box(-2000, -2000, 1000, 1000), s), "out");
 });

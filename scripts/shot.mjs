@@ -86,6 +86,7 @@ const SCREENS = {
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-pdf": "PPTX 탭에서 '파일 ▾ → PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
+  "pptx-workarea": "PPTX 탭 슬라이드 밖 작업대: 왼쪽에 네모를 그리고, 오른쪽에 사진을 놓고, 하나는 슬라이드에 걸치게 옮긴 모습 (pptx·PDF도 shots/에 받음; -s pptx)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
@@ -686,6 +687,7 @@ async function openScreen(page, screen, o, data) {
       console.log(`PDF 저장: ${file}`);
     }
     if (screen === "pptx-picture") await insertPictures(page);
+    if (screen === "pptx-workarea") await useWorkArea(page, o);
     if (screen === "pptx-menu") {
       await page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 });
       await page.getByRole("menu", { name: "파일" }).waitFor();
@@ -943,6 +945,89 @@ main().then(
 );
 
 /** PPTX 캔버스에 사진 넣기: 슬라이드 1에 끌어놓기(webp→png 변환), ⌘V 붙여넣기(png), '사진' 버튼(파일 고르기) */
+/** the PPTX work area (작업대): draw, drop and move things beside slide 1, then download the pptx and PDF */
+async function useWorkArea(page, o) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  const board = page.locator('div[tabindex="0"].select-none').first();
+  await board.waitFor();
+  await page.waitForTimeout(400);
+  const slideRect = () => board.evaluate((el) => {
+    const r = el.querySelector(".bg-white")?.getBoundingClientRect();
+    return r && { x: r.x, y: r.y, w: r.width, h: r.height };
+  });
+  // slide 1 at about 45% of the board's width, in the middle (its work area shows all around)
+  let b = await board.boundingBox();
+  let s = await slideRect();
+  await board.evaluate((el, { x, y, f }) => el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, clientX: x, clientY: y, deltaY: -Math.log(f) / 0.003 })), { x: s.x + s.w / 2, y: s.y + s.h / 2, f: (b.width * 0.45) / s.w });
+  await page.waitForTimeout(200);
+  s = await slideRect();
+  await page.mouse.move(s.x + s.w / 2, s.y + s.h / 2);
+  await page.mouse.wheel(s.x + s.w / 2 - (b.x + b.width / 2), s.y + s.h / 2 - (b.y + b.height / 2));
+  await page.waitForTimeout(200);
+  s = await slideRect();
+  // 1) 네모 그리기: 슬라이드 왼쪽 작업대
+  await board.focus();
+  await page.keyboard.press("r");
+  await page.mouse.move(s.x - s.w * 0.4, s.y + s.h * 0.15);
+  await page.mouse.down();
+  await page.mouse.move(s.x - s.w * 0.08, s.y + s.h * 0.45, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  // 2) 사진 끌어놓기: 슬라이드 오른쪽 작업대
+  const bytes = await page.evaluate(async () => {
+    const c = document.createElement("canvas");
+    c.width = 600;
+    c.height = 400;
+    const g = c.getContext("2d");
+    const gr = g.createLinearGradient(0, 0, 600, 400);
+    gr.addColorStop(0, "#2f3e66");
+    gr.addColorStop(1, "#e58f4c");
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 600, 400);
+    g.fillStyle = "#fff";
+    g.font = "bold 60px sans-serif";
+    g.textAlign = "center";
+    g.fillText("작업대 사진", 300, 220);
+    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  await board.evaluate(
+    (el, { bytes, x, y }) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "작업대.png", { type: "image/png" }));
+      for (const type of ["dragenter", "dragover", "drop"]) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt }));
+    },
+    { bytes, x: s.x + s.w * 1.27, y: s.y + s.h * 0.3 },
+  );
+  await page.waitForTimeout(600);
+  // 3) 방금 놓은 사진을 슬라이드 오른쪽 끝에 걸치게 아래로 끌어 옮긴다
+  await page.mouse.move(s.x + s.w * 1.27, s.y + s.h * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(s.x + s.w * 1.05, s.y + s.h * 0.72, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  // 4) 그린 네모는 작업대에 그대로; 하나 더: 사진을 하나 더 놓아 작업대에 둔다
+  await board.evaluate(
+    (el, { bytes, x, y }) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "작업대2.png", { type: "image/png" }));
+      for (const type of ["dragenter", "dragover", "drop"]) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt }));
+    },
+    { bytes, x: s.x + s.w * 1.27, y: s.y + s.h * 0.15 },
+  );
+  await page.waitForTimeout(600);
+  // 내보낸 파일: pptx·PDF를 shots/에 받아 둔다
+  for (const item of [/pptx로 저장/, /PDF로 저장/]) {
+    const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 }).then(() => page.getByRole("menuitem", { name: item }).click())]);
+    const file = path.join(o.out, `${o.name || o.scenario}-workarea-${dl.suggestedFilename()}`);
+    await dl.saveAs(file);
+    console.log(`내보냄: ${file}`);
+  }
+  await page.keyboard.press("Escape");
+  await page.mouse.move(b.x + 5, b.y + 5);
+  await page.waitForTimeout(300);
+}
+
 async function insertPictures(page) {
   await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
   const board = page.locator('div[tabindex="0"].select-none').first();

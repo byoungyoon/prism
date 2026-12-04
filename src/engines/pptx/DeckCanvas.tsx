@@ -22,12 +22,12 @@ import {
   boxToScreenRect,
   centerView,
   fitView,
-  frameAt,
   handlePoint,
   hitTop,
   layoutFrames,
   mapInto,
   marqueeIds,
+  placeOf,
   pxPerEmu,
   resizeBox,
   roundBox,
@@ -35,6 +35,8 @@ import {
   snapMove,
   snapTol,
   unionBox,
+  workArea,
+  zoneAt,
   zoomAt,
   type Frame,
   type Guide,
@@ -207,6 +209,10 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
   insertRef.current = insertPictures;
 
   const [dropOver, setDropOver] = useState(false);
+  /** the last pointer position over the board (board units), for ⌘V */
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const framesRef = useRef(frames);
+  framesRef.current = frames;
   const hasFiles = (e: RDragEvent) => Array.from(e.dataTransfer.types).includes("Files");
   const onDragOver = (e: RDragEvent<HTMLDivElement>) => {
     if (!hasFiles(e)) return;
@@ -221,8 +227,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     const files = imageFiles(e.dataTransfer.files);
     if (!files.length) return;
     const b = toBoard(e);
-    const f = frameAt(frames, b.x, b.y);
-    // dropped beside the slides: the current slide's middle
+    const f = zoneAt(frames, b.x, b.y);
+    // dropped on a slide or its work area: right there; far beside the slides: the current slide's middle
     if (f) void insertPictures(files, f.index, toSlide(f, b));
     else void insertPictures(files, selection.slide);
   };
@@ -234,7 +240,11 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       const files = imageFiles(Array.from(e.clipboardData?.items ?? []).filter((it) => it.kind === "file").map((it) => it.getAsFile()).filter((f): f is File => !!f));
       if (!files.length) return;
       e.preventDefault();
-      void insertRef.current(files, selectionRef.current.slide);
+      // the pointer over a slide or its work area: there; else the current slide's middle
+      const at = pointerRef.current;
+      const f = at && zoneAt(framesRef.current, at.x, at.y);
+      if (f) void insertRef.current(files, f.index, { x: at.x - f.x, y: at.y - f.y });
+      else void insertRef.current(files, selectionRef.current.slide);
     };
     document.addEventListener("paste", onPaste);
     return () => document.removeEventListener("paste", onPaste);
@@ -332,7 +342,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     }
     if (e.button !== 0) return;
     const b = toBoard(e);
-    const f = frameAt(frames, b.x, b.y);
+    // a slide or the work area around it (작업대): both are drawn, selected and dropped on alike
+    const f = zoneAt(frames, b.x, b.y);
     const p = f ? toSlide(f, b) : null;
 
     if (tool !== "select") {
@@ -473,7 +484,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
 
   const onDoubleClick = (e: RMouseEvent<HTMLDivElement>) => {
     const b = toBoard(e);
-    const f = frameAt(frames, b.x, b.y);
+    const f = zoneAt(frames, b.x, b.y);
     if (!f || tool !== "select") return;
     const hit = hitTop(slides[f.index], b.x - f.x, b.y - f.y);
     if (hit && hit.textable && (hit.kind === "text" || hit.kind === "shape")) {
@@ -604,7 +615,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
   const editTarget = editing ? slides[editing.slide]?.shapes.find((s) => s.id === editing.id) ?? null : null;
   const guides = op?.kind === "move" ? op.guides : [];
 
-  const frameBox = (f: Frame): Box => boxToScreenRect(view, f);
+  const frameBox = (f: Box): Box => boxToScreenRect(view, f);
   const dropFrame = (r: Box) => r.x + r.w < 0 || r.y + r.h < 0 || r.x > size.w || r.y > size.h;
 
   return (
@@ -614,6 +625,12 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       className="relative size-full select-none overflow-hidden bg-[#e9e4dc] outline-none"
       style={{ cursor: spaceDown ? "grab" : tool === "select" ? undefined : "crosshair" }}
       onPointerDown={onPointerDown}
+      onPointerMove={(e) => {
+        pointerRef.current = toBoard(e);
+      }}
+      onPointerLeave={() => {
+        pointerRef.current = null;
+      }}
       onDoubleClick={onDoubleClick}
       onDragOver={onDragOver}
       onDragLeave={(e) => {
@@ -634,11 +651,29 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     >
       {frames.map((f) => {
         const r = frameBox(f);
-        const onScreen = !dropFrame(r);
+        const wa = frameBox(workArea(f));
+        if (dropFrame(wa)) return null;
         const active = f.index === selection.slide;
         const g = ghostOn(f.index);
+        const sl = slides[f.index];
+        // anything (or its drag preview) off the slide: drawn faded on the work area, under the slide
+        const outside = !!g || sl.shapes.some((s) => placeOf(s, sl) !== "in");
         return (
-          <div key={f.index} className="absolute" style={{ left: r.x, top: r.y, width: r.w, height: r.h }}>
+          <div key={f.index}>
+            <div
+              className="pointer-events-none absolute rounded-md"
+              style={{ ...rectStyle(wa), background: active ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.14)", outline: "1px dashed rgba(60,50,40,0.16)", outlineOffset: -1 }}
+            >
+              {active && k * f.h > 80 && (
+                <span className="absolute bottom-1.5 left-2 whitespace-nowrap text-[10px] text-[var(--done)]">작업대 · 슬라이드 밖은 발표·내보내기에 안 나와요</span>
+              )}
+            </div>
+            {outside && (
+              <div className="pointer-events-none absolute" style={{ ...rectStyle(r), opacity: 0.42 }} data-workarea={f.index}>
+                <SlideView slide={sl} scale={k} ghost={g} editing={editing?.slide === f.index ? editing.id : null} bare />
+              </div>
+            )}
+          <div className="absolute" style={{ left: r.x, top: r.y, width: r.w, height: r.h }}>
             <div className="pointer-events-none absolute -top-5 left-0 whitespace-nowrap text-[11px]" style={{ color: active ? "var(--text)" : "var(--done)", fontWeight: active ? 600 : 400 }}>
               {`슬라이드 ${f.index + 1}`}
             </div>
@@ -646,15 +681,9 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
               className="absolute inset-0 overflow-hidden bg-white"
               style={{ boxShadow: active ? "0 0 0 2px var(--navy)" : "0 1px 4px rgba(0,0,0,0.12)" }}
             >
-              {onScreen && (
-                <SlideView
-                  slide={slides[f.index]}
-                  scale={k}
-                  ghost={g}
-                  editing={editing?.slide === f.index ? editing.id : null}
-                />
-              )}
+              <SlideView slide={sl} scale={k} ghost={g} editing={editing?.slide === f.index ? editing.id : null} />
             </div>
+          </div>
           </div>
         );
       })}
@@ -783,7 +812,7 @@ export async function readPicture(file: Blob): Promise<{ bytes: Uint8Array; ext:
   return { bytes: new Uint8Array(await png.arrayBuffer()), ext: "png", w, h };
 }
 
-/** a picture's box: its own ratio, at most 60% of the slide (and no bigger than its pixels), centered on a point, kept on the slide */
+/** a picture's box: its own ratio, at most 60% of the slide (and no bigger than its pixels), centered on a point, kept on the slide (unless the point is off it) */
 export function pictureBox(px: { w: number; h: number }, slide: { width: number; height: number }, at?: { x: number; y: number }): Box {
   const w0 = Math.max(1, px.w) * EMU_PX;
   const h0 = Math.max(1, px.h) * EMU_PX;
@@ -792,6 +821,8 @@ export function pictureBox(px: { w: number; h: number }, slide: { width: number;
   const h = h0 * s;
   const cx = at?.x ?? slide.width / 2;
   const cy = at?.y ?? slide.height / 2;
+  // dropped on the work area (작업대): stays there, as dropped
+  if (cx < 0 || cy < 0 || cx > slide.width || cy > slide.height) return roundBox({ x: cx - w / 2, y: cy - h / 2, w, h });
   const x = Math.max(0, Math.min(slide.width - w, cx - w / 2));
   const y = Math.max(0, Math.min(slide.height - h, cy - h / 2));
   return roundBox({ x, y, w, h });
