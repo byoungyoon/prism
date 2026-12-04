@@ -2,6 +2,8 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { call, on, isRemote, uploadFile } from "./transport";
+import { SLIDES } from "./variant";
+import { viewedFileFor } from "../slides/viewed";
 
 /** `lead-file://changed` payload: a file in the 총괄 folder finished changing */
 export type LeadFileChanged = {
@@ -56,6 +58,28 @@ export interface TeamConfig {
   safe: boolean;
   /** the 총괄 merges finished work into the team branch itself (asks only on a clash or failing check) */
   autoMerge: boolean;
+}
+
+/** Prism Slides 첫 화면: 최근에 연 작업 폴더 */
+export interface RecentFolder {
+  path: string;
+  name: string;
+  /** false: the folder is gone (shown faded) */
+  exists: boolean;
+}
+
+/** a file in a work folder (its top level): a deck or a reference file */
+export interface FolderDoc {
+  name: string;
+  path: string;
+  kind: "deck" | "material";
+  size: number;
+}
+
+/** Prism Slides: the message to the 총괄 says which file the person is looking at */
+function withViewedFile(projectId: string, text: string): string {
+  const viewed = viewedFileFor(projectId);
+  return viewed ? `[지금 보는 파일: ${viewed}]\n${text}` : text;
 }
 
 export interface Project {
@@ -605,6 +629,11 @@ export const api = {
   importProject: (path: string) => call<Project>("project_import", { path }),
   /** take a brought-in folder off the list; the folder stays as it is */
   forgetProject: (id: string) => call<void>("project_forget", { id }),
+  // Prism Slides 작업 폴더 (첫 화면과 파일 탭)
+  recentFolders: () => call<RecentFolder[]>("folder_recent_list"),
+  touchRecentFolder: (path: string) => call<RecentFolder[]>("folder_recent_touch", { path }),
+  forgetRecentFolder: (path: string) => call<RecentFolder[]>("folder_recent_forget", { path }),
+  folderDocs: (path: string) => call<FolderDoc[]>("folder_docs_list", { path }),
   touchProject: (id: string) => call<Project>("project_touch", { id }),
   setTeam: (id: string, team: TeamConfig) => call<Project>("project_set_team", { id, team }),
   setPreset: (id: string, preset: PresetName) => call<Project>("project_set_preset", { id, preset }),
@@ -620,7 +649,7 @@ export const api = {
   startTeam: (projectId: string, cwd?: string) => call<TeamSnapshot>("team_start", { projectId, cwd: cwd ?? null }),
   stopTeam: (projectId: string) => call<void>("team_stop", { projectId }),
   getTeam: (projectId: string) => call<TeamSnapshot | null>("team_get", { projectId }),
-  sendToLead: (projectId: string, text: string) => call<void>("lead_send", { projectId, text }),
+  sendToLead: (projectId: string, text: string) => call<void>("lead_send", { projectId, text: SLIDES ? withViewedFile(projectId, text) : text }),
   /** a message for the PPTX tab's AI (its own conversation, not the 총괄's); it starts or comes back as needed */
   sendToDeck: (projectId: string, text: string) => call<void>("deck_send", { projectId, text }),
   /** end the 총괄's conversation and start a fresh one: it writes a hand-over memo first (cards and workers stay) */

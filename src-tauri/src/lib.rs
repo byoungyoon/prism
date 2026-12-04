@@ -9,6 +9,7 @@ mod fonts;
 mod install;
 mod launch;
 mod lead_watch;
+mod folders;
 mod projects;
 mod prompts;
 mod pty;
@@ -336,6 +337,10 @@ pub fn run() {
             projects::project_set_knowledge,
             projects::project_import,
             projects::project_forget,
+            folders::folder_recent_list,
+            folders::folder_recent_touch,
+            folders::folder_recent_forget,
+            folders::folder_docs_list,
             projects::knowledge_get,
             projects::knowledge_set,
             projects::worktrees_list,

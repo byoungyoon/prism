@@ -9,6 +9,7 @@ import { useShallow } from "zustand/react/shallow";
 import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
+import { SLIDES } from "../lib/variant";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -495,11 +496,11 @@ export function SettingsScreen() {
           </span>
         </Card>
 
-        <Card title="앱을 켜면 지난번 팀 자동 출근" aside={<Switch on={autoResume} onChange={(on) => void setAutoResume(on)} label="앱을 켜면 지난번에 일하던 팀 자동 출근" />}>
+        {!SLIDES && <Card title="앱을 켜면 지난번 팀 자동 출근" aside={<Switch on={autoResume} onChange={(on) => void setAutoResume(on)} label="앱을 켜면 지난번에 일하던 팀 자동 출근" />}>
           <span className="text-[12px] leading-relaxed text-ink-2">
             앱을 끌 때 출근해 있던 팀들이 앱을 켜면 알아서 다시 출근해요. 모든 팀에 적용되는 설정이고, 팀은 하던 일을 이어서 해요.
           </span>
-        </Card>
+        </Card>}
 
         <Card title="창을 닫거나 앱을 끌 때 한 번 물어보기" aside={<Switch on={confirmQuit} onChange={(on) => void setConfirmQuit(on)} label="창을 닫거나 앱을 끌 때 한 번 물어보기" />}>
           <span className="text-[12px] leading-relaxed text-ink-2">

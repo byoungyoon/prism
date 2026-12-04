@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { create } from "zustand";
 import { isRemote, onResync } from "./lib/transport";
+import { SLIDES } from "./lib/variant";
 import { notifyUser } from "./lib/notify";
 import { useEngineEdit } from "./engines/editing";
 import { plainAction } from "./lib/plainAction";
@@ -419,7 +420,7 @@ export const useApp = create<AppState>((set, get) => {
           set({ lastTeams: known, autoResume: prefs.autoResume, confirmQuit: prefs.confirmQuit, askAlert: prefs.askAlert, workAlert: prefs.workAlert, autoAllowSafe: prefs.autoAllowSafe, slidesAi: prefs.slidesAi ?? null });
           // restarted for an update: everyone comes back, whatever the setting says
           const updated = prefs.restart === "update";
-          if ((prefs.autoResume || updated) && !autoResumed) {
+          if (!SLIDES && (prefs.autoResume || updated) && !autoResumed) {
             autoResumed = true;
             const todo = known.filter((id) => !isLive(get().teams[id]));
             if (todo.length) {

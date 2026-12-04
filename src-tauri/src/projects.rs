@@ -156,6 +156,9 @@ pub struct Settings {
     /// Prism Slides만 쓴다: 총괄·작업자가 쓸 AI. 없으면 각 팀의 설정을 그대로 쓴다. Prism 본체는 무시한다
     #[serde(default)]
     pub slides_ai: Option<SlidesAi>,
+    /// 작업 폴더 (Prism Slides): 최근에 연 폴더 경로, 최근 순. 최대 10개 (folders.rs)
+    #[serde(default)]
+    pub recent_folders: Vec<String>,
 }
 
 /// 한 칸(총괄·작업자)이 쓸 AI 프로그램과 모델 (팀 설정의 RoleConfig에서 최대 인원을 뺀 것)
@@ -262,6 +265,7 @@ impl Default for Settings {
             churu_rest: 0,
             rewards: RewardLog::default(),
             slides_ai: None,
+            recent_folders: Vec::new(),
         }
     }
 }
@@ -960,6 +964,18 @@ impl Projects {
         let out = p.clone();
         self.save(&list);
         Ok(out)
+    }
+
+    /// 최근에 연 작업 폴더 목록 (folders.rs)
+    pub fn recent_folders(&self) -> Vec<String> {
+        self.prefs.lock().unwrap().recent_folders.clone()
+    }
+
+    pub fn set_recent_folders(&self, list: Vec<String>) {
+        {
+            self.prefs.lock().unwrap().recent_folders = list;
+        }
+        self.save_prefs();
     }
 
     /// The work of `project_create` (blocking: run it off the main thread).

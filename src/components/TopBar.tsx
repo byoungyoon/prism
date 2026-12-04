@@ -292,6 +292,16 @@ function RewardFlash() {
   );
 }
 
+/** Prism Slides: back to the first screen to pick another work folder (the folder is the work space) */
+function ChangeFolder() {
+  const go = useApp((s) => s.go);
+  return (
+    <button onClick={() => go({ name: "home" })} title="다른 작업 폴더를 고르거나 새로 만들어요" aria-label="폴더 바꾸기" className="flex min-h-[34px] items-center gap-1 rounded-full px-2.5 text-[12.5px] font-medium text-ink-2 hover:bg-[var(--chip)]">
+      폴더 바꾸기
+    </button>
+  );
+}
+
 /** Clock in another team: its 총괄 joins the stack on the left. */
 function AddTeam() {
   const go = useApp((s) => s.go);
@@ -338,6 +348,7 @@ export function TopBar() {
       )}
       {/* Prism Slides has one mode: no tabs to switch */}
       {!SLIDES && <ModeTabs />}
+      {SLIDES && !onHome && <ChangeFolder />}
       {hasProject && !onHome && !pptx && <AddTeam />}
       {!onHome && !pptx && <ClockInAll />}
 
