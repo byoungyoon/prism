@@ -7,6 +7,7 @@
 // Shape ids are the pptx's own `p:cNvPr/@id` (unique within a slide): the same ids an agent's
 // engine call (deckcraft `inspect_slide`, `set_text {id}`…) points at.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
+import { presetLabel } from "./presetShapes.ts";
 
 export const EMU_PX = 9525;
 export const EMU_PT = 12700;
@@ -58,6 +59,8 @@ export interface Shape extends Box {
   kind: Kind;
   /** preset geometry ("rect", "ellipse", "roundRect"…); "" for none */
   geom: string;
+  /** the preset's adjust values from a:avLst ("adj", "adj1"…); undefined: the defaults */
+  adj?: Record<string, number>;
   /** degrees */
   rot: number;
   flipH: boolean;
@@ -679,8 +682,8 @@ export class Deck {
     });
   }
 
-  /** a new text box, rectangle or ellipse; returns its id */
-  addShape(index: number, kind: "text" | "rect" | "ellipse" | "line", box: Box, text = ""): number {
+  /** a new text box, line or preset shape ("rect", "ellipse", "roundRect", "rightArrow"…); returns its id */
+  addShape(index: number, kind: string, box: Box, text = ""): number {
     return this.edit(() => {
       const { p, doc, tree } = this.slideDoc(index);
       const id = nextId(tree);
@@ -696,7 +699,7 @@ export class Deck {
         this.put(p, doc);
         return id;
       }
-      const name = kind === "text" ? `텍스트 상자 ${id}` : kind === "rect" ? `사각형 ${id}` : `타원 ${id}`;
+      const name = kind === "text" ? `텍스트 상자 ${id}` : `${presetLabel(kind)} ${id}`;
       const r = (n: number) => Math.round(n);
       const fill = kind === "text" ? "<a:noFill/>" : '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>';
       const textColor = kind === "text" ? "" : '<a:solidFill><a:schemeClr val="lt1"/></a:solidFill>';
@@ -706,12 +709,30 @@ export class Deck {
         .join("");
       const xml =
         `<p:sp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvSpPr><p:cNvPr id="${id}" name="${esc(name)}"/><p:cNvSpPr${kind === "text" ? ' txBox="1"' : ""}/><p:nvPr/></p:nvSpPr>` +
-        `<p:spPr><a:xfrm><a:off x="${r(box.x)}" y="${r(box.y)}"/><a:ext cx="${r(Math.max(1, box.w))}" cy="${r(Math.max(1, box.h))}"/></a:xfrm><a:prstGeom prst="${kind === "text" ? "rect" : kind}"><a:avLst/></a:prstGeom>${fill}</p:spPr>` +
+        `<p:spPr><a:xfrm><a:off x="${r(box.x)}" y="${r(box.y)}"/><a:ext cx="${r(Math.max(1, box.w))}" cy="${r(Math.max(1, box.h))}"/></a:xfrm><a:prstGeom prst="${esc(kind === "text" ? "rect" : kind)}"><a:avLst/></a:prstGeom>${fill}</p:spPr>` +
         `<p:txBody><a:bodyPr wrap="square" rtlCol="0" anchor="${kind === "text" ? "t" : "ctr"}"/><a:lstStyle/>${runs}</p:txBody></p:sp>`;
       const el = new DOMParser().parseFromString(xml, "application/xml").documentElement;
       insertShape(tree, doc.importNode(el, true) as Element);
       this.put(p, doc);
       return id;
+    });
+  }
+
+  /** a preset shape's adjust values (the yellow handle): written as a:gd name="adj" fmla="val N" */
+  setAdj(index: number, id: number, adj: Record<string, number>) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const geom = path(kid(el, "spPr"), "prstGeom");
+      if (!geom) throw new Error("이 요소는 모양을 조절할 수 없어요");
+      let av = kid(geom, "avLst");
+      if (!av) geom.insertBefore((av = doc.createElementNS(NS.a, "a:avLst")), geom.firstChild);
+      for (const [name, v] of Object.entries(adj)) {
+        let gd = kids(av, "gd").find((g) => g.getAttribute("name") === name);
+        if (!gd) av.appendChild((gd = doc.createElementNS(NS.a, "a:gd")));
+        gd.setAttribute("name", name);
+        gd.setAttribute("fmla", `val ${Math.round(v)}`);
+      }
+      this.put(p, doc);
     });
   }
 
@@ -1181,6 +1202,7 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
     name,
     kind: "other",
     geom: path(spPr, "prstGeom")?.getAttribute("prst") ?? (path(spPr, "custGeom") ? "custom" : ""),
+    adj: readAdj(path(spPr, "prstGeom")),
     ...box,
     rot: raw.rot,
     flipH: raw.flipH,
@@ -1307,6 +1329,17 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
   base.text = kids(body, "p").map(plainOfPara).join("\n");
   const isText = !!body && (kid(kid(el, "nvSpPr"), "cNvSpPr")?.getAttribute("txBox") === "1" || (!!base.placeholder && base.fill == null) || (base.fill == null && !base.line));
   return { ...base, kind: isText ? "text" : "shape" };
+}
+
+/** a prstGeom's a:avLst values: a:gd name="adj" fmla="val 25000" → { adj: 25000 } (only plain "val N") */
+export function readAdj(prstGeom: Element | null): Record<string, number> | undefined {
+  const out: Record<string, number> = {};
+  for (const gd of kids(kid(prstGeom, "avLst"), "gd")) {
+    const m = /^\s*val\s+(-?\d+(?:\.\d+)?)\s*$/.exec(gd.getAttribute("fmla") ?? "");
+    const name = gd.getAttribute("name");
+    if (m && name) out[name] = Number(m[1]);
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function plainOfPara(p: Element): string {

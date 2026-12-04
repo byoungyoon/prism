@@ -13,6 +13,7 @@ import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
+import { ShapeGallery } from "./ShapeGallery";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -487,6 +488,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           className={`rounded-md px-2 py-1 ${shape ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
           items={SHAPES.map((t) => ({ label: t.label, hint: t.key, checked: tool === t.tool, run: () => setTool(t.tool) }))}
         />
+        <ShapeGallery active={tool.startsWith("shape:") ? tool.slice(6) : null} onPick={(prst) => setTool(`shape:${prst}`)} />
         <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className={BTN}>
           사진
         </button>

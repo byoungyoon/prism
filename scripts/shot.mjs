@@ -108,6 +108,7 @@ const SCREENS = {
   "pptx-pdf": "PPTX 탭에서 '파일 ▾ → PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
   "pptx-workarea": "PPTX 탭 슬라이드 밖 작업대: 왼쪽에 네모를 그리고, 오른쪽에 사진을 놓고, 하나는 슬라이드에 걸치게 옮긴 모습 (pptx·PDF도 shots/에 받음; -s pptx)",
   "pptx-work": "PPTX 작업대 동작 검사: 작업대에 그리기·클릭 선택·안팎으로 끌기·크기 조절·글 편집·고무줄 선택·마우스 자리에 붙여넣기·지우기를 차례로 눌러 확인 (-s pptx; 실패하면 오류로 끝남)",
+  "pptx-shapes": "PPTX 탭 도형 모양 갤러리: 화살표·별·말풍선·하트를 골라 그린 뒤 '모양 ▾' 갤러리를 연 모습 (-s pptx)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
@@ -816,6 +817,7 @@ async function openScreen(page, screen, o, data) {
     }
     if (screen === "pptx-picture") await insertPictures(page);
     if (screen === "pptx-workarea") await useWorkArea(page, o);
+    if (screen === "pptx-shapes") await drawPresetShapes(page);
     if (screen === "pptx-work") await tryWorkArea(page);
     if (screen === "pptx-keys" || screen === "pptx-keys-ppt") await tryShortcuts(page, screen === "pptx-keys-ppt");
     if (screen === "pptx-menu") {
@@ -1572,4 +1574,24 @@ async function insertPictures(page) {
   await page.waitForTimeout(700);
   const n = await page.evaluate(() => document.querySelectorAll('img[src^="blob:"]').length);
   console.log(`  사진 넣기: 캔버스에 보이는 blob 그림 ${n}개`);
+}
+
+// 도형 모양 갤러리(T-217): 몇 가지를 골라 슬라이드에 끌어 그리고, 갤러리를 다시 연다
+async function drawPresetShapes(page) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  await page.waitForTimeout(400);
+  const slide = page.locator('div[tabindex="0"].select-none .bg-white').first();
+  const s = await slide.boundingBox();
+  const picks = [["오른쪽 화살표", 0.08, 0.62], ["포인트가 5개인 별", 0.3, 0.62], ["사각형 설명선", 0.52, 0.62], ["하트", 0.74, 0.62]];
+  for (const [name, fx, fy] of picks) {
+    await page.getByRole("button", { name: /모양 ▾/ }).click();
+    await page.getByRole("dialog", { name: "도형 모양" }).getByRole("button", { name, exact: true }).click();
+    await page.mouse.move(s.x + s.width * fx, s.y + s.height * fy);
+    await page.mouse.down();
+    await page.mouse.move(s.x + s.width * (fx + 0.17), s.y + s.height * (fy + 0.28), { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(150);
+  }
+  await page.getByRole("button", { name: /모양 ▾/ }).click();
+  await page.waitForTimeout(300);
 }
