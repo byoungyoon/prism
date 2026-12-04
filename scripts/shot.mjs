@@ -93,6 +93,8 @@ const SCREENS = {
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
   "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
+  "slides-team": "Prism Slides 팀 작업 화면 (-s slides-team): 총괄 대화(작업 카드 칩·보고) + 발표 미리보기에서 J1·J2가 각자 다른 장을 맡아 이름표 표시",
+  "slides-ai": "Prism Slides 설정의 'AI 고르기' 카드: 총괄·작업자 AI 고르기 (-s slides-team)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
@@ -625,7 +627,7 @@ async function openScreen(page, screen, o, data) {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
         if (a) Object.assign(set, { view: { name: "agent", id: a.id }, projectId: focus });
-      } else if (screen === "settings") Object.assign(set, { view: { name: "settings" }, projectId: focus });
+      } else if (screen === "settings" || screen === "slides-ai") Object.assign(set, { view: { name: "settings" }, projectId: focus });
       else Object.assign(set, { view: { name: "main" }, projectId: focus ?? app.getState().projectId });
       app.setState(set);
       if (screen === "edit" && edit) window.__openEdit(edit.projectId, edit.taskId, edit.path);
@@ -640,6 +642,19 @@ async function openScreen(page, screen, o, data) {
   }
   if (screen === "slides") await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
   if (screen === "slides-home") await page.getByRole("heading", { name: "어느 작업 폴더에서 일할까요?" }).waitFor({ timeout: 5000 });
+  if (screen === "slides-team") {
+    // 팀 작업 화면: 발표 자료가 뜬 뒤, 작업자 J1(1~2장)·J2(3장)의 편집 흔적(가짜 커서)을 보낸다
+    await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => typeof window.__demoCursorEvent === "function");
+    await page.evaluate(() => {
+      const projectId = window.__app.getState().projectId;
+      const ev = (agentId, name, input, tool) => ({ projectId, agentId, name, phase: "start", call: { engine: "deckcraft", tool, input } });
+      window.__demoCursorEvent(ev("j1", "J1", { index: 1, id: 3, text: "편집 중" }, "shape.setText"));
+      window.__demoCursorEvent(ev("j2", "J2", { index: 2, id: 4, fill: "#F5B301" }, "shape.set"));
+    });
+    await page.waitForTimeout(900);
+  }
+  if (screen === "slides-ai") await page.getByText("AI 고르기", { exact: true }).first().waitFor({ timeout: 10000 });
   if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });

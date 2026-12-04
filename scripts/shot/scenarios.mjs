@@ -442,6 +442,27 @@ const SCENARIOS = {
   "gacha-legend": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:siamese" }),
   "gacha-poor": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(120, PARTIAL_OWNED), gachaNext: "cat:calico" }),
 
+  // Prism Slides 팀 작업 화면: 총괄 대화(작업 카드 칩·보고) + 작업자 J1·J2가 각자 다른 장을 맡아 편집 중 (-s slides-team)
+  // 발표 자료는 shots/fixtures/발표자료.pptx (node scripts/make-pptx-fixture.mjs 로 만든다, 3장). AI 고르기 카드 화면(slides-ai)도 같은 데이터를 쓴다.
+  "slides-team": (now) => {
+    const agents = [agent(now, "lead", "총괄", "lead", "work", null), agent(now, "j1", "J1", "worker", "work", "T-30"), agent(now, "j2", "J2", "worker", "work", "T-31")];
+    const tasks = [task(now, "T-30", "1~2장 글과 도형 다듬기", "j1", "running", "lead", { slides: [1, 2] }), task(now, "T-31", "3장 제목 바꾸기", "j2", "running", "lead", { slides: [3] })];
+    const chat = [
+      msg(1, "me", "발표 자료 세 장을 둘이 나눠서 다듬어 줘.", now - 900_000),
+      msg(2, "lead", "네, J1은 1~2장, J2는 3장을 맡을게요.", now - 890_000, { taskIds: ["T-30", "T-31"] }),
+      msg(3, "report", "J2가 3장 제목을 바꾸는 중이에요.", now - 60_000, { taskIds: ["T-31"] }),
+    ];
+    return {
+      prefs: { ...prefs(), slidesAi: { lead: { agent: "claude", model: "opus", effort: "high" }, workers: { agent: "claude", model: "haiku", effort: "medium" } } },
+      projects: [project(now, "deck", "신제품 발표")],
+      teams: { deck: team(now, "deck", "신제품 발표", agents, tasks, chat) },
+      focus: "deck",
+      edit: null,
+      leadFile: "shots/fixtures/발표자료.pptx",
+      results: {},
+    };
+  },
+
   // 팀이 없을 때: 홈 화면(프로젝트 목록만)
   empty: (now) => ({
     prefs: prefs(),
