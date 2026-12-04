@@ -5,6 +5,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { api, type FolderDoc, type RecentFolder } from "../lib/api";
 import { isLive, useApp } from "../store";
 import { requestOpenFile } from "../slides/viewed";
+import { DocToDeck } from "../deckai/DocToDeck";
 
 const messageOf = (e: unknown) => (typeof e === "string" ? e : e instanceof Error ? e.message : String(e));
 const shortPath = (p: string) => p.replace(/^\/Users\/[^/]+/, "~");
@@ -61,7 +62,7 @@ export function SlidesHome() {
   }, [sel]);
 
   /** 폴더를 작업 공간으로 연다: 프로젝트를 만들거나(이미 있으면 그대로) 다시 열고, 총괄을 출근시킨다 */
-  const openFolder = async (path: string, file?: string) => {
+  const openFolder = async (path: string, file?: string, draft?: string) => {
     if (busy) return;
     setBusy(true);
     const st = useApp.getState();
@@ -76,6 +77,8 @@ export function SlidesHome() {
       } else {
         await st.startTeam(p.id, p.path);
       }
+      // 문서로 초안: 팀이 출근한 뒤 총괄에게 요청을 보낸다
+      if (draft) await api.sendToLead(p.id, draft);
     } catch (e) {
       st.setError(e);
     } finally {
@@ -243,6 +246,7 @@ export function SlidesHome() {
                     </ul>
                   )}
                   {deckCount === 0 && docs.length > 0 && <span className="text-[12px] text-ink-2">발표 파일이 아직 없어요. 작업을 시작하면 시작 도우미로 만들 수 있어요.</span>}
+                  <DocToDeck docs={docs} busy={busy} onMake={(text) => void openFolder(sel.path, undefined, text)} />
                 </>
               )}
 
