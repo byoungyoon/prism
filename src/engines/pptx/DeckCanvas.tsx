@@ -629,7 +629,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
           style={{
             ...rectStyle(boxToScreenRect(view, { x: selFrame.x + marquee.x, y: selFrame.y + marquee.y, w: marquee.w, h: marquee.h })),
             border: "1px solid var(--navy)",
-            background: "rgba(47,62,102,0.08)",
+            background: "rgba(var(--navy-rgb),0.08)",
           }}
         />
       )}
@@ -666,7 +666,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       )}
 
       {dropOver && (
-        <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border-2 border-dashed border-[var(--navy)] bg-[rgba(47,62,102,0.06)]">
+        <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border-2 border-dashed border-[var(--navy)] bg-[rgba(var(--navy-rgb),0.06)]">
           <span className="rounded-md bg-white/90 px-3 py-1.5 text-[12px] text-[var(--text)] shadow">놓은 자리에 사진을 넣어요</span>
         </div>
       )}

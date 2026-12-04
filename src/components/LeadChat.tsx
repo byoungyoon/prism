@@ -807,7 +807,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
         style={dropping && live ? { boxShadow: "0 0 0 2px var(--amber)" } : undefined}
       >
         {dropping && live && (
-          <span className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[14px] text-[12.5px] font-semibold" style={{ background: "rgba(232,161,90,0.18)" }}>
+          <span className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[14px] text-[12.5px] font-semibold" style={{ background: "rgba(var(--amber-rgb),0.18)" }}>
             여기에 놓으면 첨부돼요
           </span>
         )}

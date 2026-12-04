@@ -79,6 +79,42 @@
   color-scheme: dark;
 }
 
+/* the same accents as channels, for translucent washes/glows (rgba(var(--amber-rgb), .18)) */
+.t-light,
+.t-dark {
+  --amber-rgb: 232, 161, 90;
+  --navy-rgb: 47, 62, 102;
+}
+
+/* Prism Slides (slides.html sets data-app="slides" on <html>): violet accents, taken from its app icon
+   (spectrum violet #6c68e8, hue ≈242°). Only the accent tokens change; Prism keeps its amber/navy.
+   Fills keep the dark ink (#2B2520) used on --amber across the app: ≥4.9:1 on both violets below. */
+[data-app="slides"].t-light {
+  --amber: #8b87ee;
+  --amber-rgb: 108, 104, 232;
+  --navy: #4b44c6;
+  --navy-rgb: 75, 68, 198;
+  --sky: #cfcdf6;
+  --blob1: rgba(139, 135, 238, 0.3);
+  --blob2: rgba(207, 205, 246, 0.7);
+  --chip: rgba(75, 68, 198, 0.09);
+  --me-bg: #4b44c6;
+  --plane-shadow: 0 30px 50px rgba(75, 68, 198, 0.14);
+}
+
+[data-app="slides"].t-dark {
+  --amber: #8f8af2;
+  --amber-rgb: 143, 138, 242;
+  --navy: #b4b1f8;
+  --navy-rgb: 180, 177, 248;
+  --sky: #5d58a8;
+  --blob1: rgba(143, 138, 242, 0.16);
+  --blob2: rgba(93, 88, 168, 0.24);
+  --chip: rgba(180, 177, 248, 0.14);
+  --me-bg: #b4b1f8;
+  --plane-shadow: 0 0 40px rgba(143, 138, 242, 0.16);
+}
+
 @theme inline {
   --color-ink: var(--text);
   --color-ink-2: var(--text2);

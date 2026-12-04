@@ -561,7 +561,7 @@ export function SettingsScreen() {
             <button
               onClick={() => void saveTeam(draft)}
               className="min-h-9 rounded-full border-0 px-5 text-[13px] font-semibold whitespace-nowrap"
-              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(232,161,90,0.4)" }}
+              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(var(--amber-rgb),0.4)" }}
             >
               저장
             </button>

@@ -396,7 +396,7 @@ export function AccountSheet() {
             <Subscriptions open={!!accountSheet} />
 
             {accountSheet.reason && (
-              <div className="rounded-xl px-3.5 py-2.5 text-[13px]" style={{ background: "rgba(232,161,90,0.14)", border: "1px solid var(--amber)" }}>
+              <div className="rounded-xl px-3.5 py-2.5 text-[13px]" style={{ background: "rgba(var(--amber-rgb),0.14)", border: "1px solid var(--amber)" }}>
                 {accountSheet.reason}
               </div>
             )}
