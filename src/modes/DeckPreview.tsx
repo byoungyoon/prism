@@ -9,13 +9,14 @@ import { invoke } from "@tauri-apps/api/core";
 import { api, type DeckHistory, type EngineCall } from "../lib/api";
 import { isRemote } from "../lib/transport";
 import { useApp } from "../store";
-import { Deck, shapeLabel, type Box, type Shape, type Slide } from "../engines/pptx/model";
+import { Deck, type Box, type Shape, type Slide } from "../engines/pptx/model";
 import { DeckEditor } from "../engines/pptx/DeckEditor";
 import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
 import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
 import { fromBase64, toBase64 } from "../engines/bytes";
 import { DeckDrafting, DeckStarter } from "./DeckStarter";
+import { regionNote } from "./deckRegionNote";
 import { addKind, planMerge, retryDelay, sameSnap, snapshot, type MergeOp, type Snap } from "../engines/pptx/sync";
 
 const MAIN_FILE = "발표자료.pptx";
@@ -41,11 +42,6 @@ const viewKey = (v: { panX: number; panY: number; zoom: number }) => {
 };
 
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-const oneLine = (t: string, max = 120) => {
-  const s = t.replace(/\s+/g, " ").trim();
-  return s.length > max ? `${s.slice(0, max)}…` : s;
-};
-const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
 type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
 
@@ -732,31 +728,19 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   };
   const removePick = (key: number) => setPicks((ps) => ps.filter((p) => p.key !== key));
 
-  /** one message: the single order, then every picked region by number ("영역 1: 슬라이드 N, 위치…") */
+  /** one message: the single order, then one short line per region ("[영역1] 발표자료.pptx 4장 (x6% …) 도형 …") */
   const sendOrder = async () => {
     const p = pidRef.current;
     const text = order.trim();
     if (!text || !picks.length || !p) return;
     setSendingOrder(true);
     try {
-      const many = picks.length > 1;
-      const lines = [
+      const note = regionNote(
         text,
-        "",
-        `[선택 영역 ${picks.length}개] 발표자료.pptx${many ? " · 지시에 나오는 '1번·2번…'은 아래 영역 번호예요" : ""}`,
-        ...picks.flatMap((pk, i) => {
-          const { box, slideInfo: s, hit } = pk;
-          const ratio = { x: r3(box.x / s.width), y: r3(box.y / s.height), w: r3(box.w / s.width), h: r3(box.h / s.height) };
-          return [
-            "",
-            `영역 ${i + 1}: 슬라이드 ${pk.slide + 1}, 위치(슬라이드 기준 비율 0~1) x ${ratio.x}, y ${ratio.y}, 너비 ${ratio.w}, 높이 ${ratio.h}`,
-            `- 영역(EMU): x ${Math.round(box.x)}, y ${Math.round(box.y)}, cx ${Math.round(box.w)}, cy ${Math.round(box.h)}`,
-            hit.length ? "- 걸친 도형:" : "- 걸친 도형: 없음 (빈 자리)",
-            ...hit.slice(0, 20).map((sh) => `  · #${sh.id} ${shapeLabel(sh)}${sh.text ? ` "${oneLine(sh.text)}"` : ""}`),
-          ];
-        }),
-      ];
-      await api.sendToDeck(p, lines.join("\n"));
+        picks.map((pk) => ({ slide: pk.slide, box: pk.box, slideW: pk.slideInfo.width, slideH: pk.slideInfo.height, hit: pk.hit })),
+        MAIN_FILE,
+      );
+      await api.sendToDeck(p, note);
       // the regions stay drawn (the person removes them); only the order is cleared
       setOrder("");
       setRegion(false);

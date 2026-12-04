@@ -81,6 +81,7 @@ const SCREENS = {
   "name-long": "너무 긴 이름을 적고 Enter를 눌렀을 때",
   "name-hold": "터치로 고양이를 길게 눌러 메뉴를 띄운 모습",
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
+  "pptx-region-chat": "PPTX 탭 채팅: 영역 지시를 보낸 말풍선 (지시 글 + '📍영역 2개 (1장)' 칩, 칩을 눌러 펼친 모습; -s pptx)",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역 두 개(①②)를 고르고 지시 한 줄을 적은 모습 (영역 칩은 한 묶음) (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
@@ -704,6 +705,18 @@ async function openScreen(page, screen, o, data) {
         await form.getByRole("button", { name: "만들기", exact: true }).click();
         await page.getByRole("status", { name: "초안 만드는 중" }).waitFor({ timeout: 5000 });
       }
+    }
+    if (screen === "pptx-region-chat") {
+      // 영역 지시를 보낸 뒤의 PPTX 채팅 말풍선 (긴 영역 글은 칩으로 접힌다)
+      await page.evaluate(() => {
+        const st = window.__app.getState();
+        const pid = st.projectId;
+        const t = st.teams[pid];
+        const text = "1번은 글씨 크게, 2번은 사진으로\n\n[영역1] 발표자료.pptx 1장 (x6% y22% w34% h70%) 도형 #2 \"회사 소개 발표\", #3 \"2026년 상반기 한글 시험 문서\"\n[영역2] 1장 (x10% y60% w40% h25%) 도형 #4 Rectangle 3";
+        const msg = { id: 9001, kind: "me", text, taskIds: [], at: Date.now(), escalation: null, permission: null };
+        window.__app.setState({ teams: { ...st.teams, [pid]: { ...t, deckChat: [...(t.deckChat ?? []), msg] } } });
+      });
+      await page.getByRole("button", { name: /📍영역 2개/ }).click({ timeout: 5000 });
     }
     if (screen === "pptx-region") {
       // 미리보기가 준비돼야 '영역 지정' 버튼이 생긴다 (엔진이 설치돼 있어야 함)
