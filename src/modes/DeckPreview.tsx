@@ -113,12 +113,60 @@ async function saveDeck(name: string, bytes: Uint8Array, kind: { label: string; 
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** the region the person picked on the board, waiting for the order */
+/** a region the person picked on the board: it stays drawn (numbered) until they remove it */
 interface Pick {
+  key: number;
   slide: number;
   box: Box;
   slideInfo: Slide;
   hit: Shape[];
+}
+
+/** ① ② ③ … (past ⑳ plain digits) */
+const circled = (n: number) => (n >= 1 && n <= 20 ? String.fromCharCode(0x2460 + n - 1) : `(${n})`);
+
+/** the picked regions, drawn over the canvas with their numbers and a × to remove each */
+function RegionMarks({ canvas, picks, onRemove }: { canvas: CanvasApi; picks: Pick[]; onRemove(key: number): void }) {
+  return (
+    <>
+      {picks.map((p, i) => {
+        const f = canvas.boxToScreen(p.slide, null);
+        if (!f || !p.slideInfo.width) return null;
+        const k = f.width / p.slideInfo.width;
+        const left = f.left + p.box.x * k;
+        const top = f.top + p.box.y * k;
+        return (
+          <div
+            key={p.key}
+            data-region={i + 1}
+            className="absolute rounded-[3px]"
+            style={{ left, top, width: p.box.w * k, height: p.box.h * k, border: "2px solid var(--amber)", background: "color-mix(in srgb, var(--amber) 12%, transparent)" }}
+          >
+            <span
+              className="absolute -top-2.5 -left-2.5 grid size-5 place-items-center rounded-full text-[11px] font-bold"
+              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "var(--shadow)" }}
+            >
+              {i + 1}
+            </span>
+            <button
+              type="button"
+              aria-label={`${i + 1}번 영역 지우기`}
+              title={`${i + 1}번 영역 지우기`}
+              className="pointer-events-auto absolute -top-2.5 -right-2.5 grid size-5 place-items-center rounded-full border-0 text-[12px] leading-none"
+              style={{ background: "var(--bg2)", color: "var(--text)", boxShadow: "var(--shadow)" }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove(p.key);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
 }
 
 export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
@@ -133,7 +181,9 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const [flash, setFlash] = useState<number[]>([]);
   const [history, setHistory] = useState<DeckHistory | null>(null);
   const [region, setRegion] = useState(false);
-  const [pick, setPick] = useState<Pick | null>(null);
+  const [picks, setPicks] = useState<Pick[]>([]);
+  const pickKey = useRef(0);
+  /** one order for every picked region */
   const [order, setOrder] = useState("");
   const [sendingOrder, setSendingOrder] = useState(false);
   const [confirmBytes, setConfirmBytes] = useState<Uint8Array | null>(null);
@@ -500,7 +550,8 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     setDeck(null);
     setHistory(null);
     setStatus("loading");
-    setPick(null);
+    setPicks([]);
+    setOrder("");
     setRegion(false);
     setDrafting(null);
   }, [pid]);
@@ -677,30 +728,37 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     const s = deckRef.current?.slides()[slide];
     if (!s) return;
     const hit = s.shapes.filter((sh) => overlaps(sh, box));
-    setPick({ slide, box, slideInfo: s, hit });
-    setOrder("");
+    setPicks((ps) => [...ps, { key: ++pickKey.current, slide, box, slideInfo: s, hit }]);
   };
+  const removePick = (key: number) => setPicks((ps) => ps.filter((p) => p.key !== key));
 
-  /** the order for the picked region: the same text the PPTX tab's own conversation gets */
+  /** one message: the single order, then every picked region by number ("영역 1: 슬라이드 N, 위치…") */
   const sendOrder = async () => {
-    const text = order.trim();
     const p = pidRef.current;
-    if (!text || !pick || !p) return;
-    const { box, slideInfo: s, hit } = pick;
+    const text = order.trim();
+    if (!text || !picks.length || !p) return;
     setSendingOrder(true);
     try {
-      const ratio = { x: r3(box.x / s.width), y: r3(box.y / s.height), w: r3(box.w / s.width), h: r3(box.h / s.height) };
+      const many = picks.length > 1;
       const lines = [
         text,
         "",
-        `[선택 영역] 발표자료.pptx · 슬라이드 ${pick.slide + 1}`,
-        `- 영역(슬라이드 기준 비율 0~1): x ${ratio.x}, y ${ratio.y}, 너비 ${ratio.w}, 높이 ${ratio.h}`,
-        `- 영역(EMU): x ${Math.round(box.x)}, y ${Math.round(box.y)}, cx ${Math.round(box.w)}, cy ${Math.round(box.h)}`,
-        hit.length ? "- 걸친 도형:" : "- 걸친 도형: 없음 (빈 자리)",
-        ...hit.slice(0, 20).map((sh) => `  · #${sh.id} ${shapeLabel(sh)}${sh.text ? ` "${oneLine(sh.text)}"` : ""}`),
+        `[선택 영역 ${picks.length}개] 발표자료.pptx${many ? " · 지시에 나오는 '1번·2번…'은 아래 영역 번호예요" : ""}`,
+        ...picks.flatMap((pk, i) => {
+          const { box, slideInfo: s, hit } = pk;
+          const ratio = { x: r3(box.x / s.width), y: r3(box.y / s.height), w: r3(box.w / s.width), h: r3(box.h / s.height) };
+          return [
+            "",
+            `영역 ${i + 1}: 슬라이드 ${pk.slide + 1}, 위치(슬라이드 기준 비율 0~1) x ${ratio.x}, y ${ratio.y}, 너비 ${ratio.w}, 높이 ${ratio.h}`,
+            `- 영역(EMU): x ${Math.round(box.x)}, y ${Math.round(box.y)}, cx ${Math.round(box.w)}, cy ${Math.round(box.h)}`,
+            hit.length ? "- 걸친 도형:" : "- 걸친 도형: 없음 (빈 자리)",
+            ...hit.slice(0, 20).map((sh) => `  · #${sh.id} ${shapeLabel(sh)}${sh.text ? ` "${oneLine(sh.text)}"` : ""}`),
+          ];
+        }),
       ];
       await api.sendToDeck(p, lines.join("\n"));
-      setPick(null);
+      // the regions stay drawn (the person removes them); only the order is cleared
+      setOrder("");
       setRegion(false);
     } catch (e) {
       setError(`보내지 못했어요: ${messageOf(e)}`);
@@ -722,23 +780,11 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         onClick={() => setRegion((r) => !r)}
         aria-pressed={region}
         title="켜면 빈 곳을 드래그해 영역을 골라 발표 자료 대화에 시켜요"
-        className="rounded-md px-2 py-1 font-semibold hover:bg-[var(--chip)]"
+        className="rounded-md px-2 py-1 hover:bg-[var(--chip)]"
         style={region ? { background: "var(--navy)", color: "var(--me-fg)" } : undefined}
       >
-        영역 지정
+        영역 지정{picks.length ? ` ${picks.length}` : ""}
       </button>
-      <button type="button" title="파일 변경을 한 단계 되돌려요 (⌘Z)" disabled={!history?.back.length} onClick={() => void fileHistory(false)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-        한 단계 전으로
-      </button>
-      <button type="button" title="되돌린 것을 다시 앞으로 (⇧⌘Z)" disabled={!history?.forward.length} onClick={() => void fileHistory(true)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-        다시 앞으로
-      </button>
-      <FileMenu
-        items={[
-          { label: "pptx 불러오기", title: "다른 pptx 파일로 발표 자료를 바꿔요", run: () => fileInput.current?.click() },
-          { label: "pptx 내보내기", title: "지금 발표 자료를 pptx 파일로 저장해요", run: () => void exportDeck() },
-        ]}
-      />
     </>
   );
 
@@ -756,38 +802,69 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
           deck={deck}
           onChange={scheduleSave}
           overlay={(canvas) => (
-            <AgentCursors projectId={pid} version={viewKey(canvas.viewport)} resolve={(call) => resolveCall(canvas, call)} />
+            <>
+              <RegionMarks canvas={canvas} picks={picks} onRemove={removePick} />
+              <AgentCursors projectId={pid} version={viewKey(canvas.viewport)} resolve={(call) => resolveCall(canvas, call)} />
+            </>
           )}
           onRegionSelect={onRegionSelect}
           regionMode={region}
           onHistoryKey={(redo) => void fileHistory(redo)}
           toolbar={toolbar}
+          fileItems={[
+            { label: "지금 저장", title: "고친 내용은 저절로 저장돼요. 바로 저장하고 싶을 때 눌러요", run: () => void flushSave() },
+            { label: "pptx로 저장…", title: "지금 발표 자료를 다른 곳에 pptx 파일로 저장해요", run: () => void exportDeck() },
+            { label: "pptx 불러오기…", title: "다른 pptx 파일로 발표 자료를 바꿔요", sep: true, run: () => fileInput.current?.click() },
+          ]}
+          fileHistory={{ back: !!history?.back.length, forward: !!history?.forward.length, go: (redo) => void fileHistory(redo) }}
           flash={flash}
           onBusy={onBusy}
           pdfName={MAIN_FILE.replace(/\.pptx$/i, ".pdf")}
           savePdf={(bytes, name) => saveDeck(name, bytes, PDF_KIND)}
           onError={setError}
         />
-        {pick && (
+        {region && picks.length > 0 && (
           <form
             aria-label="선택 영역에 시키기"
-            className="absolute bottom-3 left-1/2 z-20 flex w-[min(440px,calc(100%-24px))] -translate-x-1/2 flex-col gap-1.5 rounded-2xl p-2"
+            className="absolute bottom-3 left-1/2 z-20 flex max-h-[45%] w-[min(460px,calc(100%-24px))] -translate-x-1/2 flex-col gap-1.5 overflow-y-auto rounded-2xl p-2"
             style={{ background: "var(--bg2)", border: "1px solid var(--line)", boxShadow: "var(--shadow)" }}
             onSubmit={(e) => {
               e.preventDefault();
               void sendOrder();
             }}
           >
+            <div role="list" aria-label={`선택 영역 ${picks.length}개`} className="flex flex-wrap items-center gap-1.5 px-1">
+              <span className="text-[11.5px] font-semibold text-ink-2">선택 영역 {picks.length}개</span>
+              {picks.map((pk, i) => (
+                <span key={pk.key} role="listitem" className="flex items-center gap-1 rounded-full py-0.5 pr-0.5 pl-2 text-[12px]" style={{ background: "color-mix(in srgb, var(--amber) 22%, transparent)", color: "var(--text)" }}>
+                  <b>{circled(i + 1)}</b> {pk.slide + 1}장
+                  <button
+                    type="button"
+                    aria-label={`${i + 1}번 영역 지우기`}
+                    onClick={() => removePick(pk.key)}
+                    disabled={sendingOrder}
+                    className="grid size-5 place-items-center rounded-full border-0 text-[12px] leading-none hover:bg-[var(--chip)]"
+                    style={{ background: "transparent", color: "var(--text)" }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              <button type="button" onClick={() => setPicks([])} disabled={sendingOrder} className="ml-auto rounded-full border-0 px-2 py-0.5 text-[11.5px] text-ink-2 hover:bg-[var(--chip)]" style={{ background: "transparent" }}>
+                모두 지우기
+              </button>
+            </div>
             <div className="flex items-center gap-2">
               <input
                 autoFocus
                 value={order}
                 onChange={(e) => setOrder(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") setPick(null);
+                  // Esc folds the form away; the regions stay on the slides
+                  if (e.key === "Escape") setRegion(false);
                 }}
-                placeholder="여기 글씨 크게"
-                aria-label="이 영역에 시킬 일"
+                placeholder={picks.length > 1 ? "예: 1번은 글씨 크게, 2번은 사진으로" : "여기 글씨 크게"}
+                aria-label="선택 영역에 시킬 일"
                 disabled={sendingOrder}
                 className="min-h-9 min-w-0 flex-auto rounded-xl border-0 px-3 text-[13px] outline-none"
                 style={{ background: "var(--chip)", color: "var(--text)" }}
@@ -796,7 +873,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
                 {sendingOrder ? "보내는 중…" : "보내기"}
               </button>
             </div>
-            <span className="px-1 text-[11.5px] text-ink-2">영역 위치와 걸친 도형이 발표 자료 대화로 같이 가요 · Esc 취소</span>
+            <span className="px-1 text-[11.5px] text-ink-2">영역을 더 잡으면 같이 묶여 한 번에 가요 · Esc 접기</span>
           </form>
         )}
       </>
@@ -871,52 +948,6 @@ function Center({ text, children }: { text?: string; children?: React.ReactNode 
   return (
     <div className="flex size-full flex-col items-center justify-center gap-3 p-6 text-center text-[14px] text-[var(--text)]" style={{ background: "var(--bg1)" }}>
       {text ? <span className="text-ink-2">{text}</span> : children}
-    </div>
-  );
-}
-
-/** the toolbar's "파일 ▾": pptx 불러오기 · 내보내기 folded into one button so the toolbar stays on one line */
-function FileMenu({ items }: { items: { label: string; title: string; run: () => void }[] }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: PointerEvent | KeyboardEvent) => {
-      if (e instanceof KeyboardEvent ? e.key === "Escape" : !box.current?.contains(e.target as Node)) setOpen(false);
-    };
-    window.addEventListener("pointerdown", close);
-    window.addEventListener("keydown", close);
-    return () => {
-      window.removeEventListener("pointerdown", close);
-      window.removeEventListener("keydown", close);
-    };
-  }, [open]);
-  return (
-    <div ref={box} className="relative">
-      <button type="button" aria-haspopup="menu" aria-expanded={open} title="pptx 파일 불러오기·내보내기" onClick={() => setOpen((o) => !o)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-        파일 ▾
-      </button>
-      {open && (
-        <div role="menu" aria-label="파일" className="absolute right-0 top-full z-30 mt-1 min-w-36 rounded-xl p-1"
-          style={{ background: "color-mix(in srgb, var(--bg2) 97%, transparent)", border: "1px solid var(--glass-border)", boxShadow: "var(--shadow)", color: "var(--text)" }}
-        >
-          {items.map((it) => (
-            <button
-              key={it.label}
-              type="button"
-              role="menuitem"
-              title={it.title}
-              onClick={() => {
-                setOpen(false);
-                it.run();
-              }}
-              className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--chip)]"
-            >
-              {it.label}
-            </button>
-          ))}
-        </div>
-      )}
     </div>
   );
 }
