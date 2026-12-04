@@ -293,6 +293,8 @@ export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsPr
   });
 
   const raf = useRef<number | null>(null);
+  /** when the canvas last zoomed or panned: boxes snap to it then instead of gliding behind the slide */
+  const viewAt = useRef(0);
   const tick = useCallback(() => {
     raf.current = null;
     const t = performance.now();
@@ -380,13 +382,24 @@ export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsPr
       changed = true;
       const home = pointFor(r.kind, box);
       const off = r.pos && r.home ? { x: r.pos.x - r.home.x, y: r.pos.y - r.home.y } : { x: 0, y: 0 };
+      // a cursor on its way keeps its place on the slide: it moves with the view, then goes on
+      if (r.home && (r.stage === "move" || r.stage === "drift")) {
+        const d = { x: home.x - r.home.x, y: home.y - r.home.y };
+        const by = (p: { x: number; y: number }) => ({ x: p.x + d.x, y: p.y + d.y });
+        r.from = by(r.from);
+        r.ctrl = by(r.ctrl);
+        if (r.pos) r.pos = by(r.pos);
+      }
       r.target = box;
       r.home = home;
       if (r.stage === "move") r.to = home;
       else if (r.stage === "drift") r.to = { x: home.x + 14, y: home.y + 16 };
       else r.pos = { x: home.x + off.x, y: home.y + off.y };
     }
-    if (changed) setFrame((f) => f + 1);
+    if (changed) {
+      viewAt.current = performance.now();
+      setFrame((f) => f + 1);
+    }
   }, [version, projectId]);
 
   // the slow clock: dimming, fading, dropping cursors that have faded out
@@ -405,6 +418,7 @@ export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsPr
 
   const roleOf = (id: string) => agents?.find((a) => a.id === id)?.role ?? "worker";
   const tNow = performance.now();
+  const viewMoving = tNow - viewAt.current < 400;
 
   return (
     <div aria-hidden style={{ position: "absolute", inset: 0, pointerEvents: "none", overflow: "hidden", zIndex: 5 }}>
@@ -436,7 +450,7 @@ export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsPr
                   borderRadius: 4,
                   background: `${fill}33`,
                   opacity: opacity > 0 ? 1 : 0,
-                  transition: reduce || r.stage === "act" ? "opacity 300ms" : "left 300ms, top 300ms, width 300ms, height 300ms, opacity 300ms",
+                  transition: reduce || viewMoving || r.stage === "act" ? "opacity 300ms" : "left 300ms, top 300ms, width 300ms, height 300ms, opacity 300ms",
                 }}
               />
             )}
