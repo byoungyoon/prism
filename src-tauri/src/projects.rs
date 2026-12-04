@@ -153,6 +153,9 @@ pub struct Settings {
     /// 토큰 말고 츄르를 받은 기록 (같은 보상을 두 번 주지 않으려고 날짜·카드를 적어 둔다)
     #[serde(default)]
     pub rewards: RewardLog,
+    /// 작업 폴더 (Prism Slides): 최근에 연 폴더 경로, 최근 순. 최대 10개 (folders.rs)
+    #[serde(default)]
+    pub recent_folders: Vec<String>,
 }
 
 /// 보상 지급 기록. 날짜(`*_day`)는 이 컴퓨터의 현지 날짜를 하루 단위 번호로 적은 것 (`today`). 0이면 받은 적 없음.
@@ -221,6 +224,7 @@ impl Default for Settings {
             cat_names: BTreeMap::new(),
             churu_rest: 0,
             rewards: RewardLog::default(),
+            recent_folders: Vec::new(),
         }
     }
 }
@@ -892,6 +896,18 @@ impl Projects {
         let out = p.clone();
         self.save(&list);
         Ok(out)
+    }
+
+    /// 최근에 연 작업 폴더 목록 (folders.rs)
+    pub fn recent_folders(&self) -> Vec<String> {
+        self.prefs.lock().unwrap().recent_folders.clone()
+    }
+
+    pub fn set_recent_folders(&self, list: Vec<String>) {
+        {
+            self.prefs.lock().unwrap().recent_folders = list;
+        }
+        self.save_prefs();
     }
 
     /// The work of `project_create` (blocking: run it off the main thread).

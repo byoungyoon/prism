@@ -42,6 +42,17 @@ function findPlaywrightDir() {
 const PW_DIR = findPlaywrightDir();
 const { chromium } = createRequire(import.meta.url)(PW_DIR);
 
+/** slides-home 화면용 가짜 최근 폴더 (맨 앞이 없어진 폴더라 자동으로 열지 않는다) */
+const SLIDES_HOME_RECENT = [
+  { path: "/Users/demo/Prism Slides/지난 분기 발표", name: "지난 분기 발표", exists: false },
+  { path: "/Users/demo/Prism Slides/신제품 발표", name: "신제품 발표", exists: true },
+  { path: "/Users/demo/Documents/회사 소개", name: "회사 소개", exists: true },
+];
+const SLIDES_HOME_DOCS = [
+  { name: "발표자료.pptx", path: "/Users/demo/Prism Slides/신제품 발표/발표자료.pptx", kind: "deck", size: 1843200 },
+  { name: "제품 사진.png", path: "/Users/demo/Prism Slides/신제품 발표/제품 사진.png", kind: "material", size: 412000 },
+];
+
 /** 화면 이름 → 앱을 그 화면으로 여는 방법. narrow = 폭 820 이하(휴대폰 탭 구조). */
 const SCREENS = {
   history: "팀 탭의 날짜 칸반 (-s history)",
@@ -81,6 +92,7 @@ const SCREENS = {
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
+  "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
@@ -202,6 +214,12 @@ function fakeApi(cmd, args, data) {
   switch (cmd) {
     case "projects_list":
       return data.projects;
+    case "folder_recent_list":
+    case "folder_recent_touch":
+    case "folder_recent_forget":
+      return data.recentFolders ?? [];
+    case "folder_docs_list":
+      return data.folderDocs ?? [];
     case "team_get":
       return data.teams[args.projectId] ?? null;
     case "workspace_root":
@@ -602,7 +620,7 @@ async function openScreen(page, screen, o, data) {
     ({ screen, focus, dark, edit }) => {
       const app = window.__app;
       const set = { dark, critters: true, error: null, dashboardOpen: screen === "dashboard" || screen === "draft" };
-      if (screen === "home") set.view = { name: "home" };
+      if (screen === "home" || screen === "slides-home") set.view = { name: "home" };
       else if (screen === "agent") {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
@@ -621,6 +639,7 @@ async function openScreen(page, screen, o, data) {
     if (screen === "chat") await phoneTab("총괄").click();
   }
   if (screen === "slides") await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
+  if (screen === "slides-home") await page.getByRole("heading", { name: "어느 작업 폴더에서 일할까요?" }).waitFor({ timeout: 5000 });
   if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
@@ -795,7 +814,9 @@ async function capture(browser, base, o, data, log) {
       // 실제 백엔드처럼 Err는 400과 한국어 문장으로 돌려준다 (transport.call이 Error로 바꾼다)
       try {
         const shown = { ...data, install: INSTALL_ISSUES[screen] };
-        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fakeApi(cmd, args, cmd === "install_check" ? shown : data) ?? null) });
+        // Prism Slides 첫 화면: 최근 폴더 목록 (하나는 옮겨져서 없는 폴더)
+        const src = screen === "slides-home" ? { ...data, recentFolders: SLIDES_HOME_RECENT, folderDocs: SLIDES_HOME_DOCS } : cmd === "install_check" ? shown : data;
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fakeApi(cmd, args, src) ?? null) });
       } catch (e) {
         route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify(e.message) });
       }
@@ -806,7 +827,7 @@ async function capture(browser, base, o, data, log) {
       await page.addInitScript(PERF_INIT);
       await page.routeWebSocket(/\/api\/events/, (w) => (ws = w));
     }
-    await page.goto(screen === "slides" ? `${base}slides.html` : base, { waitUntil: "domcontentloaded" });
+    await page.goto(screen.startsWith("slides") ? `${base}slides.html` : base, { waitUntil: "domcontentloaded" });
     // 팀 목록이 가짜 데이터로 채워질 때까지 기다린다 (앱이 시작하면서 불러온다)
     await page.waitForFunction((n) => !!window.__app && Object.keys(window.__app.getState().teams).length >= n, Object.keys(data.teams).length, { timeout: 30000 });
     // 새 창을 여는 화면은 그 창을 돌려준다: 그 창을 찍는다
