@@ -103,6 +103,8 @@ const SCREENS = {
   "slides-tabs": "Prism Slides 작업 화면: '+' 메뉴에서 폴더의 자료(사진)를 열어 위쪽 탭이 늘어난 모습 (-s demo)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
+  "pptx-notes": "PPTX 탭 편집 화면 아래 '노트' 칸에 1장 노트를 적은 모습 (-s pptx)",
+  "pptx-practice": "PPTX 탭에서 노트를 적고 '발표 연습'을 열어 → 로 한 장 넘기고 타이머가 흐른 모습 (큰 슬라이드·다음 장·노트·장별 시간; -s pptx)",
   "pptx-keys": "PPTX 탭 단축키 검사: 레이어 목록에서 고른 뒤 ⌘D·Delete·한글 자판 R·? 를 눌러 확인하고 도움말을 띄운 모습 (-s pptx; 실패하면 오류로 끝남)",
   "pptx-keys-ppt": "PPTX 탭 단축키 도움말에서 '파워포인트식'을 고른 모습 (-s pptx)",
   "keys-settings": "팀 설정의 '발표 자료 단축키' 칸 (피그마식 / 파워포인트식)",
@@ -876,6 +878,37 @@ async function openScreen(page, screen, o, data) {
       await show.waitFor();
       await page.keyboard.press("ArrowRight");
       await page.mouse.move(10, 10);
+    }
+    if (screen === "pptx-notes" || screen === "pptx-practice") {
+      const notes = page.getByRole("textbox", { name: /발표자 노트/ });
+      await notes.waitFor({ timeout: 20000 });
+      await notes.fill("인사하고 회사를 한 줄로 소개하기\n- 올해 목표 숫자를 먼저 말하기\n- 질문은 끝에 받기");
+      await notes.blur();
+      if (screen === "pptx-practice") {
+        // 버튼으로 열고 Esc로 닫은 뒤, ⌘⏎로 다시 연다
+        await page.getByRole("button", { name: "발표 연습" }).click({ timeout: 20000 });
+        const view = page.getByRole("dialog", { name: "발표 연습" });
+        await view.waitFor();
+        await page.keyboard.press("Escape");
+        await view.waitFor({ state: "detached", timeout: 5000 });
+        console.log("발표 연습: Esc로 닫힘 확인");
+        await page.locator("body").click({ position: { x: 1, y: 1 } }).catch(() => {});
+        await page.keyboard.press("Meta+Enter");
+        await view.waitFor();
+        console.log("발표 연습: ⌘⏎로 열림 확인");
+        const first = await view.locator("[data-presenter-notes]").innerText();
+        if (!first.includes("올해 목표")) throw new Error(`발표 연습에 노트가 안 보여요: ${first}`);
+        await page.waitForTimeout(1600);
+        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("ArrowLeft");
+        await page.waitForTimeout(2200);
+        const t = await view.locator("[data-timer]").innerText();
+        if (t === "0:00") throw new Error("타이머가 흐르지 않아요");
+        console.log(`발표 연습: 넘기기·타이머 확인 (${t})`);
+        await page.keyboard.press("ArrowLeft");
+        await page.waitForTimeout(400);
+      }
     }
     if (screen === "pptx-pdf") {
       // 브라우저에선 PDF가 내려받기로 온다: shots/ 에 저장해 둔다

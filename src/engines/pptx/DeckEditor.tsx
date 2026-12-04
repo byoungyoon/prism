@@ -11,6 +11,8 @@ import { unionBox, type Tool } from "./canvasMath";
 import { actionFor, getKeyStyle, useKeyStyle, type Action } from "./keymap";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
+import { PresenterView } from "./PresenterView";
+import { NotesPanel } from "./NotesPanel";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
 import { applyFormat, readFormat, type PaintFormat } from "./formatPainter";
@@ -120,6 +122,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const canvas = useRef<CanvasHandle>(null);
   /** the slide show is on, starting at this slide */
   const [show, setShow] = useState<number | null>(null);
+  /** 발표 연습 (presenter view) is on, starting at this slide */
+  const [practice, setPractice] = useState<number | null>(null);
   /** making the PDF: pages done / total */
   const [pdf, setPdf] = useState<{ done: number; total: number } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -394,8 +398,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   actRef.current = act;
   const selRef = useRef({ slide, ids });
   selRef.current = { slide, ids };
-  const showRef = useRef(show);
-  showRef.current = show;
+  const showRef = useRef(show ?? practice);
+  showRef.current = show ?? practice;
   const editingRef = useRef(editing);
   editingRef.current = editing;
   /** a ⌘V waiting to learn whether the system clipboard holds pictures */
@@ -452,6 +456,15 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       if (e.defaultPrevented || showRef.current != null || editingRef.current) return;
       const t = shown(e.target);
       if (!owns(t) || isField(t, e.key, e.metaKey || e.ctrlKey)) return;
+      // ⌘⏎: 발표 연습 from the current slide
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (deck.slides().length) {
+          setEditing(null);
+          setPractice(selRef.current.slide);
+        }
+        return;
+      }
       // not in a typing place, so a 'composing' flag (WebKit with 한글 자판 on) is not real typing
       const a = actionFor(e, getKeyStyle(), true);
       if (!a) return;
@@ -645,6 +658,19 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
           {count ? slide + 1 : 0}/{count}
         </span>
+        <button
+          type="button"
+          title="발표 연습 (⌘⏎) · 지금 장부터 · 다음 장·노트·타이머가 보이는 발표자 화면"
+          disabled={!count}
+          onClick={() => {
+            setEditing(null);
+            setPractice(slide);
+          }}
+          className={`${BTN} mr-1`}
+          style={{ border: "1px solid var(--line)" }}
+        >
+          발표 연습
+        </button>
         <div className="flex items-center overflow-hidden rounded-full" style={{ background: "var(--amber)", color: "#2B2520" }}>
           <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="py-1 pr-1.5 pl-3 font-semibold hover:bg-black/5 disabled:opacity-35">
             ▶ 발표하기
@@ -670,7 +696,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} />
         </aside>
 
-        <div className="relative min-w-48 flex-1" style={paint ? { cursor: BRUSH_CURSOR } : undefined}>
+        <div className="flex min-w-48 flex-1 flex-col">
+        <div className="relative min-h-0 flex-1" style={paint ? { cursor: BRUSH_CURSOR } : undefined}>
           <DeckCanvas
             ref={canvas}
             deck={deck}
@@ -686,6 +713,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             regionMode={regionMode}
           />
         </div>
+        <NotesPanel deck={deck} slide={slide} onChange={changed} />
+        </div>
 
         <aside className="w-60 min-w-52 shrink overflow-y-auto border-l border-[var(--line)]">
           <PropsPanel deck={deck} cur={slide} sel={ids} onChange={changed} />
@@ -693,6 +722,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       </div>
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
+      {practice != null && <PresenterView deck={deck} start={practice} onClose={() => setPractice(null)} />}
     </div>
   );
 }
