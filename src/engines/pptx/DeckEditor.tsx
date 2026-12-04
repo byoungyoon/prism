@@ -10,13 +10,19 @@ import { EMU_PX, type Box, type Deck, type ShapeClip } from "./model";
 import { unionBox, type Tool } from "./canvasMath";
 import { actionFor, getKeyStyle, useKeyStyle, type Action } from "./keymap";
 import { ShortcutHelp } from "./ShortcutHelp";
+import { PolishButton, PolishSheet } from "../../deckai/PolishButton";
 import { Presenter } from "./Presenter";
+import { PresenterView } from "./PresenterView";
+import { NotesPanel } from "./NotesPanel";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
 import { ArrangeMenu } from "./ArrangeMenu";
 import { ShapeGallery } from "./ShapeGallery";
 import { setTextFormat } from "./textFormat";
 import { TableInsert } from "./TableInsert";
+import { applyFormat, readFormat, type PaintFormat } from "./formatPainter";
+import { slidesHistoryItems } from "../../slides/versions";
+import { ConsistencyPanel } from "../../deckai/ConsistencyPanel";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -39,6 +45,8 @@ export interface DeckEditorProps {
   flash?: number[];
   /** Prism Slides: who works on which slide (by slide index), shown on the thumbnails */
   owners?: Record<number, string>;
+  /** 이 장 다듬어 줘: sends the polish request to the PPTX tab's AI; without it the button is not shown */
+  onPolishSend?: (text: string) => Promise<void>;
   /** true while the person is dragging or typing on the board (outside changes wait) */
   onBusy?: (busy: boolean) => void;
   /** the file name the PDF is offered under (e.g. "발표자료.pdf") */
@@ -84,6 +92,16 @@ let clip: ShapeClip | null = null;
 let pastes = 0;
 /** where the pointer was at the last paste on the board (pasting again there steps lower-right) */
 let pasteSpot: { slide: number; x: number; y: number } | null = null;
+/** the look last copied with the format painter (⌥⌘C or the brush); kept across reloads like clip */
+let copied: PaintFormat | null = null;
+
+/** the brush pointer over the board while the painter is on */
+const BRUSH_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M19 3l2 2-9.5 9.5-2-2z' fill='%23444'/><path d='M8.5 13.5c-2 0-3.5 1-3.5 3 0 1.5-1 2.5-2 3 2 1 5.5 1 6.5-1.5.8-1.5.5-3.5-1-4.5z' fill='%23d97706'/></svg>",
+)}") 2 22, crosshair`;
+
+/** the same shape list (order aside) */
+const sameIds = (a: number[], b: number[]) => a.length === b.length && a.every((id) => b.includes(id));
 
 /** a key in a field (or a button's Enter/Space) is the field's own, never a board shortcut */
 /** inputs that take no typing: they only want arrows / space / letters, so ⌘ shortcuts still go to the board */
@@ -101,7 +119,7 @@ function isField(t: EventTarget | null, key = "", mod = false): boolean {
   return false;
 }
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners }: DeckEditorProps) {
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners, onPolishSend }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -112,12 +130,22 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const canvas = useRef<CanvasHandle>(null);
   /** the slide show is on, starting at this slide */
   const [show, setShow] = useState<number | null>(null);
+  /** 발표 연습 (presenter view) is on, starting at this slide */
+  const [practice, setPractice] = useState<number | null>(null);
   /** making the PDF: pages done / total */
   const [pdf, setPdf] = useState<{ done: number; total: number } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   const root = useRef<HTMLDivElement>(null);
   const [keyStyle] = useKeyStyle();
   const [help, setHelp] = useState(false);
+  /** the format painter: the look it applies, and whether it stays on until Esc (a double click) */
+  const [paint, setPaint] = useState<{ fmt: PaintFormat; sticky: boolean } | null>(null);
+  const paintRef = useRef(paint);
+  paintRef.current = paint;
+  /** 이 장 다듬어 줘 sheet: the slide indexes it is for (null = closed) */
+  const [polish, setPolish] = useState<number[] | null>(null);
+  /** 디자인 통일 검사 패널 */
+  const [consistency, setConsistency] = useState(false);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -183,7 +211,32 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     } else fileHistory?.go(true);
   };
   const shape = SHAPES.find((t) => t.tool === tool);
+
+  /** takes the look of the first copyable shape in the selection (kept as the copied look) */
+  const copyFromSelection = () => {
+    const shapes = deck.slides()[slide]?.shapes ?? [];
+    const f = shapes
+      .filter((s) => ids.includes(s.id))
+      .map(readFormat)
+      .find((x): x is PaintFormat => !!x);
+    if (f) copied = f;
+  };
+  /** writes a look onto the given shapes of a slide (one undo step) */
+  const applyPaintTo = (s: number, targets: number[], fmt: PaintFormat) => {
+    if (applyFormat(deck, s, targets, fmt)) changed();
+  };
+  const paintOff = () => {
+    paintRef.current = null;
+    setPaint(null);
+  };
+
   const select = ({ slide: s, ids: next }: { slide: number; ids: number[] }) => {
+    // a click on another shape while the painter is on: the look goes onto what was picked
+    const p = paintRef.current;
+    if (p && next.length && !(s === slide && sameIds(next, sel))) {
+      applyPaintTo(s, next, p.fmt);
+      if (!p.sticky) paintOff();
+    }
     setCur(s);
     setSel(next);
   };
@@ -253,8 +306,22 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         changed();
         return true;
       }
+      case "paintCopy": {
+        // ⌥⌘C: take the look of the selection, and the next shape picked gets it
+        copyFromSelection();
+        if (!copied) return false;
+        setPaint({ fmt: copied, sticky: false });
+        paintRef.current = { fmt: copied, sticky: false };
+        return true;
+      }
+      case "paintPaste":
+        // ⌥⌘V: the copied look goes onto the selection now
+        if (!copied || !ids.length) return false;
+        applyPaintTo(slide, ids, copied);
+        return true;
       case "escape":
         if (help) setHelp(false);
+        else if (paint) paintOff();
         else if (tool !== "select") setTool("select");
         else if (ids.length) setSel([]);
         else return false;
@@ -349,8 +416,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   actRef.current = act;
   const selRef = useRef({ slide, ids });
   selRef.current = { slide, ids };
-  const showRef = useRef(show);
-  showRef.current = show;
+  const showRef = useRef(show ?? practice);
+  showRef.current = show ?? practice;
   const editingRef = useRef(editing);
   editingRef.current = editing;
   /** a ⌘V waiting to learn whether the system clipboard holds pictures */
@@ -407,6 +474,15 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       if (e.defaultPrevented || showRef.current != null || editingRef.current) return;
       const t = shown(e.target);
       if (!owns(t) || isField(t, e.key, e.metaKey || e.ctrlKey)) return;
+      // ⌘⏎: 발표 연습 from the current slide
+      if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (deck.slides().length) {
+          setEditing(null);
+          setPractice(selRef.current.slide);
+        }
+        return;
+      }
       // not in a typing place, so a 'composing' flag (WebKit with 한글 자판 on) is not real typing
       const a = actionFor(e, getKeyStyle(), true);
       if (!a) return;
@@ -468,6 +544,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           title="저장 · 불러오기 · PDF로 저장"
           items={[
             ...fileItems,
+            ...slidesHistoryItems(),
             {
               label: pdf ? `PDF 만드는 중… ${pdf.done}/${pdf.total}` : "PDF로 저장…",
               title: "모든 슬라이드를 PDF 파일 하나로 저장해요",
@@ -570,10 +647,55 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           </svg>
           단축키
         </button>
+        <button
+          type="button"
+          data-paint-button
+          title={`서식 복사 (붓) — 도형을 고르고 누른 뒤 다른 도형을 누르면 서식이 입혀져요 · 두 번 누르면 Esc까지 계속 · 서식 복사 ⌥⌘C · 붙여넣기 ⌥⌘V`}
+          aria-pressed={!!paint}
+          aria-label="서식 복사"
+          onClick={(e) => {
+            // a second click of a double click keeps the painter on until Esc
+            if (paint) {
+              if (e.detail >= 2 && !paint.sticky) {
+                setPaint({ ...paint, sticky: true });
+                paintRef.current = { ...paint, sticky: true };
+              } else paintOff();
+              return;
+            }
+            copyFromSelection();
+            if (!copied) return;
+            setPaint({ fmt: copied, sticky: e.detail >= 2 });
+            paintRef.current = { fmt: copied, sticky: e.detail >= 2 };
+          }}
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${paint ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
+        >
+          <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M19 3l2 2-9.5 9.5-2-2z" />
+            <path d="M8.5 13.5c-2 0-3.5 1-3.5 3 0 1.5-1 2.5-2 3 2 1 5.5 1 6.5-1.5.8-1.5.5-3.5-1-4.5z" />
+          </svg>
+          서식 복사
+        </button>
+        {onPolishSend && <PolishButton className={BTN} onClick={() => setPolish([slide])} />}
+        <button type="button" title="장마다 글꼴·글자 크기·글자색·정렬·여백이 같은지 봐요" aria-pressed={consistency} onClick={() => setConsistency((v) => !v)} className={BTN}>
+          디자인 검사
+        </button>
         {toolbar}
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
           {count ? slide + 1 : 0}/{count}
         </span>
+        <button
+          type="button"
+          title="발표 연습 (⌘⏎) · 지금 장부터 · 다음 장·노트·타이머가 보이는 발표자 화면"
+          disabled={!count}
+          onClick={() => {
+            setEditing(null);
+            setPractice(slide);
+          }}
+          className={`${BTN} mr-1`}
+          style={{ border: "1px solid var(--line)" }}
+        >
+          발표 연습
+        </button>
         <div className="flex items-center overflow-hidden rounded-full" style={{ background: "var(--amber)", color: "#2B2520" }}>
           <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="py-1 pr-1.5 pl-3 font-semibold hover:bg-black/5 disabled:opacity-35">
             ▶ 발표하기
@@ -596,10 +718,11 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       <div className="flex min-h-0 flex-1">
         {/* side panels give way before the canvas does (narrow window or ⌘+ app zoom) */}
         <aside className="w-56 min-w-32 shrink overflow-y-auto border-r border-[var(--line)]">
-          <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} />
+          <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} onPolish={onPolishSend ? setPolish : undefined} />
         </aside>
 
-        <div className="relative min-w-48 flex-1">
+        <div className="flex min-w-48 flex-1 flex-col">
+        <div className="relative min-h-0 flex-1" style={paint ? { cursor: BRUSH_CURSOR } : undefined}>
           <DeckCanvas
             ref={canvas}
             deck={deck}
@@ -615,13 +738,18 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             regionMode={regionMode}
           />
         </div>
+        <NotesPanel deck={deck} slide={slide} onChange={changed} />
+        </div>
 
         <aside className="w-60 min-w-52 shrink overflow-y-auto border-l border-[var(--line)]">
           <PropsPanel deck={deck} cur={slide} sel={ids} onChange={changed} />
         </aside>
       </div>
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      {polish && onPolishSend && <PolishSheet slides={polish} onSend={onPolishSend} onClose={() => setPolish(null)} />}
+      {consistency && <ConsistencyPanel deck={deck} cur={slide} onChange={changed} onPick={pickSlide} onClose={() => setConsistency(false)} />}
       {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
+      {practice != null && <PresenterView deck={deck} start={practice} onClose={() => setPractice(null)} />}
     </div>
   );
 }

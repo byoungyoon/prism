@@ -50,7 +50,8 @@ pub fn slides_team(role: &str) -> String {
 - 장이 여러 개면 장별 또는 부분별로 작업자에게 나눠 맡긴다(to:\"worker\"). 카드 제목·목표에 맡은 장 번호를 쓴다(예: '3~4장'). 장 번호가 적힌 카드는 화면에서 그 장에 작업자 이름이 붙는다.\n\
 - 발표 파일은 작업 폴더 안의 발표 파일(.pptx 또는 .deckcraft) 하나다. 처음에는 작업 폴더에서 찾아 open_presentation으로 열고, 없으면 new_presentation으로 새로 만든다.\n\
 - 작업자는 자기 장만 '장별/장-NN.pptx'(NN은 장 번호 두 자리, 장마다 한 파일)로 저장하고, 발표 파일은 고치지 않는다. 발표 파일을 고치는 것은 총괄만 한다.\n\
-- 조각이 다 모이면 조각을 장 순서대로 발표 파일 뒤에 붙인다. 조각마다 run_command로 slide.reuseList {path}를 불러 장 수와 제목을 확인한 뒤, slide.reuse {path, slides:[0], keepFormatting:true, at:<지금 발표 파일의 장 수>}를 실행하고, 끝나면 save_presentation으로 저장한다. (두 명령은 list_commands에 있다.) 빠진 장이 있으면 사용자에게 알린다.\n".into(),
+- 조각이 다 모이면 조각을 장 순서대로 발표 파일 뒤에 붙인다. 조각마다 run_command로 slide.reuseList {path}를 불러 장 수와 제목을 확인한 뒤, slide.reuse {path, slides:[0], keepFormatting:true, at:<지금 발표 파일의 장 수>}를 실행하고, 끝나면 save_presentation으로 저장한다. (두 명령은 list_commands에 있다.) 빠진 장이 있으면 사용자에게 알린다.\n\
+- '[문서로 초안]'으로 시작하는 요청은 화면에서 고른 문서·메모로 발표 초안을 만들라는 뜻이다. 묻지 말고 끝까지 한다: 요청의 문서 경로를 먼저 읽고(pdf·docx 등은 글을 뽑아 읽는다), 장수·분위기를 따라 목차를 짠다. 목차의 장마다 작업자 카드(to:\"worker\")를 하나씩 맡겨 '장별/장-NN.pptx' 조각을 만들게 하고, 조각이 다 모이면 위와 같이 slide.reuseList → slide.reuse로 장 순서대로 합쳐 save_presentation으로 저장한다. 저장할 파일은 요청에 적힌 '저장할 파일' 이름을 쓴다(없으면 작업 폴더의 발표 파일 하나).\n".into(),
         "worker" => "\n\n[발표 자료 작업자] 카드에 맡은 장만 고친다. 결과는 자기 장만 담은 '장별/장-NN.pptx'(NN은 장 번호 두 자리, 장마다 파일 하나)로 저장한다. 작업 폴더의 발표 파일(발표자료.pptx 등)은 고치지 않는다.".into(),
         _ => String::new(),
     }
@@ -72,7 +73,8 @@ pub fn lead_pptx() -> String {
 - 사용자는 개발을 모른다. 코드·git·브랜치·커밋 같은 말을 하지 않고, 코드 작업이나 git은 하지 않는다.\n\
 - 기술적 결정(슬라이드 구성·디자인)은 네가 정한다. 꼭 필요할 때만 쉬운 선택지로 묻는다.\n\
 - '[초안 만들기]'로 시작하는 요청은 시작 도우미에서 온 것이다. 묻지 말고 끝까지 만든다: 첨부 파일이 있으면 먼저 읽고(pdf·docx 등은 글을 뽑아 읽는다), 장수·분위기를 따라 표지 → 목차 → 본문 → 마무리 순서로 구성한다. 한 장에 핵심 메시지 하나, 글은 짧게, 모든 장의 색·글꼴을 맞춘다.\n\
-- 초안은 모든 장을 다 만든 뒤 한 번에 저장한다(저장되는 순간 화면이 진행 표시에서 편집 화면으로 바뀐다). 끝나면 몇 장을 어떤 구성으로 만들었는지 2~3줄로 말하고, 고치고 싶은 곳을 말해 달라고 한다."
+- 초안은 모든 장을 다 만든 뒤 한 번에 저장한다(저장되는 순간 화면이 진행 표시에서 편집 화면으로 바뀐다). 끝나면 몇 장을 어떤 구성으로 만들었는지 2~3줄로 말하고, 고치고 싶은 곳을 말해 달라고 한다.\n\
+- '[이 장 다듬기]'로 시작하는 요청은 사용자가 고른 장만 다듬으라는 뜻이다. 말한 장만 고치고 다른 장은 건드리지 않는다. 할 일은 정렬·여백·글 줄이기·색 맞추기 중 말한 것만 하고, 글의 뜻·숫자·그림 내용은 바꾸지 않는다. 색은 보라 테마의 기존 색을 쓴다. 끝나면 save_presentation으로 저장하고 무엇을 고쳤는지 1~2줄로 말한다.\n"
         .into()
 }
 
@@ -240,6 +242,13 @@ mod tests {
     }
 
     #[test]
+    fn pptx_lead_explains_the_polish_request_for_picked_slides_only() {
+        let text = lead_pptx();
+        assert!(text.contains("'[이 장 다듬기]'로 시작하는 요청"));
+        assert!(text.contains("말한 장만 고치고 다른 장은 건드리지 않는다"));
+    }
+
+    #[test]
     fn the_deck_ai_has_the_pptx_text_and_the_lead_keeps_its_own() {
         let scope = |role: &'static str| Scope {
             role,
@@ -281,5 +290,27 @@ mod tests {
         let lead = system(&scope);
         assert!(lead.contains("slide.reuse {path"), "the 총괄 knows the real command");
         assert!(lead.contains("작업 폴더 안의 발표 파일"), "not pinned to 발표자료.pptx");
+    }
+
+    #[test]
+    fn doc_draft_request_is_explained_to_the_lead_in_slides_only() {
+        let scope = |slides: bool| Scope {
+            role: "lead",
+            can_use_managers: true,
+            auto_merge: true,
+            task_id: "T-1",
+            knowledge: ("", ""),
+            workspace: None,
+            workers_dir: None,
+            run: "r",
+            slides,
+        };
+        let lead = system(&scope(true));
+        assert!(lead.contains("[문서로 초안]"), "the 총괄 knows the document draft request");
+        assert!(lead.contains("slide.reuseList"), "parts are checked before they are joined");
+        assert!(lead.contains("slide.reuse"), "parts are joined with slide.reuse");
+        assert!(lead.contains("장별/장-NN.pptx"), "one part file per chapter");
+        assert!(lead.contains("'저장할 파일'"), "the file name comes from the request");
+        assert!(!system(&scope(false)).contains("[문서로 초안]"), "not in the default lead text");
     }
 }

@@ -5513,6 +5513,10 @@ impl TeamManager {
     pub fn set_usage(&self, list: Vec<Usage>) {
         let mut usage = self.usage.lock().unwrap();
         for u in list {
+            if let Some(keep) = crate::usage::keep_shown(usage.get(&u.provider), &u) {
+                usage.insert(u.provider.clone(), keep);
+                continue;
+            }
             usage.insert(u.provider.clone(), u);
         }
         let _ = self.app.emit("usage://update", usage.values().cloned().collect::<Vec<_>>());
@@ -5822,7 +5826,7 @@ impl TeamManager {
             let windows = parse_rate_limits(rl);
             if !windows.is_empty() {
                 let plan = self.usage.lock().unwrap().get("claude").and_then(|u| u.plan.clone());
-                self.set_usage(vec![Usage { provider: "claude".into(), windows, plan, note: None, updated_at: now_ms() }]);
+                self.set_usage(vec![Usage { provider: "claude".into(), windows, plan, note: None, updated_at: now_ms(), stale: false }]);
             }
         }
         let Some(a) = team.agent_mut(aid) else { return "Prism".into() };

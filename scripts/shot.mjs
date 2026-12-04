@@ -99,9 +99,12 @@ const SCREENS = {
   "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
   "slides-team": "Prism Slides 팀 작업 화면 (-s slides-team): 총괄 대화(작업 카드 칩·보고) + 발표 미리보기에서 J1·J2가 각자 다른 장을 맡아 이름표 표시",
   "slides-ai": "Prism Slides 설정의 'AI 고르기' 카드: 총괄·작업자 AI 고르기 (-s slides-team)",
+  "slides-versions": "Prism Slides 이전 버전 보기: 슬라이드를 지워 자동 저장 → AI가 파일을 바꿈 → 탭 오른쪽 클릭 '이전 버전 보기'에서 'AI가 바꾸기 전'을 골라 되돌린 뒤 다시 연 모습 (-s pptx; 중간 모습은 shots/slides-versions-pick.png)",
   "slides-tabs": "Prism Slides 작업 화면: '+' 메뉴에서 폴더의 자료(사진)를 열어 위쪽 탭이 늘어난 모습 (-s demo)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
+  "pptx-notes": "PPTX 탭 편집 화면 아래 '노트' 칸에 1장 노트를 적은 모습 (-s pptx)",
+  "pptx-practice": "PPTX 탭에서 노트를 적고 '발표 연습'을 열어 → 로 한 장 넘기고 타이머가 흐른 모습 (큰 슬라이드·다음 장·노트·장별 시간; -s pptx)",
   "pptx-keys": "PPTX 탭 단축키 검사: 레이어 목록에서 고른 뒤 ⌘D·Delete·한글 자판 R·? 를 눌러 확인하고 도움말을 띄운 모습 (-s pptx; 실패하면 오류로 끝남)",
   "pptx-keys-ppt": "PPTX 탭 단축키 도움말에서 '파워포인트식'을 고른 모습 (-s pptx)",
   "pptx-text": "PPTX 글자 서식 칸: 글상자를 골라 글꼴·밑줄·취소선·번호·줄 간격 1.5·세로 가운데를 누른 모습 (-s pptx)",
@@ -292,10 +295,40 @@ function fakeApi(cmd, args, data) {
       return { b64: fs.readFileSync(path.join(ROOT, args.path)).toString("base64"), stamp: "1" };
     // 총괄 폴더의 발표자료.pptx (시나리오의 leadFile 파일이 있으면 있는 것)
     case "lead_file_stamp":
+      if (data.leadB64) return data.leadStamp;
       return data.leadFile && fs.existsSync(path.join(ROOT, data.leadFile)) ? "1" : "missing";
     case "lead_file_bytes":
       if (args.path && args.path !== "발표자료.pptx") return { b64: fs.readFileSync(path.join(ROOT, "src-tauri/icons/prism-1024.png")).toString("base64"), stamp: "1" }; // 참고 자료(사진) 탭용 그림
+      if (data.leadB64) return { b64: data.leadB64, stamp: data.leadStamp };
       return { b64: fs.readFileSync(path.join(ROOT, data.leadFile)).toString("base64"), stamp: "1" };
+    // 저장은 메모리에만 (stamp가 하나씩 오른다). 이전 버전 화면(slides-versions)이 쓴다
+    case "lead_file_save":
+      data.leadB64 = args.b64;
+      data.leadStamp = String(Number(data.leadStamp ?? 1) + 1);
+      return data.leadStamp;
+    // 이전 버전 사본 (folders.rs의 keep_version을 메모리로 흉내 낸다: 같은 내용은 건너뛰고, 바깥 변경은 바로 전 사본을 'ai'로)
+    case "slides_history_list":
+      return (data.hist?.[args.name] ?? []).map(({ b64, ...v }) => v);
+    case "slides_history_read": {
+      const v = (data.hist?.[args.name] ?? []).find((x) => x.id === args.id);
+      if (!v) throw new Error("그 버전을 찾을 수 없어요. 지워졌을 수 있어요");
+      return v.b64;
+    }
+    case "slides_history_keep": {
+      data.hist ??= {};
+      const list = (data.hist[args.name] ??= []);
+      if (list[0]?.b64 === args.b64) return null;
+      let tag = args.tag;
+      if (tag === "outside") {
+        tag = list.length ? "ai-after" : "open";
+        if (list[0] && list[0].tag !== "ai") list[0] = { ...list[0], tag: "ai", id: `${list[0].at}-ai.pptx` };
+      }
+      const at = Math.max(Date.now(), (list[0]?.at ?? 0) + 1);
+      const v = { id: `${at}-${tag}.pptx`, at, tag, size: Math.round((args.b64.length * 3) / 4), b64: args.b64 };
+      list.unshift(v);
+      list.splice(50);
+      return { id: v.id, at, tag, size: v.size };
+    }
     case "task_diff":
       return `@@ -1,2 +1,2 @@\n-  font-size: 13px;\n+  font-size: 15px;\n   line-height: 1.5;`;
     case "task_merge_check": {
@@ -328,6 +361,44 @@ function fakeApi(cmd, args, data) {
     default:
       return null;
   }
+}
+
+/** 이전 버전: 1장을 지워 자동 저장 → AI가 원래대로 바꿈(가짜) → 탭 오른쪽 클릭 '이전 버전 보기' → 'AI가 바꾸기 전'으로 되돌리기 */
+async function trySlidesVersions(page, data) {
+  const thumbs = page.locator("[data-slide-thumb]");
+  await thumbs.first().waitFor({ timeout: 20000 });
+  await page.waitForTimeout(800); // 처음 연 사본이 남을 때까지
+  const before = await thumbs.count();
+  await thumbs.nth(0).click();
+  await page.keyboard.press("Delete");
+  const dot = page.getByLabel(/저장 안 된 변경 있음/);
+  await dot.waitFor({ timeout: 3000 }).then(() => console.log("편집 → 탭에 ● 표시"), () => console.log("편집 → ● 표시를 못 봤어요"));
+  await dot.waitFor({ state: "detached", timeout: 8000 });
+  console.log(`자동 저장됨 (● 사라짐) · ${before}장 → ${await thumbs.count()}장`);
+  // 총괄(AI)이 파일을 원래 3장으로 되돌려 놓은 것처럼 바꾼다 (내 저장 직후 6초는 AI 변경으로 보지 않는다)
+  await page.waitForTimeout(6500);
+  data.leadB64 = fs.readFileSync(path.join(ROOT, data.leadFile)).toString("base64");
+  data.leadStamp = "ai-1";
+  await page.waitForTimeout(3800);
+  const tags = () => (data.hist?.["발표자료.pptx"] ?? []).map((v) => v.tag).join(", ");
+  console.log(`사본: ${tags()}`);
+  const openDialog = async () => {
+    await page.getByRole("tab", { name: /발표자료\.pptx/ }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "이전 버전 보기…" }).click();
+    await page.getByRole("dialog", { name: "이전 버전 보기" }).waitFor();
+  };
+  await openDialog();
+  const dialog = page.getByRole("dialog", { name: "이전 버전 보기" });
+  await dialog.getByRole("button", { name: /AI가 바꾸기 전/ }).click();
+  await dialog.getByRole("img").first().waitFor({ timeout: 8000 });
+  await page.waitForTimeout(600);
+  await page.screenshot({ path: path.join(ROOT, "shots", "slides-versions-pick.png") });
+  console.log("고른 모습 → shots/slides-versions-pick.png");
+  await dialog.getByRole("button", { name: "이 버전으로 되돌리기" }).click();
+  await dialog.waitFor({ state: "detached", timeout: 8000 });
+  console.log(`되돌림 → 사본: ${tags()}`);
+  await openDialog();
+  await page.waitForTimeout(1500);
 }
 
 /** 휴게실 시연 1: 소품을 끌어다 옮긴다 (휴게실 안의 정해 둔 자리로, 화면 비율로) */
@@ -697,6 +768,7 @@ async function openScreen(page, screen, o, data) {
     await page.getByRole("tab", { name: /제품 사진/ }).waitFor({ timeout: 5000 });
   }
   if (screen === "slides-keys") await trySlidesShortcuts(page);
+  if (screen === "slides-versions") await trySlidesVersions(page, data);
   if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
@@ -811,6 +883,37 @@ async function openScreen(page, screen, o, data) {
       await show.waitFor();
       await page.keyboard.press("ArrowRight");
       await page.mouse.move(10, 10);
+    }
+    if (screen === "pptx-notes" || screen === "pptx-practice") {
+      const notes = page.getByRole("textbox", { name: /발표자 노트/ });
+      await notes.waitFor({ timeout: 20000 });
+      await notes.fill("인사하고 회사를 한 줄로 소개하기\n- 올해 목표 숫자를 먼저 말하기\n- 질문은 끝에 받기");
+      await notes.blur();
+      if (screen === "pptx-practice") {
+        // 버튼으로 열고 Esc로 닫은 뒤, ⌘⏎로 다시 연다
+        await page.getByRole("button", { name: "발표 연습" }).click({ timeout: 20000 });
+        const view = page.getByRole("dialog", { name: "발표 연습" });
+        await view.waitFor();
+        await page.keyboard.press("Escape");
+        await view.waitFor({ state: "detached", timeout: 5000 });
+        console.log("발표 연습: Esc로 닫힘 확인");
+        await page.locator("body").click({ position: { x: 1, y: 1 } }).catch(() => {});
+        await page.keyboard.press("Meta+Enter");
+        await view.waitFor();
+        console.log("발표 연습: ⌘⏎로 열림 확인");
+        const first = await view.locator("[data-presenter-notes]").innerText();
+        if (!first.includes("올해 목표")) throw new Error(`발표 연습에 노트가 안 보여요: ${first}`);
+        await page.waitForTimeout(1600);
+        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("ArrowRight");
+        await page.keyboard.press("ArrowLeft");
+        await page.waitForTimeout(2200);
+        const t = await view.locator("[data-timer]").innerText();
+        if (t === "0:00") throw new Error("타이머가 흐르지 않아요");
+        console.log(`발표 연습: 넘기기·타이머 확인 (${t})`);
+        await page.keyboard.press("ArrowLeft");
+        await page.waitForTimeout(400);
+      }
     }
     if (screen === "pptx-pdf") {
       // 브라우저에선 PDF가 내려받기로 온다: shots/ 에 저장해 둔다

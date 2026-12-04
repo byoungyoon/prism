@@ -52,6 +52,8 @@ export type Action =
   | { do: "copy" }
   | { do: "cut" }
   | { do: "paste" }
+  | { do: "paintCopy" }
+  | { do: "paintPaste" }
   | { do: "selectAll" }
   | { do: "duplicate" }
   | { do: "delete" }
@@ -93,10 +95,14 @@ export function actionFor(e: KeyboardEvent, style: KeyStyle, notTyping = false):
       case "KeyY":
         return { do: "redo" };
       case "KeyC":
+        // ⌥⌘C 서식 복사 (붓을 켜요)
+        if (alt && !shift) return { do: "paintCopy" };
         return shift || alt ? null : { do: "copy" };
       case "KeyX":
         return shift || alt ? null : { do: "cut" };
       case "KeyV":
+        // ⌥⌘V 서식 붙여넣기 (복사한 서식을 고른 도형에 바로 입혀요)
+        if (alt && !shift) return { do: "paintPaste" };
         return shift || alt ? null : { do: "paste" };
       case "KeyA":
         return shift || alt ? null : { do: "selectAll" };
@@ -157,6 +163,7 @@ export function shortcutList(style: KeyStyle): { title: string; rows: [string, s
     [`${S}${M}Z`, "다시 하기"],
     [`${M}C · ${M}X · ${M}V`, "복사 · 잘라내기 · 붙여넣기"],
     [`${M}D`, "복제"],
+    [`${A}${M}C · ${A}${M}V`, "서식 복사 · 서식 붙여넣기"],
     [`${M}A`, "이 장의 모두 선택"],
     ["Delete", "지우기"],
     ["← ↑ → ↓", `조금씩 옮기기 (${S} 크게)`],
