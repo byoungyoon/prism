@@ -8,6 +8,8 @@ import { LayersPanel } from "./LayersPanel";
 import { PropsPanel } from "./PropsPanel";
 import type { Box, Deck } from "./model";
 import type { Tool } from "./canvasMath";
+import { Presenter } from "./Presenter";
+import { deckToPdf } from "./slideCanvas";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -26,6 +28,24 @@ export interface DeckEditorProps {
   flash?: number[];
   /** true while the person is dragging or typing on the board (outside changes wait) */
   onBusy?: (busy: boolean) => void;
+  /** the file name the PDF is offered under (e.g. "발표자료.pdf") */
+  pdfName?: string;
+  /** writes the made PDF (e.g. through a save dialog); without it the browser downloads it */
+  savePdf?: (bytes: Uint8Array, name: string) => Promise<void>;
+  /** a PDF could not be made or written */
+  onError?: (message: string) => void;
+}
+
+/** the browser's own download, for when no saver is given */
+function downloadPdf(bytes: Uint8Array, name: string) {
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "application/pdf" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = name;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const TOOLS: { tool: Tool; label: string; key: string }[] = [
@@ -35,7 +55,7 @@ const TOOLS: { tool: Tool; label: string; key: string }[] = [
   { tool: "ellipse", label: "타원", key: "O" },
 ];
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, flash, onBusy }: DeckEditorProps) {
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -44,6 +64,10 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const [tool, setTool] = useState<Tool>("select");
   const [dragging, setDragging] = useState(false);
   const canvas = useRef<CanvasHandle>(null);
+  /** the slide show is on, starting at this slide */
+  const [show, setShow] = useState<number | null>(null);
+  /** making the PDF: pages done / total */
+  const [pdf, setPdf] = useState<{ done: number; total: number } | null>(null);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -77,13 +101,38 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     setSel([]);
     canvas.current?.focusSlide(i);
   };
+  const present = (from: number) => {
+    setEditing(null);
+    setShow(from);
+  };
+  const exportPdf = async () => {
+    if (pdf) return;
+    setPdf({ done: 0, total: deck.slides().length });
+    try {
+      const bytes = await deckToPdf(deck, { title: pdfName.replace(/\.pdf$/i, ""), onPage: (done, total) => setPdf({ done, total }) });
+      await (savePdf ?? (async (b, n) => downloadPdf(b, n)))(bytes, pdfName);
+    } catch (e) {
+      onError?.(`PDF로 저장하지 못했어요: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setPdf(null);
+    }
+  };
   const select = ({ slide: s, ids: next }: { slide: number; ids: number[] }) => {
     setCur(s);
     setSel(next);
   };
 
   return (
-    <div className="flex size-full min-h-0 flex-col text-[var(--text)]" onPointerDownCapture={() => setDragging(true)}>
+    <div
+      className="flex size-full min-h-0 flex-col text-[var(--text)]"
+      onPointerDownCapture={() => setDragging(true)}
+      onKeyDown={(e) => {
+        // F5 from the first slide, ⇧F5 from this one (as in PowerPoint)
+        if (e.key !== "F5" || editing) return;
+        e.preventDefault();
+        present(e.shiftKey ? slide : 0);
+      }}
+    >
       <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--line)] px-2 py-1.5 text-[12px]">
         {TOOLS.map((t) => (
           <button
@@ -113,6 +162,16 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         </button>
         <button type="button" title="모든 슬라이드 보기 (⇧1)" onClick={() => canvas.current?.fit()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
           맞춤 보기
+        </button>
+        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
+        <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="rounded-md px-2 py-1 font-semibold hover:bg-[var(--chip)] disabled:opacity-35">
+          ▶ 발표하기
+        </button>
+        <button type="button" title={`지금 고른 슬라이드 ${slide + 1}부터 발표해요 (⇧F5)`} disabled={!count} onClick={() => present(slide)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
+          이 장부터
+        </button>
+        <button type="button" title="모든 슬라이드를 PDF 파일 하나로 저장해요" disabled={!count || !!pdf} onClick={() => void exportPdf()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
+          {pdf ? `PDF 만드는 중… ${pdf.done}/${pdf.total}` : "PDF로 저장"}
         </button>
         {toolbar && <span className="mx-1 h-4 w-px bg-[var(--line)]" />}
         {toolbar}
@@ -146,6 +205,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           <PropsPanel deck={deck} cur={slide} sel={ids} onChange={changed} />
         </aside>
       </div>
+      {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
     </div>
   );
 }

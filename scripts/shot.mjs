@@ -81,6 +81,8 @@ const SCREENS = {
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
+  "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
+  "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
   "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -614,11 +616,11 @@ async function openScreen(page, screen, o, data) {
     if (screen === "board") await phoneTab("보드").click();
     if (screen === "chat") await phoneTab("총괄").click();
   }
-  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor") {
+  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor" || screen === "pptx-present" || screen === "pptx-pdf") {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
     await tabs.waitFor();
-    if (screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor") {
+    if (screen !== "mode-menu") {
       await tabs.getByRole("tab", { name: /PPTX/ }).click();
       // 폭이 좁으면 미리보기 탭으로 간 뒤에 기다린다 (그 전엔 영역이 숨어 있다)
       if (narrow) await page.getByRole("tabpanel", { name: "PPTX 탭" }).getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
@@ -635,6 +637,26 @@ async function openScreen(page, screen, o, data) {
         window.__demoCursorEvent(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
       });
       await page.waitForTimeout(900);
+    }
+    if (screen === "pptx-present") {
+      await page.getByRole("button", { name: /발표하기/ }).click({ timeout: 20000 });
+      const show = page.getByRole("dialog", { name: "슬라이드 발표" });
+      await show.waitFor();
+      // Esc로 끝나는지 보고, '이 장부터'로 다시 열어 한 장 넘긴다
+      await page.keyboard.press("Escape");
+      await show.waitFor({ state: "detached", timeout: 5000 });
+      console.log("발표: Esc로 닫힘 확인");
+      await page.getByRole("button", { name: "이 장부터" }).click();
+      await show.waitFor();
+      await page.keyboard.press("ArrowRight");
+      await page.mouse.move(10, 10);
+    }
+    if (screen === "pptx-pdf") {
+      // 브라우저에선 PDF가 내려받기로 온다: shots/ 에 저장해 둔다
+      const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByRole("button", { name: "PDF로 저장" }).click({ timeout: 20000 })]);
+      const file = path.join(o.out, `${o.name || o.scenario}-${dl.suggestedFilename()}`);
+      await dl.saveAs(file);
+      console.log(`PDF 저장: ${file}`);
     }
     if (screen === "pptx-region") {
       // 미리보기가 준비돼야 '영역 지정' 버튼이 생긴다 (엔진이 설치돼 있어야 함)
@@ -746,6 +768,7 @@ async function capture(browser, base, o, data, log) {
       isMobile: phone,
       hasTouch: phone,
       colorScheme: o.theme === "dark" ? "dark" : "light",
+      acceptDownloads: true,
     });
     const page = await ctx.newPage();
     page.on("pageerror", (e) => errors.push(`[${screen}] ${e.message}`));

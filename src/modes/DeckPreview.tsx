@@ -95,15 +95,18 @@ function applyOps(deck: Deck, ops: MergeOp[]) {
   });
 }
 
+const PPTX_KIND = { label: "PowerPoint", ext: "pptx", mime: PPTX_MIME };
+const PDF_KIND = { label: "PDF", ext: "pdf", mime: "application/pdf" };
+
 /** desktop and web both save through the browser's download when the native save dialog isn't there */
-async function saveDeck(name: string, bytes: Uint8Array): Promise<void> {
+async function saveDeck(name: string, bytes: Uint8Array, kind: { label: string; ext: string; mime: string } = PPTX_KIND): Promise<void> {
   if (!isRemote && "__TAURI_INTERNALS__" in window) {
-    const path = await pickSavePath({ defaultPath: name, filters: [{ name: "PowerPoint", extensions: ["pptx"] }] });
+    const path = await pickSavePath({ defaultPath: name, filters: [{ name: kind.label, extensions: [kind.ext] }] });
     if (!path) return;
     await api.writeFileBytes(path, toBase64(bytes));
     return;
   }
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: PPTX_MIME }));
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: kind.mime }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
@@ -771,6 +774,9 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
           toolbar={toolbar}
           flash={flash}
           onBusy={onBusy}
+          pdfName={MAIN_FILE.replace(/\.pptx$/i, ".pdf")}
+          savePdf={(bytes, name) => saveDeck(name, bytes, PDF_KIND)}
+          onError={setError}
         />
         {pick && (
           <form
