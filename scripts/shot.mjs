@@ -104,6 +104,7 @@ const SCREENS = {
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-keys": "PPTX 탭 단축키 검사: 레이어 목록에서 고른 뒤 ⌘D·Delete·한글 자판 R·? 를 눌러 확인하고 도움말을 띄운 모습 (-s pptx; 실패하면 오류로 끝남)",
   "pptx-keys-ppt": "PPTX 탭 단축키 도움말에서 '파워포인트식'을 고른 모습 (-s pptx)",
+  "pptx-text": "PPTX 글자 서식 칸: 글상자를 골라 글꼴·밑줄·취소선·번호·줄 간격 1.5·세로 가운데를 누른 모습 (-s pptx)",
   "keys-settings": "팀 설정의 '발표 자료 단축키' 칸 (피그마식 / 파워포인트식)",
   "pptx-pdf": "PPTX 탭에서 '파일 ▾ → PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
   "pptx-workarea": "PPTX 탭 슬라이드 밖 작업대: 왼쪽에 네모를 그리고, 오른쪽에 사진을 놓고, 하나는 슬라이드에 걸치게 옮긴 모습 (pptx·PDF도 shots/에 받음; -s pptx)",
@@ -818,6 +819,7 @@ async function openScreen(page, screen, o, data) {
     if (screen === "pptx-workarea") await useWorkArea(page, o);
     if (screen === "pptx-work") await tryWorkArea(page);
     if (screen === "pptx-keys" || screen === "pptx-keys-ppt") await tryShortcuts(page, screen === "pptx-keys-ppt");
+    if (screen === "pptx-text") await tryTextFormat(page);
     if (screen === "pptx-menu") {
       await page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 });
       await page.getByRole("menu", { name: "파일" }).waitFor();
@@ -1097,6 +1099,22 @@ main().then(
 );
 
 /** PPTX 단축키 검사: 보드가 아닌 곳(레이어 목록)을 누른 뒤에도 키가 먹는지, 한글 자판에서도 도구 키가 먹는지 */
+/** PPTX 글자 서식 칸: 글이 여러 줄인 글상자를 골라 서식 버튼을 차례로 누른다 */
+async function tryTextFormat(page) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  const layers = page.getByRole("region", { name: "발표 자료 편집" }).locator("aside").first();
+  await layers.locator("li > div").filter({ hasText: /본문|설명|내용/ }).first().click();
+  const panel = page.getByTestId("text-format");
+  await panel.waitFor({ timeout: 5000 });
+  await panel.getByRole("combobox", { name: "글꼴" }).selectOption("Pretendard");
+  await panel.getByRole("button", { name: /밑줄/ }).click();
+  await panel.getByRole("button", { name: "취소선" }).click();
+  await panel.getByRole("button", { name: "번호 매기기" }).click();
+  await panel.getByRole("combobox", { name: "줄 간격" }).selectOption("1.5");
+  await panel.getByRole("button", { name: /가운데에/ }).click();
+  await page.waitForTimeout(300);
+}
+
 async function tryShortcuts(page, ppt) {
   await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
   await page.waitForTimeout(400);

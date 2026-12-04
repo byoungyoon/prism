@@ -150,11 +150,11 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
               style={{
                 textAlign: p.align === "ctr" ? "center" : p.align === "r" ? "right" : p.align === "just" ? "justify" : "left",
                 paddingLeft: p.level ? k(p.level * 457200) : undefined,
-                lineHeight: 1.2,
+                lineHeight: p.lineSpacingPt ? `${Math.max(1, k(p.lineSpacingPt * EMU_PT))}px` : 1.2 * (p.lineSpacing || 1),
                 whiteSpace: "pre-wrap",
                 wordBreak: "keep-all",
                 overflowWrap: "anywhere",
-                minHeight: k((p.runs[0]?.size ?? 18) * EMU_PT) * 1.2,
+                minHeight: p.lineSpacingPt ? k(p.lineSpacingPt * EMU_PT) : k((p.runs[0]?.size ?? 18) * EMU_PT) * 1.2 * (p.lineSpacing || 1),
               }}
             >
               {p.bullet && p.runs.some((r) => r.text) && <span style={{ fontSize: k((p.runs[0]?.size ?? 18) * EMU_PT), color: p.runs[0]?.color }}>{p.bullet} </span>}
@@ -166,7 +166,7 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
                     color: r.color,
                     fontWeight: r.bold ? 700 : 400,
                     fontStyle: r.italic ? "italic" : undefined,
-                    textDecoration: r.underline ? "underline" : undefined,
+                    textDecoration: [r.underline && "underline", r.strike && "line-through"].filter(Boolean).join(" ") || undefined,
                     fontFamily: r.font,
                   }}
                 >

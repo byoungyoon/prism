@@ -63,6 +63,7 @@ export type Action =
   | { do: "arrange"; how: "front" | "back" | "forward" | "backward" }
   | { do: "bold" }
   | { do: "italic" }
+  | { do: "underline" }
   | { do: "fontSize"; step: 1 | -1 }
   | { do: "tool"; tool: Tool }
   | { do: "fit" }
@@ -113,6 +114,8 @@ export function actionFor(e: KeyboardEvent, style: KeyStyle, notTyping = false):
         return shift || alt ? null : { do: "bold" };
       case "KeyI":
         return shift || alt ? null : { do: "italic" };
+      case "KeyU":
+        return shift || alt ? null : { do: "underline" };
       case "Period":
         return shift ? { do: "fontSize", step: 1 } : null;
       case "Comma":
@@ -159,7 +162,7 @@ export function shortcutList(style: KeyStyle): { title: string; rows: [string, s
     ["← ↑ → ↓", `조금씩 옮기기 (${S} 크게)`],
     [`${M}G · ${S}${M}G`, "묶기 · 풀기"],
     [`${M}] · ${M}[`, `앞으로 · 뒤로 (${S} 맨 앞 · 맨 뒤)`],
-    [`${M}B · ${M}I`, "굵게 · 기울임"],
+    [`${M}B · ${M}I · ${M}U`, "굵게 · 기울임 · 밑줄"],
     [`${S}${M}> · ${S}${M}<`, "글자 크게 · 작게"],
     ["Enter", "글자 고치기"],
     ["Esc", "선택 풀기"],

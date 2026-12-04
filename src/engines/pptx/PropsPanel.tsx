@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { EMU_PT, EMU_PX, type Deck, type Para, type Shape } from "./model";
 import { SlidePanel } from "./SlidePanel";
+import { TextFormatPanel } from "./TextFormatPanel";
 
 type Unit = "px" | "pt";
 
@@ -149,6 +150,7 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
               </Toggle>
             ))}
           </div>
+          <TextFormatPanel deck={deck} cur={cur} shapes={shapes} onChange={onChange} onError={setMsg} />
         </Group>
       )}
 
