@@ -16,6 +16,7 @@ import {
 } from "react";
 import { FALLBACK_FONTS, findShape, EMU_PX, type Box, type Deck, type Slide } from "./model";
 import { SlideView } from "./SlideView";
+import { AdjustHandle } from "./ShapeGallery";
 import {
   boardToScreen,
   boxFromPoints,
@@ -393,7 +394,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       },
       (last) => {
         if (last.kind !== "create") return;
-        const kind = TOOL_KIND[last.tool];
+        const kind = last.tool.startsWith("shape:") ? last.tool.slice(6) : TOOL_KIND[last.tool as keyof typeof TOOL_KIND];
         // a line keeps its direction (a negative size is a flip); a click makes a level one
         const r =
           last.tool === "line"
@@ -653,6 +654,22 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
             />
           );
         })}
+
+      {selScreen && !op && selection.ids.length === 1 && selSlide && (() => {
+        // the yellow handle of a selected preset shape (ShapeGallery)
+        const s = selSlide.shapes.find((x) => x.id === selection.ids[0]);
+        return s && s.kind === "shape" ? (
+          <AdjustHandle
+            key={`${selection.slide}:${s.id}`}
+            shape={s}
+            rect={selScreen}
+            onCommit={(adj) => {
+              deck.setAdj(selection.slide, s.id, adj);
+              onChange();
+            }}
+          />
+        ) : null;
+      })()}
 
       {marquee && selFrame && (
         <div

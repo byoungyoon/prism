@@ -2,7 +2,7 @@
 // fills, borders, text sizes and fallback fonts). The PDF export turns each painted slide into a page
 // picture, so 한글 shows exactly as the system fonts draw it, with no font to embed.
 import { EMU_PT, FALLBACK_FONTS, type Deck, type Shape, type Slide } from "./model";
-import { TRIANGLE } from "./SlideView";
+import { isPlainGeom, presetGeometry, SHADE, tracePath } from "./presetShapes";
 import { buildPdf, type PdfPage } from "./pdf";
 
 type Ctx = CanvasRenderingContext2D;
@@ -175,21 +175,35 @@ function drawLines(ctx: Ctx, lines: Line[], box: { x: number; y: number; w: numb
 
 // ── shapes ────────────────────────────────────────
 
-function polygon(ctx: Ctx, clip: string, w: number, h: number) {
-  const pts = clip
-    .replace(/^polygon\(|\)$/g, "")
-    .split(",")
-    .map((pt) => pt.trim().split(/\s+/).map((v, i) => (parseFloat(v) / (v.endsWith("%") ? 100 : 1)) * (v.endsWith("%") ? (i ? h : w) : 1)));
-  ctx.beginPath();
-  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
-  ctx.closePath();
-}
-
 function outline(ctx: Ctx, geom: string, x: number, y: number, w: number, h: number) {
   ctx.beginPath();
   if (geom === "ellipse") ctx.ellipse(x + w / 2, y + h / 2, Math.max(0, w / 2), Math.max(0, h / 2), 0, 0, Math.PI * 2);
-  else if (geom === "roundRect" && ctx.roundRect) ctx.roundRect(x, y, w, h, Math.max(0, Math.min(w, h) * 0.1667));
   else ctx.rect(x, y, w, h);
+}
+
+/** a preset shape (presetShapes): each path filled (with its shade) and stroked as PowerPoint does */
+function drawPreset(ctx: Ctx, s: Shape, w: number, h: number, lw: number) {
+  for (const p of presetGeometry(s.geom, w, h, s.adj)) {
+    ctx.beginPath();
+    tracePath(ctx, p.cmds);
+    if (s.fill && p.fill !== "none") {
+      ctx.fillStyle = "#fff";
+      ctx.fillStyle = s.fill;
+      ctx.fill("evenodd");
+      const shade = SHADE[p.fill];
+      if (shade) {
+        ctx.fillStyle = shade;
+        ctx.fill("evenodd");
+      }
+    }
+    if (s.line && p.stroke) {
+      ctx.strokeStyle = "#000";
+      ctx.strokeStyle = s.line.color;
+      ctx.lineWidth = lw;
+      ctx.lineJoin = "round";
+      ctx.stroke();
+    }
+  }
 }
 
 function label(ctx: Ctx, text: string, w: number, h: number, px: number) {
@@ -271,15 +285,15 @@ function drawShape(ctx: Ctx, s: Shape, k: (n: number) => number, imgs: Map<strin
     label(ctx, s.kind === "chart" ? "차트" : s.name || "요소", w, h, labelPx);
   } else {
     // text and shapes
-    const clip = TRIANGLE[s.geom];
-    if (s.fill) {
+    if (s.geom !== "ellipse" && !isPlainGeom(s.geom)) {
+      drawPreset(ctx, s, w, h, s.line ? Math.max(1, k(s.line.width)) : 0);
+    } else if (s.fill) {
       ctx.fillStyle = "#fff";
       ctx.fillStyle = s.fill;
-      if (clip) polygon(ctx, clip, w, h);
-      else outline(ctx, s.geom, 0, 0, w, h);
+      outline(ctx, s.geom, 0, 0, w, h);
       ctx.fill();
     }
-    if (s.line && !clip) {
+    if (s.line && (s.geom === "ellipse" || isPlainGeom(s.geom))) {
       // CSS draws the border inside the box (inset shadow)
       const lw = Math.max(1, k(s.line.width));
       ctx.strokeStyle = "#000";

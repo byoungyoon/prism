@@ -2,6 +2,8 @@
 // uses the deck's fonts first and then Korean-capable fallbacks, so 한글 never turns into boxes.
 import { memo } from "react";
 import { EMU_PT, FALLBACK_FONTS, placeholderLabel, type Box, type Shape, type Slide } from "./model";
+import { isPlainGeom } from "./presetShapes";
+import { PresetSvg } from "./ShapeGallery";
 
 interface Props {
   slide: Slide;
@@ -117,8 +119,9 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
   }
 
   // text and shapes
-  const radius = s.geom === "ellipse" ? "50%" : s.geom === "roundRect" ? Math.min(k(b.w), k(b.h)) * 0.1667 : 0;
-  const clip = TRIANGLE[s.geom];
+  const radius = s.geom === "ellipse" ? "50%" : 0;
+  // preset shapes other than plain boxes and ellipses: their outline as an SVG (presetShapes)
+  const preset = s.geom !== "ellipse" && !isPlainGeom(s.geom);
   const empty = !s.text.trim();
   const ph = placeholderLabel(s.placeholder);
   return (
@@ -126,12 +129,12 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
       {...data}
       style={{
         ...base,
-        background: clip ? undefined : s.fill ?? undefined,
+        background: preset ? undefined : s.fill ?? undefined,
         borderRadius: radius,
-        boxShadow: s.line && !clip ? `inset 0 0 0 ${Math.max(1, k(s.line.width))}px ${s.line.color}` : undefined,
+        boxShadow: s.line && !preset ? `inset 0 0 0 ${Math.max(1, k(s.line.width))}px ${s.line.color}` : undefined,
       }}
     >
-      {clip && s.fill && <div className="absolute inset-0" style={{ background: s.fill, clipPath: clip }} />}
+      {preset && <PresetSvg geom={s.geom} adj={s.adj} w={Math.max(1, k(b.w))} h={Math.max(1, k(b.h))} fill={s.fill} line={s.line?.color ?? null} lineWidth={s.line ? Math.max(1, k(s.line.width)) : 0} />}
       <div
         className="absolute inset-0 flex flex-col"
         style={{
@@ -180,18 +183,6 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
     </div>
   );
 }
-
-/** clip-path polygons for the preset shapes CSS has no border for (also used by the PDF renderer) */
-export const TRIANGLE: Record<string, string> = {
-  triangle: "polygon(50% 0, 100% 100%, 0 100%)",
-  rtTriangle: "polygon(0 0, 100% 100%, 0 100%)",
-  diamond: "polygon(50% 0, 100% 50%, 50% 100%, 0 50%)",
-  rightArrow: "polygon(0 25%, 60% 25%, 60% 0, 100% 50%, 60% 100%, 60% 75%, 0 75%)",
-  leftArrow: "polygon(100% 25%, 40% 25%, 40% 0, 0 50%, 40% 100%, 40% 75%, 100% 75%)",
-  pentagon: "polygon(0 0, 80% 0, 100% 50%, 80% 100%, 0 100%)",
-  chevron: "polygon(0 0, 75% 0, 100% 50%, 75% 100%, 0 100%, 25% 50%)",
-  hexagon: "polygon(25% 0, 75% 0, 100% 50%, 75% 100%, 25% 100%, 0 50%)",
-};
 
 function Label({ text }: { text: string }) {
   return <span className="absolute inset-0 flex items-center justify-center text-[11px] text-[#6b7480]">{text}</span>;
