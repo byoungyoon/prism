@@ -142,12 +142,12 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             title={`${t.label} (${t.key})`}
             aria-pressed={tool === t.tool}
             onClick={() => setTool(t.tool)}
-            className={`rounded-md px-2.5 py-1 ${tool === t.tool ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
+            className={`rounded-md px-2 py-1 ${tool === t.tool ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
           >
             {t.label}
           </button>
         ))}
-        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className="rounded-md px-2.5 py-1 hover:bg-[var(--chip)]">
+        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
           사진
         </button>
         <input
@@ -163,11 +163,11 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           }}
         />
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
-        <button type="button" title="이 화면에서 한 편집 취소 (⌘Z)" disabled={!deck.canUndo} onClick={() => { deck.undo(); changed(); }} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          편집 취소
+        <button type="button" title="이 화면에서 한 편집 취소 (⌘Z)" aria-label="편집 취소" disabled={!deck.canUndo} onClick={() => { deck.undo(); changed(); }} className="rounded-md px-2 py-0.5 text-[15px] leading-none hover:bg-[var(--chip)] disabled:opacity-35">
+          ↶
         </button>
-        <button type="button" title="이 화면에서 취소한 편집 다시 (⇧⌘Z)" disabled={!deck.canRedo} onClick={() => { deck.redo(); changed(); }} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          편집 다시
+        <button type="button" title="이 화면에서 취소한 편집 다시 (⇧⌘Z)" aria-label="편집 다시" disabled={!deck.canRedo} onClick={() => { deck.redo(); changed(); }} className="rounded-md px-2 py-0.5 text-[15px] leading-none hover:bg-[var(--chip)] disabled:opacity-35">
+          ↷
         </button>
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         <button type="button" title="축소" onClick={() => canvas.current?.zoomBy(1 / 1.25)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
@@ -177,7 +177,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           +
         </button>
         <button type="button" title="모든 슬라이드 보기 (⇧1)" onClick={() => canvas.current?.fit()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-          맞춤 보기
+          맞춤
         </button>
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="rounded-md px-2 py-1 font-semibold hover:bg-[var(--chip)] disabled:opacity-35">
@@ -191,7 +191,9 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         </button>
         {toolbar && <span className="mx-1 h-4 w-px bg-[var(--line)]" />}
         {toolbar}
-        <span className="ml-auto text-[11px] text-[var(--done)]">{count}장 · 슬라이드 {slide + 1}</span>
+        <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto pl-1 text-[11px] tabular-nums text-[var(--done)]">
+          {count ? slide + 1 : 0}/{count}장
+        </span>
       </div>
 
       <div className="flex min-h-0 flex-1">
