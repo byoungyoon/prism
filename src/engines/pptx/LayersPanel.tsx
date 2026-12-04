@@ -1,10 +1,12 @@
 // Left column: the slide list (thumbnails, reorder/duplicate/add/delete) and the current slide's
 // elements (top first, groups expandable, names editable). Selection is shared with the canvas.
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { SlideView } from "./SlideView";
 import { shapeLabel, type Deck, type Shape } from "./model";
 
 const THUMB_W = 150;
+/** the thumbnail button's p-1.5 on both sides */
+const THUMB_PAD = 12;
 
 interface Props {
   deck: Deck;
@@ -22,6 +24,18 @@ export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, f
   const slides = deck.slides();
   const slide = slides[cur];
   const [msg, setMsg] = useState("");
+  // thumbnails fit the list's inner width (the panel shrinks in a narrow window; scrollbar excluded)
+  const listRef = useRef<HTMLOListElement>(null);
+  const [thumbW, setThumbW] = useState(THUMB_W);
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const measure = () => setThumbW(Math.max(24, Math.min(THUMB_W, Math.floor(el.clientWidth - THUMB_PAD))));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   /** runs a deck edit, reports a refusal in words, and tells the parent */
   const act = (fn: () => number | void) => {
@@ -70,9 +84,9 @@ export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, f
           </div>
         </div>
         {msg && <p className="text-[11px] text-[var(--block-ink)]">{msg}</p>}
-        <ol className="flex flex-col gap-2">
+        <ol ref={listRef} className="flex min-w-0 flex-col gap-2">
           {slides.map((s, i) => {
-            const k = THUMB_W / s.width;
+            const k = thumbW / s.width;
             return (
               <li key={i}>
                 <button
@@ -83,7 +97,7 @@ export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, f
                   <span className="text-[11px] text-[var(--done)]">{i + 1}</span>
                   <span
                     className="relative block overflow-hidden bg-white shadow-sm"
-                    style={{ width: THUMB_W, height: s.height * k }}
+                    style={{ width: thumbW, height: s.height * k }}
                   >
                     <SlideView slide={s} scale={k} />
                   </span>
