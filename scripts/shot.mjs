@@ -95,6 +95,7 @@ const SCREENS = {
   "pptx-region-chat": "PPTX 탭 채팅: 영역 지시를 보낸 말풍선 (지시 글 + '📍영역 2개 (1장)' 칩, 칩을 눌러 펼친 모습; -s pptx)",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역 두 개(①②)를 고르고 지시 한 줄을 적은 모습 (영역 칩은 한 묶음) (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
+  "slides-keys": "Prism Slides 단축키 검사: 파일 탭·총괄 채팅·슬라이드 목록·오른쪽 패널을 누른 뒤와 한글 자판에서 단축키를 눌러 확인 (-s pptx; 실패하면 오류로 끝남)",
   "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
   "slides-team": "Prism Slides 팀 작업 화면 (-s slides-team): 총괄 대화(작업 카드 칩·보고) + 발표 미리보기에서 J1·J2가 각자 다른 장을 맡아 이름표 표시",
   "slides-ai": "Prism Slides 설정의 'AI 고르기' 카드: 총괄·작업자 AI 고르기 (-s slides-team)",
@@ -663,7 +664,7 @@ async function openScreen(page, screen, o, data) {
     if (screen === "board") await phoneTab("보드").click();
     if (screen === "chat") await phoneTab("총괄").click();
   }
-  if (screen === "slides") await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
+  if (screen === "slides" || screen === "slides-keys") await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
   if (screen === "slides-home") await page.getByRole("heading", { name: "어느 작업 폴더에서 일할까요?" }).waitFor({ timeout: 5000 });
   if (screen === "slides-team") {
     // 팀 작업 화면: 발표 자료가 뜬 뒤, 작업자 J1(1~2장)·J2(3장)의 편집 흔적(가짜 커서)을 보낸다
@@ -683,6 +684,7 @@ async function openScreen(page, screen, o, data) {
     await page.getByRole("menuitem", { name: /제품 사진/ }).click();
     await page.getByRole("tab", { name: /제품 사진/ }).waitFor({ timeout: 5000 });
   }
+  if (screen === "slides-keys") await trySlidesShortcuts(page);
   if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
@@ -1104,6 +1106,116 @@ async function tryShortcuts(page, ppt) {
   await help.waitFor({ timeout: 3000 });
   console.log("  OK   ? → 단축키 도움말");
   if (ppt) await help.getByRole("radio", { name: "파워포인트식" }).click();
+  await page.mouse.move(5, 5);
+}
+
+/** Prism Slides: 포커스가 어디 있든(파일 탭·채팅·슬라이드 목록·오른쪽 패널) 한글 자판이든 단축키가 먹는지 */
+async function trySlidesShortcuts(page) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  await page.waitForTimeout(400);
+  const region = page.getByRole("region", { name: "발표 자료 편집" });
+  const layers = region.locator("aside").first();
+  const rows = layers.locator("li > div");
+  const count = () => rows.count();
+  const shapeMenu = page.getByRole("button", { name: "도형", exact: true });
+  const toolIs = async (word) => (await shapeMenu.textContent())?.includes(word);
+  const fails = [];
+  // 키 하나를 누르고 '받았는지'(preventDefault) 본다: 이벤트는 지금 포커스된 곳에서 출발
+  const pressed = async (opts) => page.evaluate((o) => {
+    const t = document.activeElement ?? document.body;
+    const ev = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...o });
+    t.dispatchEvent(ev);
+    return ev.defaultPrevented;
+  }, opts);
+  const mod = process.platform === "darwin" ? { metaKey: true } : { ctrlKey: true };
+  const KEYS = [
+    ["⌘C", { ...mod, code: "KeyC", key: "c" }],
+    ["⌘G", { ...mod, code: "KeyG", key: "g" }],
+    ["⇧⌘G", { ...mod, shiftKey: true, code: "KeyG", key: "G" }],
+    ["⌘]", { ...mod, code: "BracketRight", key: "]" }],
+    ["⌘[", { ...mod, code: "BracketLeft", key: "[" }],
+    ["⌘B", { ...mod, code: "KeyB", key: "b" }],
+    ["⌘B", { ...mod, code: "KeyB", key: "b" }],
+    ["⌘I", { ...mod, code: "KeyI", key: "i" }],
+    ["⌘I", { ...mod, code: "KeyI", key: "i" }],
+    ["⇧⌘>", { ...mod, shiftKey: true, code: "Period", key: ">" }],
+    ["⇧⌘<", { ...mod, shiftKey: true, code: "Comma", key: "<" }],
+    ["⌘+", { ...mod, code: "Equal", key: "=" }],
+    ["⌘−", { ...mod, code: "Minus", key: "-" }],
+    ["⇧1", { shiftKey: true, code: "Digit1", key: "!" }],
+    ["→", { code: "ArrowRight", key: "ArrowRight" }],
+    ["←", { code: "ArrowLeft", key: "ArrowLeft" }],
+    ["T(한글 ㅅ)", { code: "KeyT", key: "ㅅ", isComposing: true }],
+    ["V(한글 ㅍ)", { code: "KeyV", key: "ㅍ" }],
+  ];
+  const sweep = async (where, focusIt) => {
+    // 그곳을 한 번 눌러 포커스를 둔 뒤, 도형을 고르고 포커스만 그 자리로 되돌린다 (누르면 선택이 바뀌는 곳도 있어서)
+    await focusIt();
+    await page.evaluate(() => {
+      document.querySelectorAll("[data-shot-focus]").forEach((x) => x.removeAttribute("data-shot-focus"));
+      document.activeElement?.setAttribute("data-shot-focus", "1");
+    });
+    const back = async () => {
+      await rows.last().click();
+      await page.evaluate(() => {
+        const el = document.querySelector("[data-shot-focus]");
+        if (el && el !== document.body) el.focus();
+        else document.activeElement?.blur();
+      });
+    };
+    await back();
+    const before = await count();
+    if (!(await pressed({ ...mod, code: "KeyD", key: "d" }))) fails.push(`${where}: ⌘D`);
+    await page.waitForTimeout(120);
+    if ((await count()) !== before + 1) fails.push(`${where}: ⌘D 복제가 안 됨`);
+    if (!(await pressed({ ...mod, code: "KeyZ", key: "z" }))) fails.push(`${where}: ⌘Z`);
+    await page.waitForTimeout(120);
+    if ((await count()) !== before) fails.push(`${where}: ⌘Z 되돌리기가 안 됨`);
+    await back();
+    for (const [label, k] of KEYS) if (!(await pressed(k))) fails.push(`${where}: ${label}`);
+    for (const [word, code, key] of [["사각형", "KeyR", "ㄱ"], ["원", "KeyO", "ㅐ"], ["선", "KeyL", "ㅣ"]]) {
+      await pressed({ code, key });
+      if (!(await toolIs(word))) fails.push(`${where}: 한글 자판 ${code.slice(3)}(${key})`);
+    }
+    await pressed({ code: "Escape", key: "Escape" });
+    if (!(await pressed({ code: "Slash", key: "?", shiftKey: true }))) fails.push(`${where}: ?`);
+    else await pressed({ code: "Slash", key: "?", shiftKey: true });
+    await page.waitForTimeout(80);
+    console.log(`  ..   ${where} 확인`);
+  };
+  const tab = page.getByRole("tablist", { name: "열린 파일" }).getByRole("tab").first();
+  if (await tab.count()) await sweep("파일 탭", () => tab.click());
+  const outside = page.locator("button:visible").evaluateAll((bs) => {
+    const r = document.querySelector('[aria-label="발표 자료 편집"]');
+    const b = bs.find((x) => !r?.contains(x) && !x.closest('[role="tablist"]'));
+    if (b) b.setAttribute("data-shot-outside", "1");
+    return b?.textContent?.trim() || b?.getAttribute("aria-label");
+  });
+  const outName = await outside;
+  if (outName) await sweep(`편집기 바깥 버튼(${outName})`, () => page.locator("[data-shot-outside]").focus());
+  await sweep("슬라이드 목록", () => layers.locator("li").first().click({ position: { x: 12, y: 8 } }));
+  await sweep("캔버스", () => region.locator('div[tabindex="0"].select-none').first().focus());
+  await sweep("레이어 목록", () => rows.last().click());
+  const side = region.locator("aside").last();
+  await sweep("오른쪽 패널", () => side.click({ position: { x: 20, y: 8 } }));
+  const pick = side.locator("select:visible").first();
+  if (await pick.count()) {
+    // 고르기 상자(글꼴 등)에 포커스가 있어도 ⌘ 단축키는 먹어야 한다
+    await rows.last().click();
+    await pick.focus();
+    if (!(await pressed({ ...mod, code: "KeyD", key: "d" }))) fails.push("오른쪽 패널 고르기 상자: ⌘D");
+    else await pressed({ ...mod, code: "KeyZ", key: "z" });
+    console.log("  ..   오른쪽 패널 고르기 상자 확인");
+  }
+  // 글 상자 편집 중이 아닐 때 '입력칸'에서는 도구 키가 글자로 들어가야 한다
+  const chat = page.locator("textarea:visible").first();
+  if (await chat.count()) {
+    await chat.focus();
+    await pressed({ code: "KeyR", key: "r" });
+    if (await toolIs("사각형")) fails.push("채팅 입력칸에서 R이 도구를 바꿈");
+  }
+  if (fails.length) throw new Error(`단축키 실패 ${fails.length}개:\n  ${fails.join("\n  ")}`);
+  console.log("  OK   파일 탭·바깥 버튼·슬라이드 목록·레이어 목록·오른쪽 패널, 한글 자판에서 모든 단축키");
   await page.mouse.move(5, 5);
 }
 

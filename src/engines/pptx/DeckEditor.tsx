@@ -80,12 +80,18 @@ let clip: ShapeClip | null = null;
 let pastes = 0;
 
 /** a key in a field (or a button's Enter/Space) is the field's own, never a board shortcut */
-function isField(t: EventTarget | null, key = ""): boolean {
+/** inputs that take no typing: they only want arrows / space / letters, so ⌘ shortcuts still go to the board */
+const NON_TEXT_INPUTS = new Set(["checkbox", "radio", "range", "color", "button", "submit", "reset", "file", "image"]);
+
+function isField(t: EventTarget | null, key = "", mod = false): boolean {
   if (!(t instanceof HTMLElement)) return false;
   if (t.isContentEditable) return true;
   const tag = t.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
-  if ((tag === "BUTTON" || tag === "A" || t.getAttribute("role") === "button") && (key === "Enter" || key === " ")) return true;
+  if (tag === "TEXTAREA") return true;
+  if (tag === "INPUT") return !(mod && NON_TEXT_INPUTS.has((t as HTMLInputElement).type));
+  if (tag === "SELECT") return !mod; // a picked list (글꼴 등) keeps arrows/letters, but ⌘D·⌘Z still work
+  const role = t.getAttribute("role");
+  if ((tag === "BUTTON" || tag === "A" || role === "button" || role === "tab" || role === "option" || role === "menuitem") && (key === "Enter" || key === " ")) return true;
   return false;
 }
 
@@ -339,11 +345,16 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const pendingPaste = useRef<number | null>(null);
 
   useEffect(() => {
-    /** the board takes keys when focus is on it, elsewhere in this editor, or nowhere (body) */
+    /** the board takes keys while it is showing, wherever focus is (file tabs, chat panel buttons,
+     *  slide list, side panel…) — except inside another open dialog / menu, which has its own keys.
+     *  Typing places are left out separately by isField. */
     const owns = (t: EventTarget | null) => {
       const el = root.current;
       if (!el || !el.getClientRects().length) return false; // hidden (another mode is showing)
-      return t === document.body || t === document.documentElement || t == null || (t instanceof Node && el.contains(t));
+      if (t === document.body || t === document.documentElement || t == null || !(t instanceof Element)) return true;
+      if (el.contains(t)) return true;
+      const pop = t.closest('[role="dialog"],[role="alertdialog"],[role="menu"],[role="listbox"],[aria-modal="true"]');
+      return !pop || pop.contains(el);
     };
     const pasteShapes = () => {
       if (!clip) return;
@@ -361,8 +372,9 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || showRef.current != null || editingRef.current) return;
-      if (!owns(e.target) || isField(e.target, e.key)) return;
-      const a = actionFor(e, getKeyStyle());
+      if (!owns(e.target) || isField(e.target, e.key, e.metaKey || e.ctrlKey)) return;
+      // not in a typing place, so a 'composing' flag (WebKit with 한글 자판 on) is not real typing
+      const a = actionFor(e, getKeyStyle(), true);
       if (!a) return;
       if (a.do === "paste") {
         // let the paste event run first: pictures there win; otherwise our copied shapes go in
