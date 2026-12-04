@@ -723,15 +723,19 @@ async function openScreen(page, screen, o, data) {
       await page.getByRole("button", { name: "영역 지정" }).click({ timeout: 20000 });
       const box = await page.getByRole("region", { name: "발표 자료 편집" }).boundingBox();
       // 맞춤 보기에서 슬라이드 1은 가운데 위쪽: 그 안에서 드래그한다
+      // 슬라이드 1의 자리: '슬라이드 1' 이름표 바로 아래 (도구줄 모양이 바뀌어도 따라간다)
+      const label = await page.getByText("슬라이드 1", { exact: true }).first().boundingBox();
+      const sx = label ? label.x : box.x + box.width * 0.36;
+      const sy = label ? label.y + label.height + 6 : box.y + box.height * 0.24;
       const dragArea = async (x0, y0, x1, y1) => {
-        await page.mouse.move(box.x + box.width * x0, box.y + box.height * y0);
+        await page.mouse.move(sx + x0, sy + y0);
         await page.mouse.down();
-        await page.mouse.move(box.x + box.width * x1, box.y + box.height * y1, { steps: 6 });
+        await page.mouse.move(sx + x1, sy + y1, { steps: 6 });
         await page.mouse.up();
       };
-      // 영역 두 개: 번호(1, 2)가 붙고 각자 시킬 일을 적는다
-      await dragArea(0.36, 0.24, 0.6, 0.32);
-      await dragArea(0.4, 0.34, 0.62, 0.4);
+      // 영역 두 개: 번호(1, 2)가 붙고 지시는 한 줄
+      await dragArea(14, 10, 150, 50);
+      await dragArea(20, 66, 170, 100);
       await page.getByRole("textbox", { name: "선택 영역에 시킬 일" }).fill("1번은 글씨 크게, 2번은 사진으로");
     }
   }
