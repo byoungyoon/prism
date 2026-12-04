@@ -697,6 +697,61 @@ export class Deck {
     });
   }
 
+  /**
+   * a new picture (p:pic) from image bytes: the bytes go to ppt/media, the slide links them and
+   * [Content_Types] learns the extension. png/jpeg/gif only (others are converted before); returns its id
+   */
+  addPicture(index: number, bytes: Uint8Array, ext: "png" | "jpeg" | "jpg" | "gif", box: Box, name?: string): number {
+    return this.edit(() => {
+      const { p, doc, tree } = this.slideDoc(index);
+      const e = ext === "jpg" ? "jpeg" : ext;
+      // the media part
+      let n = 1;
+      while ([...this.parts.keys()].some((k) => k.startsWith(`ppt/media/image${n}.`))) n++;
+      const media = `ppt/media/image${n}.${e}`;
+      this.parts.set(media, bytes);
+      if (!this.order.includes(media)) this.order.push(media);
+      // content type for the extension
+      const ct = this.xml("[Content_Types].xml");
+      const has = kids(ct.documentElement, "Default").some((d) => (d.getAttribute("Extension") ?? "").toLowerCase() === e);
+      if (!has) {
+        const d = ct.createElementNS(NS.ct, "Default");
+        d.setAttribute("Extension", e);
+        d.setAttribute("ContentType", MIME[e]);
+        ct.documentElement.insertBefore(d, kids(ct.documentElement, "Override")[0] ?? null);
+        this.put("[Content_Types].xml", ct);
+      }
+      // the slide's link to it
+      const rp = relsPathOf(p);
+      if (!this.parts.has(rp)) {
+        this.parts.set(rp, `${XML_HEAD}<Relationships xmlns="${NS.rel}"></Relationships>`);
+        if (!this.order.includes(rp)) this.order.push(rp);
+      }
+      const rd = this.xml(rp);
+      const used = new Set(kids(rd.documentElement, "Relationship").map((r) => r.getAttribute("Id")));
+      let k = 1;
+      while (used.has(`rId${k}`)) k++;
+      const rid = `rId${k}`;
+      const rel = rd.createElementNS(NS.rel, "Relationship");
+      rel.setAttribute("Id", rid);
+      rel.setAttribute("Type", `${REL}image`);
+      rel.setAttribute("Target", relativePart(p, media));
+      rd.documentElement.appendChild(rel);
+      this.put(rp, rd);
+      // the picture itself
+      const id = nextId(tree);
+      const r = (v: number) => Math.round(v);
+      const xml =
+        `<p:pic xmlns:p="${NS.p}" xmlns:a="${NS.a}" xmlns:r="${NS.r}"><p:nvPicPr><p:cNvPr id="${id}" name="${esc(name || `그림 ${id}`)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
+        `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+        `<p:spPr><a:xfrm><a:off x="${r(box.x)}" y="${r(box.y)}"/><a:ext cx="${r(Math.max(1, box.w))}" cy="${r(Math.max(1, box.h))}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+      const el = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+      insertShape(tree, doc.importNode(el, true) as Element);
+      this.put(p, doc);
+      return id;
+    });
+  }
+
   deleteShapes(index: number, ids: number[]) {
     this.edit(() => {
       const { p, doc, tree } = this.slideDoc(index);
