@@ -22,6 +22,20 @@ export type Effort = "" | "low" | "medium" | "high" | "xhigh" | "max";
 
 export type Provider = "claude" | "codex" | "antigravity";
 
+/** One AI for a role (Prism Slides' own choice) */
+export interface AiPick {
+  agent: Provider;
+  /** alias or full id; "" = that program's default model */
+  model: string;
+  effort: Effort;
+}
+
+/** Prism Slides only: 총괄 AI, and 작업자 AI (`workers` null = 총괄과 같게). 팀장은 항상 총괄과 같다 */
+export interface SlidesAi {
+  lead: AiPick;
+  workers?: AiPick | null;
+}
+
 export interface RoleConfig {
   agent: Provider;
   /** alias ("opus") or full id ("claude-opus-5-5") */
@@ -421,6 +435,8 @@ export interface Prefs {
   coats?: Record<string, string>;
   /** 지어 준 고양이 이름 (키는 coats와 같다) */
   catNames?: Record<string, string>;
+  /** Prism Slides only: the AI for 총괄·작업자 (null = each team's own) */
+  slidesAi?: SlidesAi | null;
 }
 
 /** 토큰 말고 방금 받은 츄르 (Rust ChuruReward). streak는 출석일 때의 연속 일수 */
@@ -521,6 +537,8 @@ export const api = {
   /** desktop only: the user clicked such a notification */
   onAlertOpen: (fn: (projectId: string) => void): Promise<UnlistenFn> => on<string>("alert-open", fn),
   setAutoAllowSafe: (on: boolean) => call<Prefs>("prefs_set_auto_allow_safe", { on }),
+  /** Prism Slides only: the AI for 총괄·작업자 (null = each team keeps its own) */
+  setSlidesAi: (ai: SlidesAi | null) => call<Prefs>("prefs_set_slides_ai", { ai }),
   /** let the held-back window close (or quit) go through after the user pressed 끄기 */
   quitConfirm: (kind: QuitKind) => call<void>("app_quit_confirm", { kind }),
   installCheck: () => call<InstallIssue | null>("install_check"),

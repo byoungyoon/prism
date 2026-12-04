@@ -9,7 +9,7 @@ import { workNews } from "./lib/workNews";
 import { api, LOGIN_REQUIRED, type AlertKind, type Account, type Batch, type PresetName, type Project, type Provider, type TeamConfig, type TeamSnapshot, type Usage } from "./lib/api";
 import { catName, setCatNames, setChosenCoats, setOwnedCoats } from "./components/critters/pixel/coats";
 import { DEFAULT_OWNED } from "./lib/shop";
-import type { ChuruReward, GachaPulled, Prefs } from "./lib/api";
+import type { ChuruReward, GachaPulled, Prefs, SlidesAi } from "./lib/api";
 
 /**
  * 뽑기 연출 중에는 잔액·보유 물건·사무실 털색 반영을 미룬다 (결과가 연출보다 먼저 새지 않게).
@@ -121,6 +121,8 @@ interface AppState {
   askFocus: { projectId: string; at: number } | null;
   /** let teammates do safe things without asking */
   autoAllowSafe: boolean;
+  /** Prism Slides only: the AI for 총괄·작업자 (null = each team's own) */
+  slidesAi: SlidesAi | null;
 
   openShop(on: boolean): void;
   /** buy one shop item (소품); resolves to null on success, or a plain Korean reason to show */
@@ -165,6 +167,7 @@ interface AppState {
   /** open the team a clicked notification was about */
   showAlertTeam(projectId: string): void;
   setAutoAllowSafe(on: boolean): Promise<void>;
+  setSlidesAi(ai: SlidesAi | null): Promise<void>;
   dismissFailures(): void;
   setCritters(on: boolean): void;
   /** `projectId` targets a given team; defaults to the current one */
@@ -245,7 +248,7 @@ export const useApp = create<AppState>((set, get) => {
     // a new coat renames and repaints teammates: every screen showing them draws again
     set((s) => {
       const same = owned.join() === s.owned.join() && JSON.stringify(coats) === JSON.stringify(s.coats) && JSON.stringify(catNames) === JSON.stringify(s.catNames);
-      return { churu: p.churu ?? 0, owned, coats, catNames, ...(same ? {} : { teams: Object.fromEntries(Object.entries(s.teams).map(([id, t]) => [id, tagTeam(t)])) }) };
+      return { churu: p.churu ?? 0, owned, coats, catNames, slidesAi: p.slidesAi ?? null, ...(same ? {} : { teams: Object.fromEntries(Object.entries(s.teams).map(([id, t]) => [id, tagTeam(t)])) }) };
     });
   };
   const releaseGacha = () => {
@@ -282,6 +285,7 @@ export const useApp = create<AppState>((set, get) => {
     workAlert: true,
     askFocus: null,
     autoAllowSafe: true,
+    slidesAi: null,
     churu: 0,
     owned: [...DEFAULT_OWNED],
     coats: {},
@@ -412,7 +416,7 @@ export const useApp = create<AppState>((set, get) => {
         const prefs = await api.prefs().catch(() => null);
         if (prefs) {
           const known = prefs.lastTeams.filter((id) => projects.some((p) => p.id === id));
-          set({ lastTeams: known, autoResume: prefs.autoResume, confirmQuit: prefs.confirmQuit, askAlert: prefs.askAlert, workAlert: prefs.workAlert, autoAllowSafe: prefs.autoAllowSafe });
+          set({ lastTeams: known, autoResume: prefs.autoResume, confirmQuit: prefs.confirmQuit, askAlert: prefs.askAlert, workAlert: prefs.workAlert, autoAllowSafe: prefs.autoAllowSafe, slidesAi: prefs.slidesAi ?? null });
           // restarted for an update: everyone comes back, whatever the setting says
           const updated = prefs.restart === "update";
           if ((prefs.autoResume || updated) && !autoResumed) {
@@ -557,6 +561,16 @@ export const useApp = create<AppState>((set, get) => {
         await api.setAutoAllowSafe(on);
       } catch (e) {
         set({ autoAllowSafe: !on, error: msg(e) });
+      }
+    },
+    setSlidesAi: async (ai) => {
+      const before = get().slidesAi;
+      set({ slidesAi: ai });
+      try {
+        const p = await api.setSlidesAi(ai);
+        set({ slidesAi: p.slidesAi ?? null });
+      } catch (e) {
+        set({ slidesAi: before, error: msg(e) });
       }
     },
     dismissFailures: () => set({ startFailures: [] }),

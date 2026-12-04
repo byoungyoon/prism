@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { isLive, useApp, useCurrent } from "../store";
-import { api, type ModelInfo, type PresetName, type Provider, type RoleConfig, type StorageInfo, type TeamConfig } from "../lib/api";
+import { api, type AiPick, type ModelInfo, type PresetName, type Provider, type RoleConfig, type SlidesAi, type StorageInfo, type TeamConfig } from "../lib/api";
 import { EffortPicker, ModelPicker } from "../components/ModelPicker";
+import { SLIDES } from "../lib/variant";
 import { Bot, Briefcase, ChevronLeft, Tower } from "../components/icons";
 import { useShallow } from "zustand/react/shallow";
 import { isRemote } from "../lib/transport";
@@ -285,6 +286,42 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
   );
 }
 
+const toRole = (p: AiPick): RoleConfig => ({ agent: p.agent, model: p.model, effort: p.effort, max: 0 });
+const toPick = (r: RoleConfig): AiPick => ({ agent: r.agent, model: r.model, effort: r.effort });
+const sameAi = (a: AiPick, b: AiPick) => a.agent === b.agent && a.model === b.model && a.effort === b.effort;
+
+/** Prism Slides only: the AI that 총괄 and 작업자 use (팀장은 언제나 총괄과 같다). Saved apart from Prism's own settings. */
+function SlidesAiCard({ fallback }: { fallback: TeamConfig }) {
+  const saved = useApp((s) => s.slidesAi);
+  const setSlidesAi = useApp((s) => s.setSlidesAi);
+  // nothing chosen yet: show what the teams use now
+  const lead = saved ? saved.lead : toPick(fallback.lead);
+  const workers = saved ? (saved.workers ?? null) : sameAi(toPick(fallback.lead), toPick(fallback.workers)) ? null : toPick(fallback.workers);
+  const save = (next: SlidesAi) => void setSlidesAi(next);
+
+  return (
+    <Card title="AI 고르기">
+      <span className="text-[12px] leading-relaxed text-ink-2">
+        Prism Slides의 팀은 여기서 고른 AI로 일해요. 팀장은 항상 총괄과 같은 AI를 써요. Prism 앱의 팀 설정과는 따로 저장돼요. 저장하면 이후에 출근하는 팀부터 적용돼요.
+      </span>
+      <div className="flex flex-col gap-2">
+        <span className="text-[13px] font-semibold">총괄</span>
+        <RoleAgent uid="slides-lead" role={toRole(lead)} onChange={(patch) => save({ lead: toPick({ ...toRole(lead), ...patch }), workers })} />
+      </div>
+      <div className="flex flex-col gap-2">
+        <span className="flex items-center justify-between text-[13px] font-semibold">
+          작업자
+          <span className="flex items-center gap-2 text-[12px] font-normal text-ink-2">
+            총괄과 같게
+            <Switch on={workers === null} onChange={(on) => save({ lead, workers: on ? null : lead })} label="작업자도 총괄과 같게" />
+          </span>
+        </span>
+        {workers && <RoleAgent uid="slides-workers" role={toRole(workers)} onChange={(patch) => save({ lead, workers: toPick({ ...toRole(workers), ...patch }) })} />}
+      </div>
+    </Card>
+  );
+}
+
 export function SettingsScreen() {
   const { project, team } = useCurrent();
   const { go, saveTeam } = useApp(useShallow((s) => ({ go: s.go, saveTeam: s.saveTeam })));
@@ -347,6 +384,7 @@ export function SettingsScreen() {
             <span className="text-[12.5px] text-ink-2">{project.name} · 저장하면 이후에 출근하는 AI부터 적용돼요</span>
           </div>
           <div className="flex-auto" />
+          {!SLIDES && (
           <div role="radiogroup" aria-label="추천 설정" className="glass flex gap-0.5 rounded-full p-1">
             {PRESETS.map((p) => {
               const on = draft.preset === p.id;
@@ -370,7 +408,11 @@ export function SettingsScreen() {
               <span className="relative">직접 설정</span>
             </span>
           </div>
+          )}
         </div>
+
+        {/* Prism Slides: the AI is picked here for everyone (the team's own AI rows below are not used there) */}
+        {SLIDES && <SlidesAiCard fallback={project.team} />}
 
         {/* role cards */}
         <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))" }}>
@@ -401,7 +443,7 @@ export function SettingsScreen() {
                   )}
                 </div>
 
-                <RoleAgent uid={`set-${key}`} role={r} onChange={(patch) => setRole(key, patch)} />
+                {!SLIDES && <RoleAgent uid={`set-${key}`} role={r} onChange={(patch) => setRole(key, patch)} />}
               </motion.section>
             );
           })}

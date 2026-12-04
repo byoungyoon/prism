@@ -333,6 +333,7 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "gacha_info" => ok(p::gacha_info()),
         "gacha_pull" => ok(p::gacha_pull(app.clone(), projects())?),
         "prefs_set_coat" => ok(p::prefs_set_coat(app.clone(), projects(), arg(&a, "member")?, arg(&a, "coat")?)?),
+        "prefs_set_slides_ai" => ok(p::prefs_set_slides_ai(projects(), arg(&a, "ai")?)?),
         "prefs_set_cat_name" => ok(p::prefs_set_cat_name(app.clone(), projects(), arg(&a, "member")?, arg(&a, "name")?)?),
         "project_set_team" => ok(p::project_set_team(projects(), arg(&a, "id")?, arg(&a, "team")?)?),
         "project_set_preset" => ok(p::project_set_preset(projects(), arg(&a, "id")?, arg(&a, "preset")?)?),
