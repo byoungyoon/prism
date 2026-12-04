@@ -86,6 +86,9 @@ const SCREENS = {
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
+  "pptx-keys": "PPTX 탭 단축키 검사: 레이어 목록에서 고른 뒤 ⌘D·Delete·한글 자판 R·? 를 눌러 확인하고 도움말을 띄운 모습 (-s pptx; 실패하면 오류로 끝남)",
+  "pptx-keys-ppt": "PPTX 탭 단축키 도움말에서 '파워포인트식'을 고른 모습 (-s pptx)",
+  "keys-settings": "팀 설정의 '발표 자료 단축키' 칸 (피그마식 / 파워포인트식)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
@@ -616,7 +619,7 @@ async function openScreen(page, screen, o, data) {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
         if (a) Object.assign(set, { view: { name: "agent", id: a.id }, projectId: focus });
-      } else if (screen === "settings" || screen.startsWith("perms")) Object.assign(set, { view: { name: "settings" }, projectId: focus });
+      } else if (screen === "settings" || screen === "keys-settings" || screen.startsWith("perms")) Object.assign(set, { view: { name: "settings" }, projectId: focus });
       else Object.assign(set, { view: { name: "main" }, projectId: focus ?? app.getState().projectId });
       app.setState(set);
       if (screen === "edit" && edit) window.__openEdit(edit.projectId, edit.taskId, edit.path);
@@ -673,6 +676,7 @@ async function openScreen(page, screen, o, data) {
       console.log(`PDF 저장: ${file}`);
     }
     if (screen === "pptx-picture") await insertPictures(page);
+    if (screen === "pptx-keys" || screen === "pptx-keys-ppt") await tryShortcuts(page, screen === "pptx-keys-ppt");
     if (screen === "pptx-start" || screen === "pptx-drafting") {
       const form = page.getByRole("form", { name: "발표 자료 시작 도우미" });
       await form.waitFor({ timeout: 10000 });
@@ -700,6 +704,11 @@ async function openScreen(page, screen, o, data) {
     await page.evaluate(() => window.__app.getState().openAccounts());
     await page.getByRole("dialog", { name: "계정" }).waitFor();
     if (screen === "account-end") await page.getByRole("dialog", { name: "계정" }).evaluate((el) => (el.scrollTop = el.scrollHeight));
+  }
+  if (screen === "keys-settings") {
+    const card = page.getByRole("heading", { name: "발표 자료 단축키" });
+    await card.waitFor({ timeout: 15000 });
+    await card.evaluate((el) => el.closest("section")?.scrollIntoView({ block: "center" }));
   }
   if (screen.startsWith("perms")) {
     const card = page.getByRole("heading", { name: "macOS 권한 준비" });
@@ -916,6 +925,56 @@ main().then(
 );
 
 /** PPTX 캔버스에 사진 넣기: 슬라이드 1에 끌어놓기(webp→png 변환), ⌘V 붙여넣기(png), '사진' 버튼(파일 고르기) */
+/** PPTX 단축키 검사: 보드가 아닌 곳(레이어 목록)을 누른 뒤에도 키가 먹는지, 한글 자판에서도 도구 키가 먹는지 */
+async function tryShortcuts(page, ppt) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  await page.waitForTimeout(400);
+  const layers = page.getByRole("region", { name: "발표 자료 편집" }).locator("aside").first();
+  const rows = layers.locator("li > div");
+  const count = () => rows.count();
+  const before = await count();
+  // 레이어 목록의 마지막 줄(지금 장의 도형)을 누른다: 예전엔 여기서 보드 포커스가 빠져 키가 안 먹었다
+  await rows.last().click();
+  await page.keyboard.press("ControlOrMeta+d");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before + 1) throw new Error(`⌘D 복제가 안 됐어요 (${before} → ${await count()})`);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before) throw new Error("Delete 지우기가 안 됐어요");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before + 1) throw new Error("⌘Z 되돌리기가 안 됐어요");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before) throw new Error("⌘Z로 처음 모습까지 되돌아가지 않았어요");
+  console.log("  OK   레이어 목록을 누른 뒤에도 ⌘D · → · Delete · ⌘Z");
+  // 한글 자판의 R(ㄱ): 물리 키로 알아본다
+  await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyR", key: "ㄱ", bubbles: true, cancelable: true })));
+  const rect = page.getByRole("button", { name: "사각형", exact: true });
+  const pressed = await rect.getAttribute("aria-pressed");
+  if (pressed !== "true") throw new Error("한글 자판 R(ㄱ)로 사각형 도구가 안 골라졌어요");
+  await page.keyboard.press("Escape");
+  console.log("  OK   한글 자판 R(ㄱ) → 사각형 도구, Esc → 선택");
+  // 글자 입력 중에는 도구 키가 글자로 들어간다 (영역 지정 입력칸 대신 레이어 이름 바꾸기 칸)
+  await rows.last().dblclick();
+  const name = layers.locator("input").first();
+  if (await name.count()) {
+    await name.press("End");
+    await name.type("r");
+    if ((await rect.getAttribute("aria-pressed")) === "true") throw new Error("글자 입력 중에 R이 도구를 바꿨어요");
+    await name.press("Escape");
+    console.log("  OK   글자 입력 중 R은 글자로 들어감");
+  }
+  await page.keyboard.press("Shift+Slash");
+  const help = page.getByRole("dialog", { name: "단축키" });
+  await help.waitFor({ timeout: 3000 });
+  console.log("  OK   ? → 단축키 도움말");
+  if (ppt) await help.getByRole("radio", { name: "파워포인트식" }).click();
+  await page.mouse.move(5, 5);
+}
+
 async function insertPictures(page) {
   await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
   const board = page.locator('div[tabindex="0"].select-none').first();

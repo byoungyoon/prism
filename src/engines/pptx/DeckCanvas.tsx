@@ -85,8 +85,6 @@ export interface DeckCanvasProps {
   onRegionSelect?: (slide: number, box: Box) => void;
   /** 영역 지정 mode: a drag on empty space is a region (onRegionSelect), not a selection */
   regionMode?: boolean;
-  /** ⌘Z / ⇧⌘Z with nothing left to undo in memory: the parent steps back the file's history */
-  onHistoryKey?(redo: boolean): void;
 }
 
 /** the operation in progress; the pointer handlers update it, release commits it */
@@ -99,14 +97,12 @@ type Op =
 
 const DRAG_PX = 3;
 const DEFAULT_SIZE = { w: 3000000, h: 1000000 };
-const TOOL_KIND = { text: "text", rect: "rect", ellipse: "ellipse" } as const;
+const TOOL_KIND = { text: "text", rect: "rect", ellipse: "ellipse", line: "line" } as const;
 const CURSOR: Record<Handle, string> = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", ne: "nesw-resize", sw: "nesw-resize", nw: "nwse-resize", se: "nwse-resize" };
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
-/** the arrange order for ⌘] ⌘[ ⇧⌘] ⇧⌘[ */
-const ARRANGE = { forward: "forward", backward: "backward", front: "front", back: "back" } as const;
 
 export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function DeckCanvas(props, ref) {
-  const { deck, onChange, selection, onSelect, editing, onEditing, tool, onTool, overlay, onRegionSelect, regionMode, onHistoryKey } = props;
+  const { deck, onChange, selection, onSelect, editing, onEditing, tool, onTool, overlay, onRegionSelect, regionMode } = props;
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState<View>({ panX: 0, panY: 0, zoom: 1 });
@@ -227,18 +223,6 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     else void insertPictures(files, selection.slide);
   };
 
-  // ⌘V with the board focused: images on the clipboard become pictures (text fields keep their own paste)
-  useEffect(() => {
-    const onPaste = (e: ClipboardEvent) => {
-      if (document.activeElement !== box.current) return;
-      const files = imageFiles(Array.from(e.clipboardData?.items ?? []).filter((it) => it.kind === "file").map((it) => it.getAsFile()).filter((f): f is File => !!f));
-      if (!files.length) return;
-      e.preventDefault();
-      void insertRef.current(files, selectionRef.current.slide);
-    };
-    document.addEventListener("paste", onPaste);
-    return () => document.removeEventListener("paste", onPaste);
-  }, []);
   // ── geometry helpers ──
 
   const local = (e: { clientX: number; clientY: number }) => {
@@ -381,7 +365,15 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       (last) => {
         if (last.kind !== "create") return;
         const kind = TOOL_KIND[last.tool];
-        const r = last.moved ? roundBox(boxFromPoints(last.a, last.b)) : roundBox({ x: last.a.x, y: last.a.y, ...DEFAULT_SIZE });
+        // a line keeps its direction (a negative size is a flip); a click makes a level one
+        const r =
+          last.tool === "line"
+            ? last.moved
+              ? { x: Math.round(last.a.x), y: Math.round(last.a.y), w: Math.round(last.b.x - last.a.x), h: Math.round(last.b.y - last.a.y) }
+              : { x: Math.round(last.a.x), y: Math.round(last.a.y), w: DEFAULT_SIZE.w, h: 0 }
+            : last.moved
+              ? roundBox(boxFromPoints(last.a, last.b))
+              : roundBox({ x: last.a.x, y: last.a.y, ...DEFAULT_SIZE });
         const id = deck.addShape(f.index, kind, r, "");
         onChange();
         onSelect({ slide: f.index, ids: [id] });
@@ -482,115 +474,15 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     }
   };
 
-  // ── keyboard: only while the canvas itself has focus (inputs elsewhere are never touched) ──
+  // ── keyboard: Space held = pan. Every other shortcut is read by DeckEditor (see keymap.ts), so it
+  // also works after a click on the tool bar or the layers list, not only while the board has focus ──
 
   const onKeyDown = (e: RKeyboardEvent<HTMLDivElement>) => {
-    const t = e.target as HTMLElement;
-    if (t !== box.current) return; // typing in the text editor or any field inside
-    if (e.code === "Space") {
-      spaceRef.current = true;
-      setSpaceDown(true);
-      e.preventDefault();
-      return;
-    }
-    const mod = e.metaKey || e.ctrlKey;
-    const sel = selection.slide;
-    const ids = selection.ids;
-    const key = e.key.toLowerCase();
-    const cur = slides[sel];
-    const run = (fn: () => void) => {
-      e.preventDefault();
-      try {
-        fn();
-      } catch (err) {
-        console.warn(err);
-      }
-    };
-
-    if (e.key === "Escape") {
-      run(() => {
-        if (tool !== "select") onTool("select");
-        else if (ids.length) onSelect({ slide: sel, ids: [] });
-      });
-      return;
-    }
-    if (mod && (key === "z" || key === "y")) {
-      const redo = key === "y" || e.shiftKey;
-      // in-memory steps first; with none left, the parent steps back the file's history
-      if (redo ? !deck.canRedo : !deck.canUndo) {
-        run(() => onHistoryKey?.(redo));
-        return;
-      }
-      run(() => {
-        if (redo) deck.redo();
-        else deck.undo();
-        onChange();
-        // the selection may name shapes that the step back removed
-        const left = deck.slides()[sel]?.shapes.map((s) => s.id) ?? [];
-        onSelect({ slide: sel, ids: ids.filter((id) => left.includes(id)) });
-      });
-      return;
-    }
-    if (mod && key === "a") {
-      if (cur) run(() => onSelect({ slide: sel, ids: cur.shapes.map((s) => s.id) }));
-      return;
-    }
-    if (mod && key === "d") {
-      if (!ids.length) return;
-      run(() => {
-        const copies = deck.duplicateShapes(sel, ids);
-        onChange();
-        onSelect({ slide: sel, ids: copies });
-      });
-      return;
-    }
-    if (mod && (e.code === "BracketRight" || e.code === "BracketLeft") && cur) {
-      if (!ids.length) return;
-      const how = e.code === "BracketRight" ? (e.shiftKey ? ARRANGE.front : ARRANGE.forward) : e.shiftKey ? ARRANGE.back : ARRANGE.backward;
-      // keep the order of the selection: move the top-most first when going backwards
-      const order = cur.shapes.filter((s) => ids.includes(s.id)).map((s) => s.id);
-      if (how === "backward" || how === "back") order.reverse();
-      run(() => {
-        for (const id of order) deck.arrange(sel, id, how);
-        onChange();
-      });
-      return;
-    }
-    if (mod) return;
-
-    if (e.key === "Delete" || e.key === "Backspace") {
-      if (!ids.length) return;
-      run(() => {
-        deck.deleteShapes(sel, ids);
-        onSelect({ slide: sel, ids: [] });
-        onChange();
-      });
-      return;
-    }
-    if (e.key.startsWith("Arrow") && ids.length && cur) {
-      const d = (e.shiftKey ? 10 : 1) * EMU_PX;
-      const dx = e.key === "ArrowLeft" ? -d : e.key === "ArrowRight" ? d : 0;
-      const dy = e.key === "ArrowUp" ? -d : e.key === "ArrowDown" ? d : 0;
-      run(() => {
-        deck.batch(() => {
-          for (const s of cur.shapes.filter((x) => ids.includes(x.id))) deck.setBox(sel, s.id, { x: s.x + dx, y: s.y + dy, w: s.w, h: s.h });
-        });
-        onChange();
-      });
-      return;
-    }
-    if (e.key === "Enter" && ids.length === 1 && cur) {
-      const s = cur.shapes.find((x) => x.id === ids[0]);
-      if (s?.textable && (s.kind === "text" || s.kind === "shape")) run(() => onEditing({ slide: sel, id: s.id }));
-      return;
-    }
-    if (e.shiftKey && key === "1") return run(() => fitNow());
-    if (!e.shiftKey && (key === "v" || key === "t" || key === "r" || key === "o")) {
-      run(() => onTool(key === "v" ? "select" : key === "t" ? "text" : key === "r" ? "rect" : "ellipse"));
-    }
+    if (e.target !== box.current || e.code !== "Space") return;
+    spaceRef.current = true;
+    setSpaceDown(true);
+    e.preventDefault();
   };
-
-  const fitNow = () => setView(fitView(frames, size.w, size.h));
 
   // ── render ──
 

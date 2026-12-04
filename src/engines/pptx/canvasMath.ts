@@ -6,7 +6,7 @@
 import { EMU_PX, type Box, type Shape, type Slide } from "./model.ts";
 
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-export type Tool = "select" | "text" | "rect" | "ellipse";
+export type Tool = "select" | "text" | "rect" | "ellipse" | "line";
 
 /** screen px of the board's origin, and screen px per CSS px */
 export interface View {
