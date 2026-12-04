@@ -81,7 +81,7 @@ const SCREENS = {
   "name-long": "너무 긴 이름을 적고 Enter를 눌렀을 때",
   "name-hold": "터치로 고양이를 길게 눌러 메뉴를 띄운 모습",
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
-  "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역 두 개(번호 1·2)를 고르고 각각 시킬 일을 적은 모습 (-s pptx, 폭 820 초과)",
+  "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역 두 개(①②)를 고르고 지시 한 줄을 적은 모습 (영역 칩은 한 묶음) (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
@@ -719,8 +719,7 @@ async function openScreen(page, screen, o, data) {
       // 영역 두 개: 번호(1, 2)가 붙고 각자 시킬 일을 적는다
       await dragArea(0.36, 0.24, 0.6, 0.32);
       await dragArea(0.4, 0.34, 0.62, 0.4);
-      await page.getByRole("textbox", { name: "1번 영역에 시킬 일" }).fill("여기 글씨 크게");
-      await page.getByRole("textbox", { name: "2번 영역에 시킬 일" }).fill("여기는 사진으로");
+      await page.getByRole("textbox", { name: "선택 영역에 시킬 일" }).fill("1번은 글씨 크게, 2번은 사진으로");
     }
   }
   if (screen.startsWith("account")) {

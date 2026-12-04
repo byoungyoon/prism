@@ -120,9 +120,10 @@ interface Pick {
   box: Box;
   slideInfo: Slide;
   hit: Shape[];
-  /** what to do in this region (sent with the others in one message) */
-  order: string;
 }
+
+/** ① ② ③ … (past ⑳ plain digits) */
+const circled = (n: number) => (n >= 1 && n <= 20 ? String.fromCharCode(0x2460 + n - 1) : `(${n})`);
 
 /** the picked regions, drawn over the canvas with their numbers and a × to remove each */
 function RegionMarks({ canvas, picks, onRemove }: { canvas: CanvasApi; picks: Pick[]; onRemove(key: number): void }) {
@@ -182,6 +183,8 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const [region, setRegion] = useState(false);
   const [picks, setPicks] = useState<Pick[]>([]);
   const pickKey = useRef(0);
+  /** one order for every picked region */
+  const [order, setOrder] = useState("");
   const [sendingOrder, setSendingOrder] = useState(false);
   const [confirmBytes, setConfirmBytes] = useState<Uint8Array | null>(null);
   const [inView, setInView] = useState(true);
@@ -548,6 +551,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     setHistory(null);
     setStatus("loading");
     setPicks([]);
+    setOrder("");
     setRegion(false);
     setDrafting(null);
   }, [pid]);
@@ -724,39 +728,37 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     const s = deckRef.current?.slides()[slide];
     if (!s) return;
     const hit = s.shapes.filter((sh) => overlaps(sh, box));
-    setPicks((ps) => [...ps, { key: ++pickKey.current, slide, box, slideInfo: s, hit, order: "" }]);
+    setPicks((ps) => [...ps, { key: ++pickKey.current, slide, box, slideInfo: s, hit }]);
   };
-  const setPickOrder = (key: number, order: string) => setPicks((ps) => ps.map((p) => (p.key === key ? { ...p, order } : p)));
   const removePick = (key: number) => setPicks((ps) => ps.filter((p) => p.key !== key));
 
-  /** one message for every region that has an order: "1번 영역은 ~, 2번 영역은 ~" with each region's place */
+  /** one message: the single order, then every picked region by number ("영역 1: 슬라이드 N, 위치…") */
   const sendOrder = async () => {
     const p = pidRef.current;
-    const todo = picks.map((pk, i) => ({ pk, n: i + 1, text: pk.order.trim() })).filter((t) => t.text);
-    if (!todo.length || !p) return;
+    const text = order.trim();
+    if (!text || !picks.length || !p) return;
     setSendingOrder(true);
     try {
-      const many = todo.length > 1;
+      const many = picks.length > 1;
       const lines = [
-        ...todo.map((t) => (many ? `${t.n}번 영역은 ${t.text}` : t.text)),
+        text,
         "",
-        ...todo.flatMap(({ pk, n }) => {
+        `[선택 영역 ${picks.length}개] 발표자료.pptx${many ? " · 지시에 나오는 '1번·2번…'은 아래 영역 번호예요" : ""}`,
+        ...picks.flatMap((pk, i) => {
           const { box, slideInfo: s, hit } = pk;
           const ratio = { x: r3(box.x / s.width), y: r3(box.y / s.height), w: r3(box.w / s.width), h: r3(box.h / s.height) };
           return [
-            `[선택 영역${many ? ` ${n}번` : ""}] 발표자료.pptx · 슬라이드 ${pk.slide + 1}`,
-            `- 영역(슬라이드 기준 비율 0~1): x ${ratio.x}, y ${ratio.y}, 너비 ${ratio.w}, 높이 ${ratio.h}`,
+            "",
+            `영역 ${i + 1}: 슬라이드 ${pk.slide + 1}, 위치(슬라이드 기준 비율 0~1) x ${ratio.x}, y ${ratio.y}, 너비 ${ratio.w}, 높이 ${ratio.h}`,
             `- 영역(EMU): x ${Math.round(box.x)}, y ${Math.round(box.y)}, cx ${Math.round(box.w)}, cy ${Math.round(box.h)}`,
             hit.length ? "- 걸친 도형:" : "- 걸친 도형: 없음 (빈 자리)",
             ...hit.slice(0, 20).map((sh) => `  · #${sh.id} ${shapeLabel(sh)}${sh.text ? ` "${oneLine(sh.text)}"` : ""}`),
-            "",
           ];
         }),
       ];
-      await api.sendToDeck(p, lines.join("\n").trimEnd());
-      // the regions stay drawn (the person removes them); only the orders are cleared
-      const sent = new Set(todo.map((t) => t.pk.key));
-      setPicks((ps) => ps.map((pk) => (sent.has(pk.key) ? { ...pk, order: "" } : pk)));
+      await api.sendToDeck(p, lines.join("\n"));
+      // the regions stay drawn (the person removes them); only the order is cleared
+      setOrder("");
       setRegion(false);
     } catch (e) {
       setError(`보내지 못했어요: ${messageOf(e)}`);
@@ -831,48 +833,47 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
               void sendOrder();
             }}
           >
-            {picks.map((pk, i) => (
-              <div key={pk.key} className="flex items-center gap-2">
-                <span className="grid size-6 shrink-0 place-items-center rounded-full text-[11.5px] font-bold" style={{ background: "var(--amber)", color: "#2B2520" }} title={`슬라이드 ${pk.slide + 1}`}>
-                  {i + 1}
+            <div role="list" aria-label={`선택 영역 ${picks.length}개`} className="flex flex-wrap items-center gap-1.5 px-1">
+              <span className="text-[11.5px] font-semibold text-ink-2">선택 영역 {picks.length}개</span>
+              {picks.map((pk, i) => (
+                <span key={pk.key} role="listitem" className="flex items-center gap-1 rounded-full py-0.5 pr-0.5 pl-2 text-[12px]" style={{ background: "color-mix(in srgb, var(--amber) 22%, transparent)", color: "var(--text)" }}>
+                  <b>{circled(i + 1)}</b> {pk.slide + 1}장
+                  <button
+                    type="button"
+                    aria-label={`${i + 1}번 영역 지우기`}
+                    onClick={() => removePick(pk.key)}
+                    disabled={sendingOrder}
+                    className="grid size-5 place-items-center rounded-full border-0 text-[12px] leading-none hover:bg-[var(--chip)]"
+                    style={{ background: "transparent", color: "var(--text)" }}
+                  >
+                    ×
+                  </button>
                 </span>
-                <input
-                  autoFocus={i === picks.length - 1}
-                  value={pk.order}
-                  onChange={(e) => setPickOrder(pk.key, e.target.value)}
-                  onKeyDown={(e) => {
-                    // Esc folds the form away; the regions stay on the slides
-                    if (e.key === "Escape") setRegion(false);
-                  }}
-                  placeholder={i === 0 ? "여기 글씨 크게" : "여기는 사진으로"}
-                  aria-label={picks.length > 1 ? `${i + 1}번 영역에 시킬 일` : "이 영역에 시킬 일"}
-                  disabled={sendingOrder}
-                  className="min-h-9 min-w-0 flex-auto rounded-xl border-0 px-3 text-[13px] outline-none"
-                  style={{ background: "var(--chip)", color: "var(--text)" }}
-                />
-                <span className="shrink-0 text-[11px] text-ink-2">{pk.slide + 1}장</span>
-                <button
-                  type="button"
-                  aria-label={`${i + 1}번 영역 지우기`}
-                  onClick={() => removePick(pk.key)}
-                  className="grid size-7 shrink-0 place-items-center rounded-full border-0 text-[14px] hover:bg-[var(--chip)]"
-                  style={{ background: "transparent", color: "var(--text)" }}
-                >
-                  ×
-                </button>
-              </div>
-            ))}
-            <div className="flex items-center gap-2">
-              <span className="min-w-0 flex-auto px-1 text-[11.5px] text-ink-2">
-                {picks.length > 1 ? "영역을 더 잡을 수 있어요 · 한 번에 같이 보내요" : "영역을 더 잡으면 한 번에 같이 보내요"} · Esc 접기
-              </span>
-              <button type="button" onClick={() => setPicks([])} disabled={sendingOrder} className="min-h-8 shrink-0 rounded-full px-3 text-[12px]" style={{ background: "transparent", color: "var(--text)", border: "1px solid var(--line)" }}>
+              ))}
+              <button type="button" onClick={() => setPicks([])} disabled={sendingOrder} className="ml-auto rounded-full border-0 px-2 py-0.5 text-[11.5px] text-ink-2 hover:bg-[var(--chip)]" style={{ background: "transparent" }}>
                 모두 지우기
               </button>
-              <button type="submit" disabled={sendingOrder || !picks.some((pk) => pk.order.trim())} className="min-h-9 shrink-0 rounded-full border-0 px-3.5 text-[12.5px] font-semibold disabled:opacity-50" style={{ background: "var(--amber)", color: "#2B2520" }}>
+            </div>
+            <div className="flex items-center gap-2">
+              <input
+                autoFocus
+                value={order}
+                onChange={(e) => setOrder(e.target.value)}
+                onKeyDown={(e) => {
+                  // Esc folds the form away; the regions stay on the slides
+                  if (e.key === "Escape") setRegion(false);
+                }}
+                placeholder={picks.length > 1 ? "예: 1번은 글씨 크게, 2번은 사진으로" : "여기 글씨 크게"}
+                aria-label="선택 영역에 시킬 일"
+                disabled={sendingOrder}
+                className="min-h-9 min-w-0 flex-auto rounded-xl border-0 px-3 text-[13px] outline-none"
+                style={{ background: "var(--chip)", color: "var(--text)" }}
+              />
+              <button type="submit" disabled={sendingOrder || !order.trim()} className="min-h-9 shrink-0 rounded-full border-0 px-3.5 text-[12.5px] font-semibold disabled:opacity-50" style={{ background: "var(--amber)", color: "#2B2520" }}>
                 {sendingOrder ? "보내는 중…" : "보내기"}
               </button>
             </div>
+            <span className="px-1 text-[11.5px] text-ink-2">영역을 더 잡으면 같이 묶여 한 번에 가요 · Esc 접기</span>
           </form>
         )}
       </>
