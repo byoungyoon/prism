@@ -107,6 +107,7 @@ const SCREENS = {
   "keys-settings": "팀 설정의 '발표 자료 단축키' 칸 (피그마식 / 파워포인트식)",
   "pptx-pdf": "PPTX 탭에서 '파일 ▾ → PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
   "pptx-workarea": "PPTX 탭 슬라이드 밖 작업대: 왼쪽에 네모를 그리고, 오른쪽에 사진을 놓고, 하나는 슬라이드에 걸치게 옮긴 모습 (pptx·PDF도 shots/에 받음; -s pptx)",
+  "pptx-work": "PPTX 작업대 동작 검사: 작업대에 그리기·클릭 선택·안팎으로 끌기·크기 조절·글 편집·고무줄 선택·마우스 자리에 붙여넣기·지우기를 차례로 눌러 확인 (-s pptx; 실패하면 오류로 끝남)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
@@ -815,6 +816,7 @@ async function openScreen(page, screen, o, data) {
     }
     if (screen === "pptx-picture") await insertPictures(page);
     if (screen === "pptx-workarea") await useWorkArea(page, o);
+    if (screen === "pptx-work") await tryWorkArea(page);
     if (screen === "pptx-keys" || screen === "pptx-keys-ppt") await tryShortcuts(page, screen === "pptx-keys-ppt");
     if (screen === "pptx-menu") {
       await page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 });
@@ -1376,6 +1378,142 @@ async function useWorkArea(page, o) {
   await page.keyboard.press("Escape");
   await page.mouse.move(b.x + 5, b.y + 5);
   await page.waitForTimeout(300);
+}
+
+/** slide 1 at about 45% of the board's width, in the middle (its work area shows all around); returns its screen rect getter */
+async function centerSlide1(page) {
+  const board = page.locator('div[tabindex="0"].select-none').first();
+  await board.waitFor();
+  await page.waitForTimeout(400);
+  const slideRect = () => board.evaluate((el) => {
+    const r = el.querySelector(".bg-white")?.getBoundingClientRect();
+    return r && { x: r.x, y: r.y, w: r.width, h: r.height };
+  });
+  const b = await board.boundingBox();
+  let s = await slideRect();
+  await board.evaluate((el, { x, y, f }) => el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, clientX: x, clientY: y, deltaY: -Math.log(f) / 0.003 })), { x: s.x + s.w / 2, y: s.y + s.h / 2, f: (b.width * 0.45) / s.w });
+  await page.waitForTimeout(200);
+  s = await slideRect();
+  await page.mouse.move(s.x + s.w / 2, s.y + s.h / 2);
+  await page.mouse.wheel(s.x + s.w / 2 - (b.x + b.width / 2), s.y + s.h / 2 - (b.y + b.height / 2));
+  await page.waitForTimeout(200);
+  return { board, b, s: await slideRect() };
+}
+
+/** PPTX 작업대(슬라이드 밖) 동작을 하나씩 눌러 보고, 안 되는 게 있으면 오류로 끝낸다 */
+async function tryWorkArea(page) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  const { board, b, s } = await centerSlide1(page);
+  const fails = [];
+  // 오른쪽 속성 패널: 고른 개수와 X·Y·W (px, 슬라이드 왼쪽 위 기준)
+  const state = () =>
+    page.evaluate(() => {
+      const val = (l) => {
+        const el = document.querySelector(`input[aria-label="${l}"]`);
+        return el ? Number(el.value) : null;
+      };
+      const h = document.querySelector("input[aria-label=X]")?.closest("div.gap-4")?.querySelector("h3")?.textContent ?? null;
+      const n = h == null ? 0 : /^(\d+)개 선택$/.test(h) ? Number(h.match(/^(\d+)/)[1]) : 1;
+      const shapes = document.querySelectorAll('div[tabindex="0"].select-none [data-shape^="0:"]').length;
+      const editor = !!document.querySelector("textarea.pointer-events-auto");
+      return { n, x: val("X"), y: val("Y"), w: val("W"), shapes, editor };
+    });
+  const at = (fx, fy) => ({ x: s.x + s.w * fx, y: s.y + s.h * fy });
+  const drag = async (from, to, mods = []) => {
+    for (const m of mods) await page.keyboard.down(m);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 8 });
+    await page.mouse.up();
+    for (const m of mods) await page.keyboard.up(m);
+    await page.waitForTimeout(150);
+  };
+  const click = async (p, opt) => {
+    await page.mouse.click(p.x, p.y, opt);
+    await page.waitForTimeout(150);
+  };
+  const check = async (name, ok) => {
+    const st = await state();
+    const good = ok(st);
+    console.log(`  ${good ? "OK  " : "실패"} ${name} → ${JSON.stringify(st)}`);
+    if (!good) fails.push(name);
+    return st;
+  };
+  const slidePx = s.w; // 슬라이드 폭(화면 px)
+  const base = (await state()).shapes;
+  // ① 네모 그리기 (왼쪽 작업대)
+  await board.focus();
+  await page.keyboard.press("r");
+  await drag(at(-0.4, 0.15), at(-0.1, 0.45));
+  const r1 = await check("작업대에 네모 그리기", (st) => st.n === 1 && st.x < 0 && st.shapes === base + 1);
+  const slideW = (-r1.x / 0.4) * 0.98; // 패널 단위의 슬라이드 폭(대략)
+  // 빈 작업대 클릭 → 선택 풀림
+  await click(at(-0.3, 0.8));
+  await check("빈 작업대 클릭 → 선택 풀림", (st) => st.n === 0);
+  // 작업대의 네모 클릭 → 선택
+  await click(at(-0.25, 0.3));
+  await check("작업대 네모 클릭 → 선택", (st) => st.n === 1 && st.x === r1.x);
+  // 작업대 → 슬라이드 안으로 끌기
+  await drag(at(-0.25, 0.3), at(0.25, 0.3));
+  const r2 = await check("작업대 → 슬라이드로 끌어들이기", (st) => st.n === 1 && st.x > 0);
+  // 다시 작업대로 끌어내기 (선택된 채로)
+  await drag(at(0.25, 0.3), at(-0.25, 0.6));
+  const r3 = await check("슬라이드 → 작업대로 끌어내기", (st) => st.n === 1 && st.x < 0 && st.y > r2.y);
+  // 크기 조절: 오른쪽 아래 손잡이
+  const se = await page.locator('[data-handle="se"]').boundingBox();
+  if (se) await drag({ x: se.x + se.width / 2, y: se.y + se.height / 2 }, { x: se.x + se.width / 2 + slidePx * 0.06, y: se.y + se.height / 2 + slidePx * 0.03 });
+  await check("작업대에서 손잡이로 크기 조절", (st) => !!se && st.n === 1 && st.w > r3.w + 5);
+  // 글상자: 위 작업대에 클릭으로 만들고 글 쓰기
+  await board.focus();
+  await page.keyboard.press("t");
+  await click(at(0.1, -0.3));
+  await page.keyboard.type("작업대 글");
+  await check("작업대에 글상자 만들기(입력칸 뜸)", (st) => st.editor);
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  const t1 = await check("글상자 입력 마침", (st) => st.n === 1 && st.y < 0 && st.shapes === base + 2);
+  // 작업대 글상자 더블클릭 → 편집
+  await click(at(0.15, -0.25));
+  await page.mouse.dblclick(s.x + s.w * 0.15, s.y + s.h * -0.25);
+  await page.waitForTimeout(200);
+  await check("작업대 글상자 더블클릭 → 글 편집", (st) => st.editor);
+  await page.keyboard.type("!");
+  await page.keyboard.press("Escape");
+  await page.waitForTimeout(200);
+  const txt = await page.evaluate(() => [...document.querySelectorAll('div[tabindex="0"].select-none [data-shape^="0:"]')].map((e) => e.textContent).join("|"));
+  if (!txt.includes("작업대 글!")) fails.push("작업대 글 편집 반영");
+  console.log(`  ${txt.includes("작업대 글!") ? "OK  " : "실패"} 작업대 글 편집 반영 → ${txt.slice(0, 80)}`);
+  void t1;
+  // 고무줄: 왼쪽 위 작업대 빈 곳에서 시작해 네모와 글상자를 덮는다 (슬라이드는 안 건드림)
+  await drag(at(-0.48, 0.1), at(-0.02, 1.2));
+  await check("작업대에서 끌어서 고무줄 선택(네모)", (st) => st.n === 1 && st.x < 0);
+  await drag(at(-0.48, -0.45), at(0.3, -0.05));
+  await check("작업대 고무줄로 글상자 고르기", (st) => st.n >= 1 && st.y < 0);
+  // 고무줄 두 개 다: 위·왼쪽 작업대 전체
+  await drag(at(-0.48, -0.48), { x: at(-0.02, 0).x, y: at(0, 1.2).y });
+  await drag(at(-0.48, -0.48), at(1.0, 0.0), ["Shift"]);
+  await check("⇧고무줄로 작업대 둘 다 고르기", (st) => st.n >= 2);
+  // 지우기
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(200);
+  await check("작업대 도형 지우기", (st) => st.n === 0 && st.shapes <= base);
+  await page.keyboard.press("Meta+z");
+  await page.waitForTimeout(200);
+  await check("⌘Z로 되살리기", (st) => st.shapes === base + 2);
+  // 붙여넣기: 슬라이드 안 도형 하나 복사 → 오른쪽 작업대에 마우스 → ⌘V
+  await click(at(-0.3, 0.8));
+  const first = await board.locator('[data-shape^="0:"]').first().boundingBox();
+  await click({ x: first.x + Math.min(10, first.width / 2), y: first.y + Math.min(10, first.height / 2) });
+  await page.keyboard.press("Meta+c");
+  await page.mouse.move(s.x + s.w * 1.3, s.y + s.h * 0.5);
+  await page.waitForTimeout(100);
+  await board.evaluate(() => document.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: new DataTransfer() })));
+  await page.waitForTimeout(300);
+  await check("오른쪽 작업대에 마우스 두고 붙여넣기 → 그 자리", (st) => st.n === 1 && Math.abs(st.x + st.w / 2 - (1.3 * slideW) / 0.98) < slideW * 0.05 && st.shapes === base + 3);
+  await page.mouse.move(b.x + 5, b.y + 5);
+  await page.waitForTimeout(200);
+  if (fails.length) throw new Error(`작업대 실패 ${fails.length}개:\n  ${fails.join("\n  ")}`);
+  console.log("  OK   작업대 동작 전부");
 }
 
 async function insertPictures(page) {
