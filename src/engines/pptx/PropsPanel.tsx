@@ -2,6 +2,7 @@
 // selected, a field shows the shared value (or "여러 값") and an edit applies to all of them.
 import { useState, type ReactNode } from "react";
 import { EMU_PT, EMU_PX, type Deck, type Para, type Shape } from "./model";
+import { SlidePanel } from "./SlidePanel";
 
 type Unit = "px" | "pt";
 
@@ -39,19 +40,8 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
     }
   };
 
-  if (!shapes.length) {
-    return (
-      <div className="flex flex-col gap-2 p-3 text-[12px] text-[var(--text)]">
-        <h3 className="font-semibold">속성</h3>
-        <p className="text-[var(--done)]">요소를 고르면 위치·크기·색·글자를 여기서 바꿀 수 있어요.</p>
-        {slide && (
-          <p className="text-[var(--done)]">
-            슬라이드 {cur + 1} · {round(slide.width / EMU_PT)} × {round(slide.height / EMU_PT)} pt
-          </p>
-        )}
-      </div>
-    );
-  }
+  // nothing picked: the slide's own format (background, transition)
+  if (!shapes.length) return <SlidePanel deck={deck} cur={cur} onChange={onChange} />;
 
   const u = UNIT_EMU[unit];
   const num = (get: (s: Shape) => number) => shared(shapes, (s) => round(get(s) / u));

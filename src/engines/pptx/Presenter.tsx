@@ -7,6 +7,7 @@ import { createPortal } from "react-dom";
 import { SlideView } from "./SlideView";
 import { shownSlides } from "./slideCanvas";
 import type { Deck } from "./model";
+import { ensureTransitionCss, transitionPlay, type TransitionPlay } from "./transitionPlay";
 
 export interface PresenterProps {
   deck: Deck;
@@ -33,7 +34,28 @@ export function Presenter({ deck, start, onClose }: PresenterProps) {
     onClose();
   }, [onClose]);
 
-  const go = useCallback((d: number) => setAt((i) => Math.max(0, Math.min(slides.length - 1, i + d))), [slides.length]);
+  // the slide's transition plays on arrival (the one left behind is drawn under it meanwhile)
+  const [fx, setFx] = useState<{ from: number; play: TransitionPlay; key: number } | null>(null);
+  const atRef = useRef(at);
+  atRef.current = at;
+  const moveTo = useCallback(
+    (next: number) => {
+      const from = atRef.current;
+      const to = Math.max(0, Math.min(slides.length - 1, next));
+      if (to === from) return;
+      const play = transitionPlay(slides[to]?.transition ?? null, to < from);
+      setFx(play ? { from, play, key: Date.now() } : null);
+      setAt(to);
+    },
+    [slides],
+  );
+  const go = useCallback((d: number) => moveTo(atRef.current + d), [moveTo]);
+  useEffect(ensureTransitionCss, []);
+  useEffect(() => {
+    if (!fx) return;
+    const t = setTimeout(() => setFx(null), fx.play.ms + 50);
+    return () => clearTimeout(t);
+  }, [fx]);
 
   // full screen when the system allows it; otherwise it still covers the whole window
   useEffect(() => {
@@ -71,8 +93,8 @@ export function Presenter({ deck, start, onClose }: PresenterProps) {
     if (k === "Escape") close();
     else if (k === "ArrowRight" || k === "ArrowDown" || k === " " || k === "Enter" || k === "PageDown" || k === "n") go(1);
     else if (k === "ArrowLeft" || k === "ArrowUp" || k === "Backspace" || k === "PageUp" || k === "p") go(-1);
-    else if (k === "Home") setAt(0);
-    else if (k === "End") setAt(slides.length - 1);
+    else if (k === "Home") moveTo(0);
+    else if (k === "End") moveTo(slides.length - 1);
     else return;
     e.preventDefault();
   };
@@ -102,7 +124,14 @@ export function Presenter({ deck, start, onClose }: PresenterProps) {
       style={{ background: "#000", cursor: hint ? "default" : "none" }}
     >
       <div className="relative overflow-hidden" style={{ width: w, height: h, background: "#fff" }} data-present-slide={slide.index}>
-        <SlideView slide={slide} scale={scale} />
+        {fx && slides[fx.from] && fx.play.leave && (
+          <div key={`out-${fx.key}`} className="absolute inset-0" style={fx.play.leave}>
+            <SlideView slide={slides[fx.from]} scale={scale} />
+          </div>
+        )}
+        <div key={fx ? `in-${fx.key}` : "in"} className="absolute inset-0" style={fx?.play.enter} data-transition={slide.transition?.kind ?? "none"}>
+          <SlideView slide={slide} scale={scale} />
+        </div>
       </div>
       <div
         aria-live="polite"
