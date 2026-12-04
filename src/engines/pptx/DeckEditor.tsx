@@ -10,6 +10,7 @@ import type { Box, Deck } from "./model";
 import type { Tool } from "./canvasMath";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
+import { ToolMenu, type MenuItem } from "./ToolMenu";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -22,8 +23,12 @@ export interface DeckEditorProps {
   regionMode?: boolean;
   /** ⌘Z / ⇧⌘Z with nothing left to undo in memory */
   onHistoryKey?: (redo: boolean) => void;
-  /** extra buttons after the editor's own (file history, import/export) */
+  /** extra buttons after the editor's own (e.g. 영역 지정) */
   toolbar?: ReactNode;
+  /** the parent's file actions (save, import…): shown in the 파일 menu, before PDF로 저장 */
+  fileItems?: MenuItem[];
+  /** the saved file's own history: the undo button falls back to it when nothing is left in memory */
+  fileHistory?: { back: boolean; forward: boolean; go(redo: boolean): void };
   /** slides whose content changed from outside: highlighted in the layers list */
   flash?: number[];
   /** true while the person is dragging or typing on the board (outside changes wait) */
@@ -51,11 +56,15 @@ function downloadPdf(bytes: Uint8Array, name: string) {
 const TOOLS: { tool: Tool; label: string; key: string }[] = [
   { tool: "select", label: "선택", key: "V" },
   { tool: "text", label: "글자", key: "T" },
+];
+/** folded into one 도형 menu */
+const SHAPES: { tool: Tool; label: string; key: string }[] = [
   { tool: "rect", label: "사각형", key: "R" },
   { tool: "ellipse", label: "타원", key: "O" },
 ];
+const BTN = "rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35";
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError }: DeckEditorProps) {
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -118,6 +127,22 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       setPdf(null);
     }
   };
+  // one undo button: this screen's edits first, then the saved file's own history (as ⌘Z does)
+  const canUndo = deck.canUndo || !!fileHistory?.back;
+  const canRedo = deck.canRedo || !!fileHistory?.forward;
+  const undo = () => {
+    if (deck.canUndo) {
+      deck.undo();
+      changed();
+    } else fileHistory?.go(false);
+  };
+  const redo = () => {
+    if (deck.canRedo) {
+      deck.redo();
+      changed();
+    } else fileHistory?.go(true);
+  };
+  const shape = SHAPES.find((t) => t.tool === tool);
   const select = ({ slide: s, ids: next }: { slide: number; ids: number[] }) => {
     setCur(s);
     setSel(next);
@@ -134,7 +159,23 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         present(e.shiftKey ? slide : 0);
       }}
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--line)] px-2 py-1.5 text-[12px]">
+      <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-[var(--line)] bg-[var(--bg2)] px-2 py-1.5 text-[12px]">
+        <ToolMenu
+          label="파일 ▾"
+          ariaLabel="파일"
+          title="저장 · 불러오기 · PDF로 저장"
+          items={[
+            ...fileItems,
+            {
+              label: pdf ? `PDF 만드는 중… ${pdf.done}/${pdf.total}` : "PDF로 저장…",
+              title: "모든 슬라이드를 PDF 파일 하나로 저장해요",
+              disabled: !count || !!pdf,
+              sep: fileItems.length > 0,
+              run: () => void exportPdf(),
+            },
+          ]}
+        />
+        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         {TOOLS.map((t) => (
           <button
             key={t.tool}
@@ -147,7 +188,14 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             {t.label}
           </button>
         ))}
-        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
+        <ToolMenu
+          label={`${shape?.label ?? "도형"} ▾`}
+          ariaLabel="도형"
+          title="사각형 (R) · 타원 (O)"
+          className={`rounded-md px-2 py-1 ${shape ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
+          items={SHAPES.map((t) => ({ label: t.label, hint: t.key, checked: tool === t.tool, run: () => setTool(t.tool) }))}
+        />
+        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className={BTN}>
           사진
         </button>
         <input
@@ -163,37 +211,60 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           }}
         />
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
-        <button type="button" title="이 화면에서 한 편집 취소 (⌘Z)" aria-label="편집 취소" disabled={!deck.canUndo} onClick={() => { deck.undo(); changed(); }} className="rounded-md px-2 py-0.5 text-[15px] leading-none hover:bg-[var(--chip)] disabled:opacity-35">
-          ↶
-        </button>
-        <button type="button" title="이 화면에서 취소한 편집 다시 (⇧⌘Z)" aria-label="편집 다시" disabled={!deck.canRedo} onClick={() => { deck.redo(); changed(); }} className="rounded-md px-2 py-0.5 text-[15px] leading-none hover:bg-[var(--chip)] disabled:opacity-35">
-          ↷
-        </button>
-        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
-        <button type="button" title="축소" onClick={() => canvas.current?.zoomBy(1 / 1.25)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-          −
-        </button>
-        <button type="button" title="확대" onClick={() => canvas.current?.zoomBy(1.25)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-          +
-        </button>
-        <button type="button" title="모든 슬라이드 보기 (⇧1)" onClick={() => canvas.current?.fit()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-          맞춤
-        </button>
-        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
-        <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="rounded-md px-2 py-1 font-semibold hover:bg-[var(--chip)] disabled:opacity-35">
-          ▶ 발표하기
-        </button>
-        <button type="button" title={`지금 고른 슬라이드 ${slide + 1}부터 발표해요 (⇧F5)`} disabled={!count} onClick={() => present(slide)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          이 장부터
-        </button>
-        <button type="button" title="모든 슬라이드를 PDF 파일 하나로 저장해요" disabled={!count || !!pdf} onClick={() => void exportPdf()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          {pdf ? `PDF 만드는 중… ${pdf.done}/${pdf.total}` : "PDF로 저장"}
-        </button>
-        {toolbar && <span className="mx-1 h-4 w-px bg-[var(--line)]" />}
+        <div className="flex items-center">
+          <button type="button" title="되돌리기 (⌘Z)" aria-label="되돌리기" disabled={!canUndo} onClick={undo} className="flex items-center rounded-l-md py-1 pr-1 pl-2 hover:bg-[var(--chip)] disabled:opacity-35">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5.5 3.5 2.5 6.5l3 3" />
+              <path d="M2.5 6.5h7a4 4 0 0 1 0 8H7" />
+            </svg>
+          </button>
+          <ToolMenu
+            label="▾"
+            ariaLabel="되돌리기 더 보기"
+            title="다시 하기 (⇧⌘Z) · 저장된 파일 되돌리기"
+            className="rounded-r-md py-1 pr-1.5 pl-0.5 text-[10px] text-[var(--done)] hover:bg-[var(--chip)]"
+            items={[
+              { label: "다시 하기", hint: "⇧⌘Z", disabled: !canRedo, run: redo },
+              ...(fileHistory
+                ? [
+                    { label: "한 단계 전으로", title: "저장된 파일을 한 단계 되돌려요", disabled: !fileHistory.back, sep: true, run: () => fileHistory.go(false) },
+                    { label: "다시 앞으로", title: "되돌린 파일을 다시 앞으로", disabled: !fileHistory.forward, run: () => fileHistory.go(true) },
+                  ]
+                : []),
+            ]}
+          />
+        </div>
+        <ToolMenu
+          label="보기 ▾"
+          ariaLabel="보기"
+          title="확대 · 축소 · 맞춤 보기 (⌘ + 휠로도 확대·축소)"
+          items={[
+            { label: "확대", run: () => canvas.current?.zoomBy(1.25) },
+            { label: "축소", run: () => canvas.current?.zoomBy(1 / 1.25) },
+            { label: "맞춤 보기", hint: "⇧1", title: "모든 슬라이드 보기", run: () => canvas.current?.fit() },
+          ]}
+        />
         {toolbar}
-        <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto pl-1 text-[11px] tabular-nums text-[var(--done)]">
-          {count ? slide + 1 : 0}/{count}장
+        <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
+          {count ? slide + 1 : 0}/{count}
         </span>
+        <div className="flex items-center overflow-hidden rounded-full" style={{ background: "var(--amber)", color: "#2B2520" }}>
+          <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="py-1 pr-1.5 pl-3 font-semibold hover:bg-black/5 disabled:opacity-35">
+            ▶ 발표하기
+          </button>
+          <ToolMenu
+            label="▾"
+            ariaLabel="발표 더 보기"
+            title="이 장부터 발표 (⇧F5)"
+            align="right"
+            disabled={!count}
+            className="border-l border-black/10 py-1 pr-2.5 pl-1.5 text-[10px] hover:bg-black/5"
+            items={[
+              { label: "처음부터", hint: "F5", run: () => present(0) },
+              { label: "이 장부터", hint: "⇧F5", title: `지금 고른 슬라이드 ${slide + 1}부터 발표해요`, run: () => present(slide) },
+            ]}
+          />
+        </div>
       </div>
 
       <div className="flex min-h-0 flex-1">
