@@ -1,5 +1,5 @@
-// The work modes as tabs side by side in the top bar, like browser tabs: the current one stands
-// out (filled, an amber line on top), a click switches. The list comes from MODES (registry.ts).
+// The work modes as tabs side by side in the top bar, in one pill: the current one stands out
+// (amber tint), a click switches. The list comes from MODES (registry.ts).
 // ⌘1·⌘2… (Windows·Linux: Ctrl+1·2…) switch to the Nth tab from anywhere, even while typing.
 import { useEffect } from "react";
 import { useApp } from "../store";
@@ -43,7 +43,15 @@ export function ModeTabs() {
   }, []);
 
   return (
-    <div role="tablist" aria-label="작업 모드" className="flex items-end gap-1 self-stretch min-[821px]:-mb-[7px]">
+    // one pill holding the tabs, vertically centred like the other top-bar buttons (the 츄르·지식 pills);
+    // the current tab gets the same amber tint as the 사무실·팀 tabs below. It never hangs off the bar's
+    // bottom line, so it stays tidy when the bar wraps to two rows on a narrow window.
+    <div
+      role="tablist"
+      aria-label="작업 모드"
+      className="flex shrink-0 items-center gap-0.5 rounded-full p-[3px]"
+      style={{ border: "1px solid var(--line)" }}
+    >
       {MODES.map((m, i) => {
         const on = m.id === mode;
         return (
@@ -53,18 +61,8 @@ export function ModeTabs() {
             aria-selected={on}
             title={`${m.desc} (${shortcutLabel(i + 1)})`}
             onClick={() => pickMode(m.id)}
-            className={`relative flex min-h-9 items-center gap-1.5 rounded-t-xl border-0 px-3.5 text-[12.5px] max-[480px]:px-2.5 ${on ? "font-semibold" : "font-medium text-ink-2 hover:bg-[var(--chip)]"}`}
-            style={
-              on
-                ? {
-                    background: "var(--bg2)",
-                    color: "var(--text)",
-                    border: "1px solid var(--line)",
-                    borderBottomColor: "transparent",
-                    boxShadow: "inset 0 2px 0 var(--amber)",
-                  }
-                : { border: "1px solid transparent" }
-            }
+            className={`flex h-[30px] items-center gap-1.5 rounded-full px-3 text-[12.5px] whitespace-nowrap max-[480px]:px-2.5 ${on ? "font-semibold" : "font-medium text-ink-2 hover:bg-[var(--chip)] hover:text-[var(--text)]"}`}
+            style={on ? { background: "color-mix(in srgb, var(--amber) 18%, transparent)", color: "var(--text)" } : undefined}
           >
             <span aria-hidden="true">{m.emoji}</span>
             <span>{m.name}</span>
