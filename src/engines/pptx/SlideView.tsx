@@ -4,6 +4,7 @@ import { memo } from "react";
 import { EMU_PT, FALLBACK_FONTS, placeholderLabel, type Box, type Shape, type Slide } from "./model";
 import { isPlainGeom } from "./presetShapes";
 import { PresetSvg } from "./ShapeGallery";
+import { TableView } from "./TablePanel";
 
 interface Props {
   slide: Slide;
@@ -85,6 +86,14 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
     return (
       <div {...data} style={{ ...base, background: s.image ? undefined : "repeating-linear-gradient(45deg,#eee 0 8px,#f7f7f7 8px 16px)" }}>
         {s.image ? <img src={s.image} alt={s.name} draggable={false} className="block size-full select-none" style={{ objectFit: "fill" }} /> : <Label text="그림" />}
+      </div>
+    );
+  }
+
+  if (s.kind === "table" && s.tableInfo) {
+    return (
+      <div {...data} style={{ ...base, overflow: "visible" }}>
+        <TableView info={s.tableInfo} scale={scale} box={b} own={s} />
       </div>
     );
   }

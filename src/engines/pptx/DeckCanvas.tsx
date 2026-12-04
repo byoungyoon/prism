@@ -17,6 +17,7 @@ import {
 import { FALLBACK_FONTS, findShape, EMU_PX, type Box, type Deck, type Slide } from "./model";
 import { SlideView } from "./SlideView";
 import { AdjustHandle } from "./ShapeGallery";
+import { TableCellEditor, tableCellAt } from "./TablePanel";
 import {
   boardToScreen,
   boxFromPoints,
@@ -119,6 +120,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
   const viewRef = useRef(view);
   viewRef.current = view;
   const [op, setOp] = useState<Op | null>(null);
+  /** the table cell being typed in */
+  const [cell, setCell] = useState<{ slide: number; id: number; r: number; c: number } | null>(null);
   const spaceRef = useRef(false);
   const [spaceDown, setSpaceDown] = useState(false);
   const fitted = useRef(false);
@@ -501,6 +504,10 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     if (hit && hit.textable && (hit.kind === "text" || hit.kind === "shape")) {
       onSelect({ slide: f.index, ids: [hit.id] });
       onEditing({ slide: f.index, id: hit.id });
+    } else if (hit?.kind === "table") {
+      const at = tableCellAt(hit, b.x - f.x, b.y - f.y);
+      onSelect({ slide: f.index, ids: [hit.id] });
+      if (at) setCell({ slide: f.index, id: hit.id, ...at });
     }
   };
 
@@ -523,6 +530,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
   const selScreen = selUnion && selFrame ? boxToScreenRect(view, { x: selFrame.x + selUnion.x, y: selFrame.y + selUnion.y, w: selUnion.w, h: selUnion.h }) : null;
   const marquee = op?.kind === "marquee" && op.moved && selFrame ? op.rect : null;
   const create = op?.kind === "create" && op.moved ? boxFromPoints(op.a, op.b) : null;
+  const cellTarget = cell ? slides[cell.slide]?.shapes.find((s) => s.id === cell.id && s.tableInfo) ?? null : null;
   const editTarget = editing ? slides[editing.slide]?.shapes.find((s) => s.id === editing.id) ?? null : null;
   const guides = op?.kind === "move" ? op.guides : [];
 
@@ -711,6 +719,21 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
             }
             onEditing(null);
           }}
+        />
+      )}
+
+      {cell && cellTarget && frames[cell.slide] && (
+        <TableCellEditor
+          key={`${cell.slide}:${cell.id}:${cell.r}:${cell.c}`}
+          deck={deck}
+          slide={cell.slide}
+          shape={cellTarget}
+          r={cell.r}
+          c={cell.c}
+          k={k}
+          table={boxToScreenRect(view, { x: frames[cell.slide].x + cellTarget.x, y: frames[cell.slide].y + cellTarget.y, w: cellTarget.w, h: cellTarget.h })}
+          onMove={(r, c) => (setCell({ ...cell, r, c }), onChange())}
+          onDone={() => (setCell(null), onChange())}
         />
       )}
 

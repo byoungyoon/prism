@@ -4,6 +4,7 @@
 import { EMU_PT, FALLBACK_FONTS, type Deck, type Shape, type Slide } from "./model";
 import { isPlainGeom, presetGeometry, SHADE, tracePath } from "./presetShapes";
 import { buildPdf, type PdfPage } from "./pdf";
+import { drawTable } from "./tableDraw";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -250,6 +251,8 @@ function drawShape(ctx: Ctx, s: Shape, k: (n: number) => number, imgs: Map<strin
       ctx.fillRect(0, 0, w, h);
       label(ctx, "그림", w, h, labelPx);
     }
+  } else if (s.kind === "table" && s.tableInfo) {
+    drawTable(ctx, s.tableInfo, k);
   } else if (s.kind === "table" && s.table) {
     const rows = s.table.length;
     const cols = Math.max(1, ...s.table.map((r) => r.length));

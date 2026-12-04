@@ -15,6 +15,7 @@ import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
 import { ArrangeMenu } from "./ArrangeMenu";
 import { ShapeGallery } from "./ShapeGallery";
+import { TableInsert } from "./TableInsert";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -505,6 +506,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             if (files.length) void canvas.current?.insertPictures(files);
           }}
         />
+        <TableInsert deck={deck} slide={slide} onInserted={(id) => (setSel([id]), changed())} onError={onError} />
         <ArrangeMenu deck={deck} slide={slide} ids={ids} onChange={changed} onError={onError} />
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         <div className="flex items-center">
