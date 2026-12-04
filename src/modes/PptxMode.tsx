@@ -15,7 +15,8 @@ const TABS = [
 export function PptxMode() {
   const left = useApp((s) => s.left);
   const narrow = useNarrow();
-  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("chat");
+  // 미리보기가 먼저: 발표 자료가 없으면 거기에 시작 도우미가 뜬다
+  const [tab, setTab] = useState<(typeof TABS)[number]["id"]>("preview");
 
   if (!narrow) {
     return (

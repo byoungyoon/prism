@@ -15,6 +15,7 @@ import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
 import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
 import { fromBase64, toBase64 } from "../engines/bytes";
+import { DeckDrafting, DeckStarter } from "./DeckStarter";
 import { addKind, planMerge, retryDelay, sameSnap, snapshot, type MergeOp, type Snap } from "../engines/pptx/sync";
 
 const MAIN_FILE = "발표자료.pptx";
@@ -24,11 +25,7 @@ const NOTICE_MS = 6000;
 const SAVE_MS = 1000;
 const DRAFT_MS = 300;
 const FLASH_MS = 2000;
-const EMPTY_TEXT = "아직 발표 자료가 없어요. 아래 버튼으로 바로 시작하거나, 직접 만든 pptx를 불러오세요";
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-
-/** quick starts for the empty deck: each one is sent to the PPTX tab's own conversation */
-const STARTS = ["회사 소개 발표 자료 5장 만들어줘", "신제품 제안서 만들어줘", "이번 분기 보고서 요약 슬라이드 만들어줘", "발표 자료 한 장짜리 요약 만들어줘"];
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -141,6 +138,8 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const [sendingOrder, setSendingOrder] = useState(false);
   const [confirmBytes, setConfirmBytes] = useState<Uint8Array | null>(null);
   const [inView, setInView] = useState(true);
+  /** the 시작 도우미 sent a draft order at this time: a progress view until the file shows up */
+  const [drafting, setDrafting] = useState<number | null>(null);
   const [docVisible, setDocVisible] = useState(() => !document.hidden);
   const root = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -503,7 +502,20 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     setStatus("loading");
     setPick(null);
     setRegion(false);
+    setDrafting(null);
   }, [pid]);
+
+  // the draft landed (the file showed up): the progress view gives way to the canvas
+  useEffect(() => {
+    if (status === "ready") setDrafting(null);
+  }, [status]);
+
+  // while the draft is being made, also check for the new file now and then (in case the watch misses its creation)
+  useEffect(() => {
+    if (drafting == null || !pid || !active) return;
+    const t = setInterval(() => void loadFromFile(pid), 3000);
+    return () => clearInterval(t);
+  }, [drafting, pid, active, loadFromFile]);
 
   // leaving the PPTX tab for good: the waiting save goes now
   useEffect(() => () => void flushSave(), [flushSave]);
@@ -697,16 +709,6 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     }
   };
 
-  const startWith = async (text: string) => {
-    const p = pidRef.current;
-    if (!p) return;
-    try {
-      await api.sendToDeck(p, text);
-    } catch (e) {
-      setError(`보내지 못했어요: ${messageOf(e)}`);
-    }
-  };
-
   const onFileInput = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
     e.target.value = "";
@@ -742,24 +744,12 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
 
   const body = (() => {
     if (!pid) return <Center text="팀이 있으면 여기에 발표 자료가 보여요" />;
-    if (status === "loading" || !deck) return <Center text="발표 자료를 불러오는 중…" />;
-    if (status === "empty") {
-      return (
-        <Center>
-          <span className="max-w-[420px] text-[14px] leading-relaxed text-ink-2">{EMPTY_TEXT}</span>
-          <div className="flex max-w-[460px] flex-wrap justify-center gap-2">
-            {STARTS.map((t) => (
-              <button key={t} type="button" onClick={() => void startWith(t)} className="min-h-9 rounded-full px-3.5 text-[12.5px] font-semibold" style={{ background: "var(--chip)", color: "var(--text)", border: "1px solid var(--line)" }}>
-                {t}
-              </button>
-            ))}
-          </div>
-          <button type="button" onClick={() => fileInput.current?.click()} className="min-h-9 rounded-full border-0 px-4 text-[12.5px] font-semibold" style={{ background: "var(--amber)", color: "#2B2520" }}>
-            내 pptx 불러오기
-          </button>
-        </Center>
-      );
+    // no file yet: the 시작 도우미, or the progress of the draft it asked for
+    if (status === "empty" && !deck) {
+      if (drafting != null) return <DeckDrafting pid={pid} since={drafting} onBack={() => setDrafting(null)} />;
+      return <DeckStarter pid={pid} onStarted={() => setDrafting(Date.now())} onImport={() => fileInput.current?.click()} />;
     }
+    if (status === "loading" || !deck) return <Center text="발표 자료를 불러오는 중…" />;
     return (
       <>
         <DeckEditor

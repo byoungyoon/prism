@@ -556,7 +556,8 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
   // files dragged in from Finder / Explorer. With several chats on screen, only the one under the
   // cursor takes them (positions arrive in physical pixels).
   const under = (p?: { x: number; y: number }) => {
-    if (!multi) return true;
+    // PPTX 탭: 오른쪽 시작 도우미도 파일을 받으니, 채팅 위에 놓인 것만 채팅이 받는다
+    if (!multi && !pptx) return true;
     const r = sectionRef.current?.getBoundingClientRect();
     if (!r || !p) return false;
     const x = p.x / window.devicePixelRatio;
@@ -586,7 +587,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
       off?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, multi]);
+  }, [projectId, multi, pptx]);
 
   const submit = () => {
     const text = draft.trim();
