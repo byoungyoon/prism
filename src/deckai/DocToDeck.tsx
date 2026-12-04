@@ -2,7 +2,7 @@
 // '초안 만들기'를 누르면 만든 요청 글을 onMake로 넘긴다 (총괄에게 보내는 일은 호출하는 쪽이 한다).
 import { useState } from "react";
 import type { FolderDoc } from "../lib/api";
-import { DEFAULT_DRAFT_NAME, MOODS, SLIDE_COUNTS, docDraftPrompt, isTextDoc, type Mood } from "./docToDeck.ts";
+import { DEFAULT_DRAFT_NAME, MOODS, SLIDE_COUNTS, docDraftPrompt, isTextDoc, type Mood } from "./docDraft";
 
 const pill = (on: boolean) =>
   ({

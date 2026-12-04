@@ -1,7 +1,7 @@
-// 문서로 발표 초안: 총괄에게 보내는 '[문서로 초안]' 요청 글과 저장 파일 이름 (src/deckai/docToDeck.ts)
+// 문서로 발표 초안: 총괄에게 보내는 '[문서로 초안]' 요청 글과 저장 파일 이름 (src/deckai/docDraft.ts)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { docDraftPrompt, draftFileName, isTextDoc, DEFAULT_DRAFT_NAME } from "../../src/deckai/docToDeck.ts";
+import { docDraftPrompt, draftFileName, isTextDoc, DEFAULT_DRAFT_NAME } from "../../src/deckai/docDraft.ts";
 
 test("요청 글에 문서 경로·장수·분위기·저장 파일이 들어간다", () => {
   const t = docDraftPrompt({ docs: ["/a/메모.md", "/a/보고서.pdf"], slides: 10, mood: "깔끔한", fileName: "회사 소개" });
