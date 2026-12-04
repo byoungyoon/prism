@@ -13,6 +13,7 @@ import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
+import { slidesHistoryItems } from "../../slides/versions";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -439,6 +440,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           title="저장 · 불러오기 · PDF로 저장"
           items={[
             ...fileItems,
+            ...slidesHistoryItems(),
             {
               label: pdf ? `PDF 만드는 중… ${pdf.done}/${pdf.total}` : "PDF로 저장…",
               title: "모든 슬라이드를 PDF 파일 하나로 저장해요",
