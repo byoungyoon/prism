@@ -9,6 +9,12 @@ const host = process.env.TAURI_DEV_HOST;
 // https://vite.dev/config/
 export default defineConfig(() => ({
   plugins: [react(), tailwindcss()],
+  // two pages in one build: Prism (index.html) and Prism Slides (slides.html)
+  build: {
+    rollupOptions: {
+      input: { main: "index.html", slides: "slides.html" },
+    },
+  },
   // shown in the account sheet; bump-version keeps it the same as the app's own version
   define: { __APP_VERSION__: JSON.stringify(pkg.version) },
 

@@ -92,6 +92,8 @@ pub struct Projects {
     root: Mutex<PathBuf>,
     settings: Option<PathBuf>,
     prefs: Mutex<Settings>,
+    /// Prism Slides: the work mode is always "pptx" (see `work_mode`)
+    slides: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -180,6 +182,9 @@ fn default_owned() -> Vec<String> {
 fn default_work_mode() -> String {
     "default".into()
 }
+
+/// The one mode Prism Slides always runs in.
+pub const SLIDES_MODE: &str = "pptx";
 
 /// The work modes: "default" | "pptx". Any other text counts as "default".
 pub fn normalize_work_mode(mode: &str) -> &'static str {
@@ -571,12 +576,18 @@ impl Projects {
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let prefs = saved.clone();
+        // Prism Slides: its own mode, and its own default folder beside Prism's ("~/Prism" stays Prism's)
+        let slides = crate::is_slides(&app.config().identifier);
+        let mut prefs = saved.clone();
+        if slides {
+            prefs.work_mode = SLIDES_MODE.into();
+        }
+        let folder = if slides { "Prism Slides" } else { "Prism" };
         let root = saved
             .root
             .map(PathBuf::from)
-            .or_else(|| app.path().home_dir().ok().map(|h| h.join("Prism")))
-            .unwrap_or_else(|| PathBuf::from("Prism"));
+            .or_else(|| app.path().home_dir().ok().map(|h| h.join(folder)))
+            .unwrap_or_else(|| PathBuf::from(folder));
         let _ = std::fs::create_dir_all(&root);
         let mut list: Vec<Project> = list;
         // Windows: folders imported earlier were saved as `\\?\C:\…`, which can't take work copies
@@ -592,7 +603,7 @@ impl Projects {
                 }
             }
         }
-        Self { list: Mutex::new(list), file: Mutex::new(file), root: Mutex::new(root), settings, prefs: Mutex::new(prefs) }
+        Self { list: Mutex::new(list), file: Mutex::new(file), root: Mutex::new(root), settings, prefs: Mutex::new(prefs), slides }
     }
 
     /// Ask before closing or quitting while members are at work (the "정말 끌까요?" question).
@@ -638,12 +649,15 @@ impl Projects {
 
     /// The work mode now: "default" or "pptx".
     pub fn work_mode(&self) -> String {
+        if self.slides {
+            return SLIDES_MODE.into();
+        }
         normalize_work_mode(&self.prefs.lock().unwrap().work_mode).to_string()
     }
 
-    /// Save the work mode. Returns whether it changed.
+    /// Save the work mode. Returns whether it changed. Prism Slides stays on "pptx" (nothing changes).
     pub fn set_work_mode(&self, mode: &str) -> bool {
-        let new = normalize_work_mode(mode);
+        let new = if self.slides { SLIDES_MODE } else { normalize_work_mode(mode) };
         let changed = {
             let mut p = self.prefs.lock().unwrap();
             let changed = p.work_mode != new;
