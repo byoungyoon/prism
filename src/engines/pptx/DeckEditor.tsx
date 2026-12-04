@@ -10,6 +10,7 @@ import { EMU_PX, type Box, type Deck, type ShapeClip } from "./model";
 import type { Tool } from "./canvasMath";
 import { actionFor, getKeyStyle, useKeyStyle, type Action } from "./keymap";
 import { ShortcutHelp } from "./ShortcutHelp";
+import { PolishButton, PolishSheet } from "../../deckai/PolishButton";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
@@ -35,6 +36,8 @@ export interface DeckEditorProps {
   flash?: number[];
   /** Prism Slides: who works on which slide (by slide index), shown on the thumbnails */
   owners?: Record<number, string>;
+  /** 이 장 다듬어 줘: sends the polish request to the PPTX tab's AI; without it the button is not shown */
+  onPolishSend?: (text: string) => Promise<void>;
   /** true while the person is dragging or typing on the board (outside changes wait) */
   onBusy?: (busy: boolean) => void;
   /** the file name the PDF is offered under (e.g. "발표자료.pdf") */
@@ -95,7 +98,7 @@ function isField(t: EventTarget | null, key = "", mod = false): boolean {
   return false;
 }
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners }: DeckEditorProps) {
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners, onPolishSend }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -112,6 +115,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const root = useRef<HTMLDivElement>(null);
   const [keyStyle] = useKeyStyle();
   const [help, setHelp] = useState(false);
+  /** 이 장 다듬어 줘 sheet: the slide indexes it is for (null = closed) */
+  const [polish, setPolish] = useState<number[] | null>(null);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -538,6 +543,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           </svg>
           단축키
         </button>
+        {onPolishSend && <PolishButton className={BTN} onClick={() => setPolish([slide])} />}
         {toolbar}
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
           {count ? slide + 1 : 0}/{count}
@@ -564,7 +570,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       <div className="flex min-h-0 flex-1">
         {/* side panels give way before the canvas does (narrow window or ⌘+ app zoom) */}
         <aside className="w-56 min-w-32 shrink overflow-y-auto border-r border-[var(--line)]">
-          <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} />
+          <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} onPolish={onPolishSend ? setPolish : undefined} />
         </aside>
 
         <div className="relative min-w-48 flex-1">
@@ -589,6 +595,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         </aside>
       </div>
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      {polish && onPolishSend && <PolishSheet slides={polish} onSend={onPolishSend} onClose={() => setPolish(null)} />}
       {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
     </div>
   );

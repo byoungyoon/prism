@@ -821,6 +821,7 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
           deck={deck}
           onChange={scheduleSave}
           owners={shownOwners}
+          onPolishSend={(text) => api.sendToDeck(pid, text)}
           overlay={(canvas) => (
             <>
               <RegionMarks canvas={canvas} picks={picks} onRemove={removePick} />
