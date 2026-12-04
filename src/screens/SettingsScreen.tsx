@@ -8,6 +8,7 @@ import { useShallow } from "zustand/react/shallow";
 import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
+import { IS_MAC, usePermSheet } from "../components/PermissionSetup";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -480,6 +481,22 @@ export function SettingsScreen() {
               </span>
             </Card>
           </>
+        )}
+
+        {/* desktop only (also shown in dev previews so scripts/shot.mjs can open it) */}
+        {IS_MAC && (!isRemote || import.meta.env.DEV) && (
+          <Card
+            title="macOS 권한 준비"
+            aside={
+              <button onClick={() => usePermSheet.getState().show()} className="glass-soft min-h-9 rounded-full px-4 text-[13px]">
+                다시 열기
+              </button>
+            }
+          >
+            <span className="text-[12px] leading-relaxed text-ink-2">
+              폴더 접근 · 화면 기록 · 알림 허락을 한 화면에서 다시 받아요. 일하는 도중에 macOS 허락 창이 자꾸 뜨면 여기서 &lsquo;전체 디스크 접근 권한&rsquo;을 켜 주세요.
+            </span>
+          </Card>
         )}
 
         <WorkCopies projectId={project.id} />

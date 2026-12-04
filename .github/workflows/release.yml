@@ -253,6 +253,43 @@ jobs:
           name: engines
           path: public/engines
 
+      # macOS: sign every release with the SAME certificate, so macOS keeps the permissions people
+      # gave (folders, screen recording, keychain) across updates. Without it the app has only an
+      # ad-hoc signature that changes every build, and macOS asks again after each update.
+      # A self-signed certificate is enough for this (no Apple Developer account). Secrets:
+      #   MACOS_CERTIFICATE          base64 of the .p12 (certificate + private key)
+      #   MACOS_CERTIFICATE_PASSWORD the .p12 password
+      #   MACOS_SIGNING_IDENTITY     the certificate's name, e.g. "Prism Self Signed"
+      # Tauri's own APPLE_CERTIFICATE import only accepts Apple-issued names ("Developer ID
+      # Application: …"), so the certificate goes into a keychain here and only
+      # APPLE_SIGNING_IDENTITY is handed to Tauri. No secrets → builds as before (unsigned).
+      - name: Import the macOS signing certificate
+        if: ${{ startsWith(matrix.platform, 'macos') }}
+        env:
+          CERT_B64: ${{ secrets.MACOS_CERTIFICATE }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CERT_B64" ] || [ -z "$IDENTITY" ]; then
+            echo "::warning::No MACOS_CERTIFICATE / MACOS_SIGNING_IDENTITY secret: this build is not signed with a fixed certificate, so macOS will ask for permissions again after updating."
+            exit 0
+          fi
+          keychain="$RUNNER_TEMP/prism-signing.keychain-db"
+          keychain_password=$(openssl rand -hex 16)
+          echo "$CERT_B64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 3600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security import "$RUNNER_TEMP/cert.p12" -k "$keychain" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm -f "$RUNNER_TEMP/cert.p12"
+          # a self-signed certificate shows as "not trusted" here; codesign still signs with it
+          # (checked locally), and the signature's designated requirement pins this certificate.
+          security find-identity -p codesigning "$keychain"
+          echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
+
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
