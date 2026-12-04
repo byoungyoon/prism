@@ -42,6 +42,17 @@ function findPlaywrightDir() {
 const PW_DIR = findPlaywrightDir();
 const { chromium } = createRequire(import.meta.url)(PW_DIR);
 
+/** slides-home 화면용 가짜 최근 폴더 (맨 앞이 없어진 폴더라 자동으로 열지 않는다) */
+const SLIDES_HOME_RECENT = [
+  { path: "/Users/demo/Prism Slides/지난 분기 발표", name: "지난 분기 발표", exists: false },
+  { path: "/Users/demo/Prism Slides/신제품 발표", name: "신제품 발표", exists: true },
+  { path: "/Users/demo/Documents/회사 소개", name: "회사 소개", exists: true },
+];
+const SLIDES_HOME_DOCS = [
+  { name: "발표자료.pptx", path: "/Users/demo/Prism Slides/신제품 발표/발표자료.pptx", kind: "deck", size: 1843200 },
+  { name: "제품 사진.png", path: "/Users/demo/Prism Slides/신제품 발표/제품 사진.png", kind: "material", size: 412000 },
+];
+
 /** 화면 이름 → 앱을 그 화면으로 여는 방법. narrow = 폭 820 이하(휴대폰 탭 구조). */
 const SCREENS = {
   history: "팀 탭의 날짜 칸반 (-s history)",
@@ -84,7 +95,10 @@ const SCREENS = {
   "pptx-region-chat": "PPTX 탭 채팅: 영역 지시를 보낸 말풍선 (지시 글 + '📍영역 2개 (1장)' 칩, 칩을 눌러 펼친 모습; -s pptx)",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역 두 개(①②)를 고르고 지시 한 줄을 적은 모습 (영역 칩은 한 묶음) (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
-  "slides-home": "Prism Slides 앱(slides.html)의 홈 (프로젝트 목록·팀 출근)",
+  "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
+  "slides-team": "Prism Slides 팀 작업 화면 (-s slides-team): 총괄 대화(작업 카드 칩·보고) + 발표 미리보기에서 J1·J2가 각자 다른 장을 맡아 이름표 표시",
+  "slides-ai": "Prism Slides 설정의 'AI 고르기' 카드: 총괄·작업자 AI 고르기 (-s slides-team)",
+  "slides-tabs": "Prism Slides 작업 화면: '+' 메뉴에서 폴더의 자료(사진)를 열어 위쪽 탭이 늘어난 모습 (-s demo)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-keys": "PPTX 탭 단축키 검사: 레이어 목록에서 고른 뒤 ⌘D·Delete·한글 자판 R·? 를 눌러 확인하고 도움말을 띄운 모습 (-s pptx; 실패하면 오류로 끝남)",
@@ -216,6 +230,12 @@ function fakeApi(cmd, args, data) {
   switch (cmd) {
     case "projects_list":
       return data.projects;
+    case "folder_recent_list":
+    case "folder_recent_touch":
+    case "folder_recent_forget":
+      return data.recentFolders ?? [];
+    case "folder_docs_list":
+      return data.folderDocs ?? [];
     case "team_get":
       return data.teams[args.projectId] ?? null;
     case "workspace_root":
@@ -261,6 +281,7 @@ function fakeApi(cmd, args, data) {
     case "lead_file_stamp":
       return data.leadFile && fs.existsSync(path.join(ROOT, data.leadFile)) ? "1" : "missing";
     case "lead_file_bytes":
+      if (args.path && args.path !== "발표자료.pptx") return { b64: fs.readFileSync(path.join(ROOT, "src-tauri/icons/prism-1024.png")).toString("base64"), stamp: "1" }; // 참고 자료(사진) 탭용 그림
       return { b64: fs.readFileSync(path.join(ROOT, data.leadFile)).toString("base64"), stamp: "1" };
     case "task_diff":
       return `@@ -1,2 +1,2 @@\n-  font-size: 13px;\n+  font-size: 15px;\n   line-height: 1.5;`;
@@ -624,11 +645,12 @@ async function openScreen(page, screen, o, data) {
       const app = window.__app;
       const set = { dark, critters: true, error: null, dashboardOpen: screen === "dashboard" || screen === "draft" };
       if (screen === "home" || screen === "slides-home") set.view = { name: "home" };
+      else if (screen === "slides-tabs") Object.assign(set, { view: { name: "main" }, projectId: focus });
       else if (screen === "agent") {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
         if (a) Object.assign(set, { view: { name: "agent", id: a.id }, projectId: focus });
-      } else if (screen === "settings" || screen === "keys-settings" || screen.startsWith("perms")) Object.assign(set, { view: { name: "settings" }, projectId: focus });
+      } else if (screen === "settings" || screen === "slides-ai" || screen === "keys-settings" || screen.startsWith("perms")) Object.assign(set, { view: { name: "settings" }, projectId: focus });
       else Object.assign(set, { view: { name: "main" }, projectId: focus ?? app.getState().projectId });
       app.setState(set);
       if (screen === "edit" && edit) window.__openEdit(edit.projectId, edit.taskId, edit.path);
@@ -642,6 +664,25 @@ async function openScreen(page, screen, o, data) {
     if (screen === "chat") await phoneTab("총괄").click();
   }
   if (screen === "slides") await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
+  if (screen === "slides-home") await page.getByRole("heading", { name: "어느 작업 폴더에서 일할까요?" }).waitFor({ timeout: 5000 });
+  if (screen === "slides-team") {
+    // 팀 작업 화면: 발표 자료가 뜬 뒤, 작업자 J1(1~2장)·J2(3장)의 편집 흔적(가짜 커서)을 보낸다
+    await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
+    await page.waitForFunction(() => typeof window.__demoCursorEvent === "function");
+    await page.evaluate(() => {
+      const projectId = window.__app.getState().projectId;
+      const ev = (agentId, name, input, tool) => ({ projectId, agentId, name, phase: "start", call: { engine: "deckcraft", tool, input } });
+      window.__demoCursorEvent(ev("j1", "J1", { index: 1, id: 3, text: "편집 중" }, "shape.setText"));
+      window.__demoCursorEvent(ev("j2", "J2", { index: 2, id: 4, fill: "#F5B301" }, "shape.set"));
+    });
+    await page.waitForTimeout(900);
+  }
+  if (screen === "slides-ai") await page.getByText("AI 고르기", { exact: true }).first().waitFor({ timeout: 10000 });
+  if (screen === "slides-tabs") {
+    await page.getByRole("button", { name: "+", exact: true }).click();
+    await page.getByRole("menuitem", { name: /제품 사진/ }).click();
+    await page.getByRole("tab", { name: /제품 사진/ }).waitFor({ timeout: 5000 });
+  }
   if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
@@ -911,7 +952,9 @@ async function capture(browser, base, o, data, log) {
       // 실제 백엔드처럼 Err는 400과 한국어 문장으로 돌려준다 (transport.call이 Error로 바꾼다)
       try {
         const shown = { ...data, install: INSTALL_ISSUES[screen] };
-        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fakeApi(cmd, args, cmd === "install_check" ? shown : data) ?? null) });
+        // Prism Slides 첫 화면: 최근 폴더 목록 (하나는 옮겨져서 없는 폴더)
+        const src = screen === "slides-home" ? { ...data, recentFolders: SLIDES_HOME_RECENT, folderDocs: SLIDES_HOME_DOCS } : screen === "slides-tabs" ? { ...data, folderDocs: SLIDES_HOME_DOCS } : cmd === "install_check" ? shown : data;
+        route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fakeApi(cmd, args, src) ?? null) });
       } catch (e) {
         route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify(e.message) });
       }
@@ -922,7 +965,7 @@ async function capture(browser, base, o, data, log) {
       await page.addInitScript(PERF_INIT);
       await page.routeWebSocket(/\/api\/events/, (w) => (ws = w));
     }
-    await page.goto(screen === "slides" || screen === "slides-home" ? `${base}slides.html` : base, { waitUntil: "domcontentloaded" });
+    await page.goto(screen.startsWith("slides") ? `${base}slides.html` : base, { waitUntil: "domcontentloaded" });
     // 팀 목록이 가짜 데이터로 채워질 때까지 기다린다 (앱이 시작하면서 불러온다)
     await page.waitForFunction((n) => !!window.__app && Object.keys(window.__app.getState().teams).length >= n, Object.keys(data.teams).length, { timeout: 30000 });
     // 새 창을 여는 화면은 그 창을 돌려준다: 그 창을 찍는다

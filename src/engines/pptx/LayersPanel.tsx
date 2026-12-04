@@ -18,9 +18,11 @@ interface Props {
   onChange(): void;
   /** slides whose content changed from outside (a reload): highlighted for a moment */
   flash?: number[];
+  /** who is working on a slide now (Prism Slides: a worker's name, by slide index) */
+  owners?: Record<number, string>;
 }
 
-export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, flash = [] }: Props) {
+export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, flash = [], owners = {} }: Props) {
   const slides = deck.slides();
   const slide = slides[cur];
   const [msg, setMsg] = useState("");
@@ -94,7 +96,14 @@ export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, f
                   onClick={() => onPickSlide(i)}
                   className={`flex w-full flex-col gap-1 rounded-md p-1.5 text-left ${i === cur ? "bg-[var(--chip)]" : "hover:bg-[var(--chip)]"} ${flash.includes(i) ? "ring-2 ring-[var(--amber)]" : ""}`}
                 >
-                  <span className="text-[11px] text-[var(--done)]">{i + 1}</span>
+                  <span className="flex items-center justify-between gap-1 text-[11px] text-[var(--done)]">
+                    {i + 1}
+                    {owners[i] && (
+                      <span className="rounded-full bg-[var(--amber)] px-1.5 text-[10.5px] font-semibold text-[#2B2520]" aria-label={`${owners[i]}이 작업 중`}>
+                        {owners[i]} 작업
+                      </span>
+                    )}
+                  </span>
                   <span
                     className="relative block overflow-hidden bg-white shadow-sm"
                     style={{ width: thumbW, height: s.height * k }}

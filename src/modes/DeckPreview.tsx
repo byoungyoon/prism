@@ -16,11 +16,13 @@ import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
 import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
 import { fromBase64, toBase64 } from "../engines/bytes";
+import { assignedOwners } from "../engines/pptx/owners";
 import { DeckDrafting, DeckStarter } from "./DeckStarter";
 import { regionNote } from "./deckRegionNote";
 import { addKind, planMerge, retryDelay, sameSnap, snapshot, type MergeOp, type Snap } from "../engines/pptx/sync";
 
-const MAIN_FILE = "발표자료.pptx";
+/** the deck a work folder opens first (Prism Slides tabs can open others) */
+export const DEFAULT_DECK_FILE = "발표자료.pptx";
 const TICK_MS = 1500;
 const RETRY_MS = 1500;
 const NOTICE_MS = 6000;
@@ -44,7 +46,7 @@ const viewKey = (v: { panX: number; panY: number; zoom: number }) => {
 
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
 
-type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
+export type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
 
 /** the file's ops applied to a deck (the merge of the person's edits over the file's version) */
 function applyOps(deck: Deck, ops: MergeOp[]) {
@@ -188,16 +190,22 @@ function RegionMarks({ canvas, picks, onRemove }: { canvas: CanvasApi; picks: Pi
   );
 }
 
-export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
+export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveState }: { hidden?: boolean; file?: string; onSaveState?: (state: SaveState) => void }) {
+  const MAIN_FILE = file; // the file this preview edits (a Prism Slides tab; the main file by default)
   const pid = useApp((s) => s.projectId);
+  const teamAgents = useApp((s) => (s.projectId ? s.teams[s.projectId]?.agents : undefined));
+  const teamTasks = useApp((s) => (s.projectId ? s.teams[s.projectId]?.tasks : undefined));
   const setError = useApp((s) => s.setError);
   const [deck, setDeck] = useState<Deck | null>(null);
   const [status, setStatus] = useState<"loading" | "empty" | "ready">("loading");
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  useEffect(() => onSaveState?.(saveState), [saveState]);
   const [notice, setNotice] = useState("");
   /** a leftover draft from a save that never finished, waiting for the person's choice */
   const [draftOffer, setDraftOffer] = useState<string | null>(null);
   const [flash, setFlash] = useState<number[]>([]);
+  /** Prism Slides: the worker name working on each slide (0-based index) */
+  const [owners, setOwners] = useState<Record<number, string>>({});
   const [history, setHistory] = useState<DeckHistory | null>(null);
   const [region, setRegion] = useState(false);
   const [picks, setPicks] = useState<Pick[]>([]);
@@ -565,6 +573,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     draftChecked.current = false;
     holdSave.current = false;
     setDraftOffer(null);
+    setOwners({});
     setSaveState("idle");
     setDeck(null);
     setHistory(null);
@@ -795,6 +804,9 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     </>
   );
 
+  // who works on which slide: the running cards' slide numbers, and the cursors the people see live
+  const shownOwners = { ...assignedOwners(teamAgents, teamTasks), ...owners };
+
   const body = (() => {
     if (!pid) return <Center text="팀이 있으면 여기에 발표 자료가 보여요" />;
     // no file yet: the 시작 도우미, or the progress of the draft it asked for
@@ -808,10 +820,30 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         <DeckEditor
           deck={deck}
           onChange={scheduleSave}
+          owners={shownOwners}
           overlay={(canvas) => (
             <>
               <RegionMarks canvas={canvas} picks={picks} onRemove={removePick} />
-              <AgentCursors projectId={pid} version={viewKey(canvas.viewport)} resolve={(call) => resolveCall(canvas, call)} />
+              <AgentCursors
+                projectId={pid}
+                version={viewKey(canvas.viewport)}
+                resolve={(call) => resolveCall(canvas, call)}
+                onTouch={(name, slide) => setOwners((o) => (o[slide] === name ? o : { ...o, [slide]: name }))}
+              />
+              {/* the name tag on each slide someone is working on (Prism Slides) */}
+              {Object.entries(shownOwners).map(([i, name]) => {
+                const r = canvas.boxToScreen(Number(i), null);
+                if (!r) return null;
+                return (
+                  <span
+                    key={i}
+                    className="absolute whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-[#2B2520]"
+                    style={{ left: r.left + 8, top: r.top + 8, background: "var(--amber)" }}
+                  >
+                    {name} 작업 중 · {Number(i) + 1}장
+                  </span>
+                );
+              })}
             </>
           )}
           onRegionSelect={onRegionSelect}

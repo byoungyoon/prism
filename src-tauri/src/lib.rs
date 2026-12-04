@@ -9,6 +9,7 @@ mod fonts;
 mod install;
 mod launch;
 mod lead_watch;
+mod folders;
 mod perms;
 mod projects;
 mod prompts;
@@ -314,6 +315,7 @@ pub fn run() {
             projects::prefs_set_auto_resume,
             projects::prefs_set_confirm_quit,
             projects::prefs_set_auto_allow_safe,
+            projects::prefs_set_slides_ai,
             projects::prefs_clear_restart,
             alerts::team_alert,
             alerts::prefs_set_alert,
@@ -341,6 +343,10 @@ pub fn run() {
             projects::project_set_knowledge,
             projects::project_import,
             projects::project_forget,
+            folders::folder_recent_list,
+            folders::folder_recent_touch,
+            folders::folder_recent_forget,
+            folders::folder_docs_list,
             projects::knowledge_get,
             projects::knowledge_set,
             projects::worktrees_list,

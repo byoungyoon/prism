@@ -11,7 +11,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, type EngineCall, type EngineCursorEvent } from "../lib/api";
 import { useApp } from "../store";
 import { colorOf, useReducedMotion } from "../components/critters";
-import { describeCall, type Box, type Spot } from "./locate";
+import { deckSlide, describeCall, type Box, type Spot } from "./locate";
 
 export interface AgentCursorsProps {
   projectId: string;
@@ -19,6 +19,8 @@ export interface AgentCursorsProps {
   resolve: (call: EngineCall) => Box | null;
   /** bumps when the canvas zooms or pans: positions are worked out again */
   version?: number;
+  /** a member started a call on a slide (deckcraft): its name and the slide (0-based) */
+  onTouch?: (name: string, slide: number) => void;
 }
 
 /** the outline stays this long after a call ends */
@@ -277,7 +279,7 @@ const KEYFRAMES = `
 @keyframes agentcur-blink { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }
 `;
 
-export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsProps) {
+export function AgentCursors({ projectId, resolve, version = 0, onTouch }: AgentCursorsProps) {
   const reduce = useReducedMotion();
   const agents = useApp((s) => s.teams[projectId]?.agents);
   const runners = useRef(new Map<string, Runner>());
@@ -307,9 +309,18 @@ export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsPr
     if (raf.current == null) raf.current = requestAnimationFrame(tick);
   }, [tick]);
 
+  const onTouchRef = useRef(onTouch);
+  useEffect(() => {
+    onTouchRef.current = onTouch;
+  });
+
   const onEvent = useCallback(
     (e: EngineCursorEvent) => {
       if (e.projectId !== projectId) return;
+      if (e.phase === "start") {
+        const slide = deckSlide([e.call]);
+        if (slide != null) onTouchRef.current?.(e.name, slide);
+      }
       let r = runners.current.get(e.agentId);
       if (!r) {
         const t = performance.now();
