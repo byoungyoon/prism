@@ -7,7 +7,7 @@ import { DeckCanvas, type Editing, type CanvasApi, type CanvasHandle } from "./D
 import { LayersPanel } from "./LayersPanel";
 import { PropsPanel } from "./PropsPanel";
 import { EMU_PX, type Box, type Deck, type ShapeClip } from "./model";
-import type { Tool } from "./canvasMath";
+import { unionBox, type Tool } from "./canvasMath";
 import { actionFor, getKeyStyle, useKeyStyle, type Action } from "./keymap";
 import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
@@ -78,6 +78,8 @@ const nextSize = (pt: number, step: 1 | -1) =>
 let clip: ShapeClip | null = null;
 /** how many times the same copy was pasted on its own slide (each lands a step lower-right) */
 let pastes = 0;
+/** where the pointer was at the last paste on the board (pasting again there steps lower-right) */
+let pasteSpot: { slide: number; x: number; y: number } | null = null;
 
 /** a key in a field (or a button's Enter/Space) is the field's own, never a board shortcut */
 /** inputs that take no typing: they only want arrows / space / letters, so ⌘ shortcuts still go to the board */
@@ -358,11 +360,28 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     };
     const pasteShapes = () => {
       if (!clip) return;
-      const s = selRef.current.slide;
-      pastes += 1;
-      const nudge = clip.from === deck.slidePaths()[s] ? 190500 * pastes : 0;
+      // the pointer over a slide or its work area (작업대): the copies are centred there, as in Figma
+      const spot = canvas.current?.pointerSpot() ?? null;
+      const s = spot ? spot.slide : selRef.current.slide;
+      const same = !!spot && !!pasteSpot && pasteSpot.slide === spot.slide && Math.hypot(pasteSpot.x - spot.x, pasteSpot.y - spot.y) < EMU_PX * 4;
+      pastes = spot && !same ? 0 : pastes + 1;
+      pasteSpot = spot;
+      const nudge = spot ? 0 : clip.from === deck.slidePaths()[s] ? 190500 * pastes : 0;
       try {
-        const next = deck.pasteShapes(s, clip, nudge);
+        let next: number[] = [];
+        const c = clip;
+        deck.batch(() => {
+          next = deck.pasteShapes(s, c, nudge);
+          if (!spot) return;
+          const made = deck.slides()[s]?.shapes.filter((x) => next.includes(x.id)) ?? [];
+          const u = unionBox(made);
+          if (!u) return;
+          const step = 190500 * pastes;
+          const dx = Math.round(spot.x - (u.x + u.w / 2) + step);
+          const dy = Math.round(spot.y - (u.y + u.h / 2) + step);
+          for (const m of made) deck.setBox(s, m.id, { x: m.x + dx, y: m.y + dy, w: m.w, h: m.h });
+        });
+        if (s !== selRef.current.slide) setCur(s);
         setSel(next);
         setTool("select");
         changed();

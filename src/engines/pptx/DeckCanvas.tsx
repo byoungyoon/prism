@@ -38,6 +38,7 @@ import {
   snapTol,
   unionBox,
   workArea,
+  WORK,
   zoneAt,
   zoomAt,
   type Frame,
@@ -74,6 +75,8 @@ export interface CanvasHandle {
   zoomTo(zoom: number): void;
   /** puts pictures in the middle of the current slide (the 사진 button) */
   insertPictures(files: File[]): Promise<void>;
+  /** where the pointer is: a slide and a point on it or its work area (slide EMU), or null off the slides */
+  pointerSpot(): { slide: number; x: number; y: number } | null;
 }
 
 export interface DeckCanvasProps {
@@ -179,6 +182,11 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
         const at = pointerRef.current;
         const f = at && zoneAt(framesRef.current, at.x, at.y);
         return f ? insertRef.current(files, f.index, { x: at.x - f.x, y: at.y - f.y }) : insertRef.current(files, selectionRef.current.slide);
+      },
+      pointerSpot: () => {
+        const at = pointerRef.current;
+        const f = at && zoneAt(framesRef.current, at.x, at.y);
+        return f ? { slide: f.index, x: at.x - f.x, y: at.y - f.y } : null;
       },
     }),
     // frames are rebuilt each render; the size is what matters
@@ -441,7 +449,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
           if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
           else dx = 0;
         }
-        const moving = { x: union.x + dx - f.x, y: union.y + dy - f.y, w: union.w, h: union.h };
+        const moving = { x: union.x + dx, y: union.y + dy, w: union.w, h: union.h };
         const snap = snapMove(moving, others, slide, snapTol(viewRef.current));
         const moved = prev.moved || movedEnough(ev, e);
         return { ...prev, moved, delta: { x: dx + snap.dx, y: dy + snap.dy }, guides: moved ? snap.guides : [] };
@@ -571,10 +579,17 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
               )}
             </div>
             {outside && (
-              <div className="pointer-events-none absolute" style={{ ...rectStyle(r), opacity: 0.42 }} data-workarea={f.index}>
-                {/* same 100%-then-scale layout as the slide itself, so the faded copy breaks lines identically */}
-                <div className="absolute top-0 left-0 origin-top-left" style={{ width: f.w / EMU_PX, height: f.h / EMU_PX, transform: `scale(${view.zoom})` }}>
-                  <SlideView slide={sl} scale={1 / EMU_PX} ghost={g} editing={editing?.slide === f.index ? editing.id : null} bare />
+              <div className="pointer-events-none absolute" style={{ ...rectStyle(wa), opacity: 0.42 }} data-workarea={f.index}>
+                {/* same 100%-then-scale layout as the slide itself, so the faded copy breaks lines identically.
+                    The layer spans the whole work area and the slide sits inside it: WebKit (the Mac app)
+                    clips what lies left of or above a scaled layer, so nothing here is at a negative spot */}
+                <div
+                  className="absolute top-0 left-0 origin-top-left"
+                  style={{ width: (f.w * (1 + 2 * WORK)) / EMU_PX, height: (f.h * (1 + 2 * WORK)) / EMU_PX, transform: `scale(${view.zoom})` }}
+                >
+                  <div className="absolute" style={{ left: (f.w * WORK) / EMU_PX, top: (f.h * WORK) / EMU_PX, width: f.w / EMU_PX, height: f.h / EMU_PX }}>
+                    <SlideView slide={sl} scale={1 / EMU_PX} ghost={g} editing={editing?.slide === f.index ? editing.id : null} bare />
+                  </div>
                 </div>
               </div>
             )}
@@ -763,6 +778,14 @@ function TextEditor({
 }) {
   const [v, setV] = useState(initial);
   const finished = useRef(false);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  // the caret starts after the text (WebKit would put it in front), so typing adds to the end
+  useEffect(() => {
+    const el = ta.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
   const finish = (text: string) => {
     if (finished.current) return;
     finished.current = true;
@@ -770,6 +793,7 @@ function TextEditor({
   };
   return (
     <textarea
+      ref={ta}
       autoFocus
       value={v}
       spellCheck={false}
