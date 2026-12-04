@@ -70,6 +70,7 @@ interface Piece {
   px: number;
   color: string;
   underline: boolean;
+  strike: boolean;
   w: number;
 }
 interface Line {
@@ -80,6 +81,8 @@ interface Line {
   px: number;
   indent: number;
   align: string;
+  /** extra room above the letters from line spacing (px) */
+  lead: number;
 }
 
 /** paragraphs laid into lines inside maxW: breaks at spaces (keep-all), and inside a word only when
@@ -90,8 +93,13 @@ function layoutParas(ctx: Ctx, paras: Shape["paras"], k: (n: number) => number, 
     const indent = p.level ? k(p.level * 457200) : 0;
     const width = Math.max(1, maxW - indent);
     const firstPx = Math.max(1, k((p.runs[0]?.size ?? 18) * EMU_PT));
-    const minH = firstPx * 1.2;
-    const mk = (): Line => ({ pieces: [], w: 0, h: minH, px: firstPx, indent, align: p.align });
+    // line spacing: a multiple of single (1.2 × the letters) or a fixed height in points
+    const mult = p.lineSpacing && p.lineSpacing > 0 ? p.lineSpacing : 1;
+    const fixed = p.lineSpacingPt ? Math.max(1, k(p.lineSpacingPt * EMU_PT)) : 0;
+    const heightOf = (px: number) => (fixed ? Math.max(fixed, 1) : px * 1.2 * mult);
+    const minH = heightOf(firstPx);
+    const leadOf = (px: number, h: number) => Math.max(0, h - px * 1.2);
+    const mk = (): Line => ({ pieces: [], w: 0, h: minH, px: firstPx, indent, align: p.align, lead: leadOf(firstPx, minH) });
     let line = mk();
     const close = () => {
       // trailing spaces don't count for the width (so centring stays true)
@@ -122,12 +130,13 @@ function layoutParas(ctx: Ctx, paras: Shape["paras"], k: (n: number) => number, 
       line.pieces.push(pc);
       line.w += pc.w;
       line.px = line.pieces.length === 1 ? pc.px : Math.max(line.px, pc.px);
-      line.h = Math.max(minH, line.px * 1.2);
+      line.h = fixed ? minH : Math.max(minH, heightOf(line.px));
+      line.lead = leadOf(line.px, line.h);
     };
     const runs = p.runs.slice();
     if (p.bullet && runs.some((r) => r.text)) {
       const r0 = runs[0];
-      runs.unshift({ ...r0, text: `${p.bullet} `, bold: false, italic: false, underline: false, font: r0.font });
+      runs.unshift({ ...r0, text: `${p.bullet} `, bold: false, italic: false, underline: false, strike: false, font: r0.font });
     }
     for (const r of runs) {
       const px = Math.max(1, k(r.size * EMU_PT));
@@ -138,7 +147,7 @@ function layoutParas(ctx: Ctx, paras: Shape["paras"], k: (n: number) => number, 
           lines.push(line);
           line = mk();
         }
-        for (const tok of part.split(/(\s+)/)) if (tok) place({ text: tok, font, px, color: r.color, underline: r.underline });
+        for (const tok of part.split(/(\s+)/)) if (tok) place({ text: tok, font, px, color: r.color, underline: r.underline, strike: !!r.strike });
       });
     }
     // keep a line even when the paragraph is empty (it still takes its height)
@@ -162,11 +171,12 @@ function drawLines(ctx: Ctx, lines: Line[], box: { x: number; y: number; w: numb
       // CSS line-height 1.2: the letters sit in the middle of the line box, all on one baseline
       const lineAsc = (l.px / pc.px) * asc;
       const lineDesc = (l.px / pc.px) * desc;
-      const base = y + (l.h - (lineAsc + lineDesc)) / 2 + lineAsc;
+      const base = y + l.lead + (l.h - l.lead - (lineAsc + lineDesc)) / 2 + lineAsc;
       ctx.fillStyle = "#000";
       ctx.fillStyle = pc.color;
       ctx.fillText(pc.text, x, base);
       if (pc.underline) ctx.fillRect(x, base + pc.px * 0.1, pc.w, Math.max(1, pc.px / 14));
+      if (pc.strike) ctx.fillRect(x, base - pc.px * 0.3, pc.w, Math.max(1, pc.px / 14));
       x += pc.w;
     }
     y += l.h;

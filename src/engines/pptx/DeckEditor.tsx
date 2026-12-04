@@ -15,6 +15,7 @@ import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
 import { ArrangeMenu } from "./ArrangeMenu";
 import { ShapeGallery } from "./ShapeGallery";
+import { setTextFormat } from "./textFormat";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -301,6 +302,12 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         deck.batch(() => {
           for (const s of textable) deck.setTextStyle(slide, s.id, { [k]: on });
         });
+        changed();
+        return true;
+      }
+      case "underline": {
+        if (!textable.length) return true;
+        setTextFormat(deck, slide, textable.map((s) => s.id), { underline: !textable[0].paras.some((p) => p.runs.some((r) => r.underline)) });
         changed();
         return true;
       }

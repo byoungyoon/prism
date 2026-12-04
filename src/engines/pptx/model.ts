@@ -9,6 +9,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import { readTransition, type Transition } from "./slideStyle.ts";
 import { presetLabel } from "./presetShapes.ts";
+import { autoNumLabel } from "./textFormat.ts";
 
 export const EMU_PX = 9525;
 export const EMU_PT = 12700;
@@ -37,6 +38,8 @@ export interface Run {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  /** a:rPr strike (textFormat.ts) */
+  strike?: boolean;
   font: string;
 }
 
@@ -45,6 +48,12 @@ export interface Para {
   align: "l" | "ctr" | "r" | "just";
   level: number;
   bullet: string | null;
+  /** the bullet is a number (a:buAutoNum) */
+  numbered?: boolean;
+  /** a:lnSpc as a multiple of single spacing (1 = single) */
+  lineSpacing?: number;
+  /** a:lnSpc in points (spcPts), when given that way */
+  lineSpacingPt?: number;
 }
 
 export interface Box {
@@ -1305,6 +1314,8 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
   const masterStyle = kid(txStyles, base.placeholder ? (isTitle ? "titleStyle" : ["body", "obj", "subTitle"].includes(base.placeholder) ? "bodyStyle" : "otherStyle") : "otherStyle");
   const lstStyles = [kid(body, "lstStyle"), ...chain.map((x) => path(x, "txBody", "lstStyle")), masterStyle].filter((x): x is Element => !!x);
   const fontColor = c.deck._color(kid(style, "fontRef"), c.th);
+  /** a:buAutoNum counters per level: the next number and the type it counts */
+  const nums: { n: number; type: string }[] = [];
   base.paras = kids(body, "p").map((p) => {
     const pPr = kid(p, "pPr");
     const level = numAttr(pPr, "lvl") ?? 0;
@@ -1317,7 +1328,22 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
       return undefined;
     };
     const algn = pick((e) => e.getAttribute("algn"));
-    const bullet = pick((e) => (kid(e, "buNone") ? "" : kid(e, "buChar")?.getAttribute("char") ?? (kid(e, "buAutoNum") ? "•" : null)));
+    const bu = [pPr, ...lvls].map((e) => kids(e).find((k) => ["buNone", "buChar", "buAutoNum", "buBlip"].includes(k.localName))).find((x) => !!x);
+    let bullet: string | null = bu?.localName === "buChar" ? bu.getAttribute("char") : bu?.localName === "buBlip" ? "•" : null;
+    const hasText = kids(p).some((k) => (k.localName === "r" || k.localName === "fld") && kid(k, "t")?.textContent);
+    if (bu?.localName === "buAutoNum" && hasText) {
+      const type = bu.getAttribute("type") ?? "arabicPeriod";
+      const prev = nums[level];
+      const n = prev && prev.type === type ? prev.n : numAttr(bu, "startAt") ?? 1;
+      bullet = autoNumLabel(type, n);
+      nums[level] = { n: n + 1, type };
+      nums.length = level + 1;
+    } else if (hasText) nums.length = level;
+    const lnSpc = [pPr, ...lvls].map((e) => kid(e, "lnSpc")).find((x) => !!x);
+    // spcPct is 1/1000 % ("150000"), or "150%" in files written the strict way
+    const pctVal = kid(lnSpc, "spcPct")?.getAttribute("val");
+    const lnPct = pctVal ? (pctVal.endsWith("%") ? parseFloat(pctVal) * 1000 : Number(pctVal)) || undefined : undefined;
+    const lnPts = numAttr(kid(lnSpc, "spcPts"), "val");
     const defs = lvls.map((l) => kid(l, "defRPr")).filter((x): x is Element => !!x);
     const runEls = kids(p).filter((k) => k.localName === "r" || k.localName === "fld" || k.localName === "br");
     const endPr = kid(p, "endParaRPr");
@@ -1344,12 +1370,21 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
         bold: get((e) => e.getAttribute("b")) === "1" || (get((e) => e.getAttribute("b")) == null && false),
         italic: get((e) => e.getAttribute("i")) === "1",
         underline: (get((e) => e.getAttribute("u")) ?? "none") !== "none",
+        strike: (get((e) => e.getAttribute("strike")) ?? "noStrike") !== "noStrike",
         font: font ? `${font}, ${FALLBACK_FONTS}` : FALLBACK_FONTS,
       };
     };
     const runs = runEls.map((r) => runOf(kid(r, "rPr"), r.localName === "br" ? "\n" : kid(r, "t")?.textContent ?? ""));
     if (!runs.length) runs.push(runOf(endPr, ""));
-    return { runs, align: (["l", "ctr", "r", "just"].includes(algn ?? "") ? algn : "l") as Para["align"], level, bullet: bullet || null };
+    return {
+      runs,
+      align: (["l", "ctr", "r", "just"].includes(algn ?? "") ? algn : "l") as Para["align"],
+      level,
+      bullet: bullet || null,
+      numbered: bu?.localName === "buAutoNum",
+      lineSpacing: lnPct != null ? lnPct / 100000 : 1,
+      lineSpacingPt: lnPts != null ? lnPts / 100 : undefined,
+    };
   });
   base.text = kids(body, "p").map(plainOfPara).join("\n");
   const isText = !!body && (kid(kid(el, "nvSpPr"), "cNvSpPr")?.getAttribute("txBox") === "1" || (!!base.placeholder && base.fill == null) || (base.fill == null && !base.line));
