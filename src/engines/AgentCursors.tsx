@@ -7,7 +7,7 @@ import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { api, type EngineCall, type EngineCursorEvent } from "../lib/api";
 import { useApp } from "../store";
 import { colorOf, useReducedMotion } from "../components/critters";
-import { describeCall, type Box, type Spot } from "./locate";
+import { deckSlide, describeCall, type Box, type Spot } from "./locate";
 
 export interface AgentCursorsProps {
   projectId: string;
@@ -15,6 +15,8 @@ export interface AgentCursorsProps {
   resolve: (call: EngineCall) => Box | null;
   /** bumps when the canvas zooms or pans: positions are worked out again */
   version?: number;
+  /** a member started a call on a slide (deckcraft): its name and the slide (0-based) */
+  onTouch?: (name: string, slide: number) => void;
 }
 
 /** the outline stays this long after a call ends */
@@ -52,7 +54,7 @@ export function __demoCursorEvent(e: EngineCursorEvent) {
 }
 if (import.meta.env.DEV) (window as unknown as { __demoCursorEvent?: typeof __demoCursorEvent }).__demoCursorEvent = __demoCursorEvent;
 
-export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsProps) {
+export function AgentCursors({ projectId, resolve, version = 0, onTouch }: AgentCursorsProps) {
   const reduce = useReducedMotion();
   const agents = useApp((s) => s.teams[projectId]?.agents);
   const [cards, setCards] = useState<Record<string, Card>>({});
@@ -66,11 +68,20 @@ export function AgentCursors({ projectId, resolve, version = 0 }: AgentCursorsPr
 
   const timers = useRef(new Map<string, number>());
 
+  const onTouchRef = useRef(onTouch);
+  useEffect(() => {
+    onTouchRef.current = onTouch;
+  });
+
   const onEvent = useCallback(
     (e: EngineCursorEvent) => {
       if (e.projectId !== projectId) return;
       const id = e.agentId;
       const box = resolveRef.current(e.call);
+      if (e.phase === "start") {
+        const slide = deckSlide([e.call]);
+        if (slide != null) onTouchRef.current?.(e.name, slide);
+      }
       const prevTimer = timers.current.get(id);
       if (prevTimer != null) {
         window.clearTimeout(prevTimer);

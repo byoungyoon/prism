@@ -1,8 +1,9 @@
-// The PPTX work mode: one AI and no team. The 총괄 chat of the current project on the left (team
+// The PPTX work mode: one AI and no team (Prism Slides: a 총괄 with workers, see SLIDES). The 총괄 chat of the current project on the left (team
 // parts hidden: no report cards, card chips, team controls), the deck preview on the right. On a
 // phone the two sit in tabs (총괄 · 미리보기).
 import { useState } from "react";
 import { useApp } from "../store";
+import { SLIDES } from "../lib/variant";
 import { LeadChat } from "../components/LeadChat";
 import { DeckPreview } from "./DeckPreview";
 import { useNarrow } from "./useNarrow";
@@ -21,7 +22,7 @@ export function PptxMode() {
   if (!narrow) {
     return (
       <div className="relative flex min-h-0 flex-auto gap-3 p-3">
-        {left && <LeadChat pptx />}
+        {left && <LeadChat pptx={!SLIDES} />}
         <DeckPreview />
       </div>
     );
@@ -48,7 +49,7 @@ export function PptxMode() {
       </div>
       {/* both stay mounted: the chat's draft and the preview's loaded deck survive a tab switch */}
       <div className={`${tab === "chat" ? "flex" : "hidden"} min-h-0 min-w-0 flex-auto flex-col [&>section]:max-w-none [&>section]:min-w-0 [&>section]:flex-auto`}>
-        <LeadChat pptx />
+        <LeadChat pptx={!SLIDES} />
       </div>
       <DeckPreview hidden={tab !== "preview"} />
     </div>

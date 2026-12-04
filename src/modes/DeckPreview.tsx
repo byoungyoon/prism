@@ -131,6 +131,8 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   /** a leftover draft from a save that never finished, waiting for the person's choice */
   const [draftOffer, setDraftOffer] = useState<string | null>(null);
   const [flash, setFlash] = useState<number[]>([]);
+  /** Prism Slides: the worker name working on each slide (0-based index) */
+  const [owners, setOwners] = useState<Record<number, string>>({});
   const [history, setHistory] = useState<DeckHistory | null>(null);
   const [region, setRegion] = useState(false);
   const [pick, setPick] = useState<Pick | null>(null);
@@ -496,6 +498,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     draftChecked.current = false;
     holdSave.current = false;
     setDraftOffer(null);
+    setOwners({});
     setSaveState("idle");
     setDeck(null);
     setHistory(null);
@@ -755,8 +758,14 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         <DeckEditor
           deck={deck}
           onChange={scheduleSave}
+          owners={owners}
           overlay={(canvas) => (
-            <AgentCursors projectId={pid} version={viewKey(canvas.viewport)} resolve={(call) => resolveCall(canvas, call)} />
+            <AgentCursors
+              projectId={pid}
+              version={viewKey(canvas.viewport)}
+              resolve={(call) => resolveCall(canvas, call)}
+              onTouch={(name, slide) => setOwners((o) => (o[slide] === name ? o : { ...o, [slide]: name }))}
+            />
           )}
           onRegionSelect={onRegionSelect}
           regionMode={region}

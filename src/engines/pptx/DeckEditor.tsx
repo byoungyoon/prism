@@ -26,6 +26,8 @@ export interface DeckEditorProps {
   toolbar?: ReactNode;
   /** slides whose content changed from outside: highlighted in the layers list */
   flash?: number[];
+  /** Prism Slides: who works on which slide (by slide index), shown on the thumbnails */
+  owners?: Record<number, string>;
   /** true while the person is dragging or typing on the board (outside changes wait) */
   onBusy?: (busy: boolean) => void;
   /** the file name the PDF is offered under (e.g. "발표자료.pdf") */
@@ -55,7 +57,7 @@ const TOOLS: { tool: Tool; label: string; key: string }[] = [
   { tool: "ellipse", label: "타원", key: "O" },
 ];
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError }: DeckEditorProps) {
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -196,7 +198,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
 
       <div className="flex min-h-0 flex-1">
         <aside className="w-56 shrink-0 overflow-y-auto border-r border-[var(--line)]">
-          <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} />
+          <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} />
         </aside>
 
         <div className="relative min-w-0 flex-1">

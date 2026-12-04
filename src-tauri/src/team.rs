@@ -4025,6 +4025,7 @@ impl TeamManager {
             workspace,
             workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
             run: &team.run,
+            slides: self.app.try_state::<Projects>().is_some_and(|p| p.is_slides()),
         });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh

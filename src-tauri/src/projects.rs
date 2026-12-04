@@ -647,6 +647,11 @@ impl Projects {
         self.prefs.lock().unwrap().auto_allow_safe
     }
 
+    /// Whether this is Prism Slides (its team works on decks; Prism's own PPTX tab is not).
+    pub fn is_slides(&self) -> bool {
+        self.slides
+    }
+
     /// The work mode now: "default" or "pptx".
     pub fn work_mode(&self) -> String {
         if self.slides {

@@ -15,6 +15,8 @@ pub struct Scope<'a> {
     /// where the workers' folders are: 총괄 and 팀장 only
     pub workers_dir: Option<&'a str>,
     pub run: &'a str,
+    /// Prism Slides (team mode for decks): the 총괄 splits slides among workers, each worker saves its own slides
+    pub slides: bool,
 }
 
 /// The whole system prompt for one member, stable parts first (role text, then per-team notes and
@@ -33,7 +35,21 @@ pub fn system(s: &Scope) -> String {
     if let Some(dir) = s.workers_dir {
         out += &team_files(dir, s.run);
     }
+    if s.slides {
+        out += &slides_team(s.role);
+    }
     out
+}
+
+/// Prism Slides only: decks are made by the 총괄 with workers, each on its own slides. Workers never
+/// write the shared 발표자료.pptx (two of them saving it would clash): they save their slides as
+/// one-slide part files, and the 총괄 puts the parts into the deck in slide order.
+pub fn slides_team(role: &str) -> String {
+    match role {
+        "lead" => "\n\n[발표 자료 팀 방식] 발표 자료는 총괄 1명이 작업자 여러 명과 함께 만든다.\n- 장이 여러 개면 장별 또는 부분별로 작업자에게 나눠 맡긴다(to:\"worker\"). 카드 제목·목표에 맡은 장 번호를 쓴다(예: '3~4장').\n- 작업자는 자기 장을 '장별/장-NN.pptx'(NN은 장 번호 두 자리, 한 장짜리 파일)로 저장한다. 발표자료.pptx는 총괄만 고친다.\n- 작업자 조각이 다 모이면 list_commands로 다른 파일의 장을 넣는 명령을 찾아, 조각을 장 순서대로 발표자료.pptx에 넣고 save_presentation으로 저장한다. 빠진 장이 있으면 사용자에게 알린다.\n- 어느 작업자가 어느 장을 하는지는 화면에 이름표로 보인다. 나눌 때 장 번호를 빠뜨리지 않는다.".into(),
+        "worker" => "\n\n[발표 자료 작업자] 발표 자료 카드는 카드에 맡은 장만 고친다. 결과는 자기 장만 담은 '장별/장-NN.pptx'(NN은 장 번호 두 자리)로 저장한다. 작업 폴더의 발표자료.pptx는 고치지 않는다.".into(),
+        _ => String::new(),
+    }
 }
 
 /// The PPTX tab's own AI (beside the 총괄, with its own conversation): it edits the deck itself with
@@ -229,10 +245,32 @@ mod tests {
             workspace: None,
             workers_dir: None,
             run: "r",
+            slides: false,
         };
         assert_eq!(system(&scope("deck")), lead_pptx());
         assert_eq!(system(&scope("lead")), lead(true, true));
         assert!(!system(&scope("mgr")).contains("발표자료.pptx"));
         assert_eq!(system(&scope("worker")), worker());
+    }
+
+    #[test]
+    fn slides_team_text_only_for_slides() {
+        let mut scope = Scope {
+            role: "lead",
+            can_use_managers: true,
+            auto_merge: true,
+            task_id: "T-1",
+            knowledge: ("", ""),
+            workspace: None,
+            workers_dir: None,
+            run: "r",
+            slides: false,
+        };
+        assert!(!system(&scope).contains("발표 자료 팀 방식"));
+        scope.slides = true;
+        assert!(system(&scope).contains("발표 자료 팀 방식"));
+        scope.role = "worker";
+        assert!(system(&scope).contains("장별/장-NN.pptx"));
+        assert!(!system(&scope).contains("팀 방식"));
     }
 }
