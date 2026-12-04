@@ -62,7 +62,8 @@ impl CliState {
 
 pub fn version(name: &str) -> Option<String> {
     sys::which(name)?;
-    let out = sys::command(name).arg("--version").stdin(std::process::Stdio::null()).output().ok()?;
+    // a program that never answers counts as not working, rather than freezing the check
+    let out = crate::timed_run::output_within(sys::command(name).arg("--version"), Duration::from_secs(20))?;
     if !out.status.success() {
         return None;
     }
@@ -83,7 +84,7 @@ fn installer(name: &str) -> (String, Vec<String>) {
         let winget = |id: &str| ("winget".to_string(), ["install", "--id", id, "-e", "--source", "winget", "--accept-package-agreements", "--accept-source-agreements", "--force"].map(String::from).to_vec());
         // old Windows PowerShell needs TLS 1.2 switched on, and UTF-8 keeps Korean errors readable
         let script = |url: &str| {
-            let ps = format!("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; irm {url} | iex");
+            let ps = format!("[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8; irm {url} -TimeoutSec 60 | iex");
             ("powershell".to_string(), vec!["-NoProfile".into(), "-ExecutionPolicy".into(), "Bypass".into(), "-Command".into(), ps])
         };
         return match name {
@@ -99,9 +100,9 @@ fn installer(name: &str) -> (String, Vec<String>) {
         // Homebrew if present; otherwise Apple's Command Line Tools (opens Apple's installer window)
         "git" if sys::which("brew").is_some() => ("brew".into(), vec!["install".into(), "git".into()]),
         "git" => ("xcode-select".into(), vec!["--install".into()]),
-        "claude" => ("sh".into(), vec!["-c".into(), "curl -fsSL https://claude.ai/install.sh | bash".into()]),
-        "agy" => ("sh".into(), vec!["-c".into(), "curl -fsSL https://antigravity.google/cli/install.sh | bash".into()]),
-        _ => ("sh".into(), vec!["-c".into(), "curl -fsSL https://chatgpt.com/codex/install.sh | sh".into()]),
+        "claude" => ("sh".into(), vec!["-c".into(), "curl -fsSL --connect-timeout 30 --retry 2 https://claude.ai/install.sh | bash".into()]),
+        "agy" => ("sh".into(), vec!["-c".into(), "curl -fsSL --connect-timeout 30 --retry 2 https://antigravity.google/cli/install.sh | bash".into()]),
+        _ => ("sh".into(), vec!["-c".into(), "curl -fsSL --connect-timeout 30 --retry 2 https://chatgpt.com/codex/install.sh | sh".into()]),
     }
 }
 

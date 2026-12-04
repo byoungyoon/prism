@@ -6,6 +6,7 @@ import { TerminalView } from "./TerminalView";
 import { ConnectPanel } from "./ConnectPanel";
 import { InstallFailed } from "./FailureDetail";
 import { useInstall } from "./useInstall";
+import { within } from "../lib/installWatch";
 import { PROVIDER_NAME } from "../lib/topAccount";
 import { isRemote } from "../lib/transport";
 import { useShallow } from "zustand/react/shallow";
@@ -150,10 +151,8 @@ function InstallTerminal({ name, onDone, onClose }: { name: Provider; onDone: ()
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let alive = true;
-    void api
-      .cliStatus()
-      .catch((): CliStatus[] => [])
-      .then((list) => {
+    // a check that doesn't answer must not leave "설치하는 중…" with nothing started
+    void within(api.cliStatus(), 30_000, [] as CliStatus[]).then((list) => {
         if (alive) setTool(target === "codex" && list.some((c) => c.name === "node" && !c.installed) ? "node" : target);
       });
     return () => {

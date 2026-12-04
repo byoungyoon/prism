@@ -22,7 +22,7 @@ pub fn spawn(app: &AppHandle, pty: &PtyManager, spec: SpawnSpec, what: String) -
 }
 
 fn write(app: &AppHandle, what: &str, text: &str) {
-    let line = format!("--- {} {what}\n{}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), redact(text));
+    let line = format!("--- {} {what}\n{}\n", chrono::Local::now().format("%Y-%m-%d %H:%M:%S"), redact(&crate::login_code::hide(text)));
     #[cfg(debug_assertions)]
     eprintln!("[prism] {line}");
     let Ok(dir) = app.path().app_data_dir() else { return };

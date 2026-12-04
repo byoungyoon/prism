@@ -621,6 +621,8 @@ export const api = {
   removeAccount: (id: string) => call<void>("account_remove", { id }),
   setActiveAccount: (id: string) => call<void>("account_set_active", { id }),
   loginAccount: (id: string, cols: number, rows: number) => call<number>("account_login", { id, cols, rows }),
+  /** types the code a sign-in page shows ("paste this code into the application") into sign-in program `id` */
+  loginSendCode: (id: number, code: string) => call<void>("login_send_code", { id, code }),
   logoutAccount: (id: string) => call<void>("account_logout", { id }),
   /** how a program is doing; still answers after it ended (null: unknown id) */
   ptyState: (id: number) => call<PtyState | null>("pty_state", { id }),

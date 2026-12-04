@@ -10,6 +10,7 @@ mod fonts;
 mod install;
 mod launch;
 mod lead_watch;
+mod login_code;
 mod folders;
 mod perms;
 mod projects;
@@ -23,6 +24,7 @@ mod shot_window;
 mod structured;
 mod sys;
 mod team;
+mod timed_run;
 mod tokens;
 mod usage;
 
@@ -288,6 +290,7 @@ pub fn run() {
             pty::pty_resize,
             pty::pty_kill,
             pty::pty_state,
+            login_code::login_send_code,
             remote::remote_status,
             remote::remote_set,
             remote::remote_new_key,
