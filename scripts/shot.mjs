@@ -84,6 +84,8 @@ const SCREENS = {
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
+  "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
+  "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
   "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -617,11 +619,11 @@ async function openScreen(page, screen, o, data) {
     if (screen === "board") await phoneTab("보드").click();
     if (screen === "chat") await phoneTab("총괄").click();
   }
-  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor" || screen === "pptx-present" || screen === "pptx-pdf" || screen === "pptx-picture") {
+  if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
     await tabs.waitFor();
-    if (screen !== "mode-menu") {
+    if (screen.startsWith("pptx-")) {
       await tabs.getByRole("tab", { name: /PPTX/ }).click();
       // 폭이 좁으면 미리보기 탭으로 간 뒤에 기다린다 (그 전엔 영역이 숨어 있다)
       if (narrow) await page.getByRole("tabpanel", { name: "PPTX 탭" }).getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
@@ -660,6 +662,17 @@ async function openScreen(page, screen, o, data) {
       console.log(`PDF 저장: ${file}`);
     }
     if (screen === "pptx-picture") await insertPictures(page);
+    if (screen === "pptx-start" || screen === "pptx-drafting") {
+      const form = page.getByRole("form", { name: "발표 자료 시작 도우미" });
+      await form.waitFor({ timeout: 10000 });
+      await form.getByRole("textbox", { name: "만들 발표 자료 한 줄 설명" }).fill("10장짜리 회사 소개");
+      await form.getByRole("radio", { name: "10장" }).click();
+      await form.getByRole("radio", { name: "깔끔한" }).click();
+      if (screen === "pptx-drafting") {
+        await form.getByRole("button", { name: "만들기", exact: true }).click();
+        await page.getByRole("status", { name: "초안 만드는 중" }).waitFor({ timeout: 5000 });
+      }
+    }
     if (screen === "pptx-region") {
       // 미리보기가 준비돼야 '영역 지정' 버튼이 생긴다 (엔진이 설치돼 있어야 함)
       await page.getByRole("button", { name: "영역 지정" }).click({ timeout: 20000 });
