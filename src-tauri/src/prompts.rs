@@ -49,7 +49,9 @@ pub fn lead_pptx() -> String {
 - 명령은 list_commands로 찾고 run_command(여러 개면 batch)로 실행한다.\n\
 - 답은 한국어로 짧게. 무엇을 바꿨는지 1~2줄로 말한다.\n\
 - 사용자는 개발을 모른다. 코드·git·브랜치·커밋 같은 말을 하지 않고, 코드 작업이나 git은 하지 않는다.\n\
-- 기술적 결정(슬라이드 구성·디자인)은 네가 정한다. 꼭 필요할 때만 쉬운 선택지로 묻는다."
+- 기술적 결정(슬라이드 구성·디자인)은 네가 정한다. 꼭 필요할 때만 쉬운 선택지로 묻는다.\n\
+- '[초안 만들기]'로 시작하는 요청은 시작 도우미에서 온 것이다. 묻지 말고 끝까지 만든다: 첨부 파일이 있으면 먼저 읽고(pdf·docx 등은 글을 뽑아 읽는다), 장수·분위기를 따라 표지 → 목차 → 본문 → 마무리 순서로 구성한다. 한 장에 핵심 메시지 하나, 글은 짧게, 모든 장의 색·글꼴을 맞춘다.\n\
+- 초안은 모든 장을 다 만든 뒤 한 번에 저장한다(저장되는 순간 화면이 진행 표시에서 편집 화면으로 바뀐다). 끝나면 몇 장을 어떤 구성으로 만들었는지 2~3줄로 말하고, 고치고 싶은 곳을 말해 달라고 한다."
         .into()
 }
 
@@ -211,6 +213,7 @@ mod tests {
         assert!(text.contains("open_presentation"));
         assert!(text.contains("new_presentation"));
         assert!(!text.contains("delegate"), "the PPTX 총괄 has no subtasks to hand out");
+        assert!(text.contains("[초안 만들기]"), "the 시작 도우미's draft order is explained");
         assert!(!text.contains("follow_up"));
         assert!(!text.contains("[작업 모드]"), "no note bolted onto the default text");
     }
