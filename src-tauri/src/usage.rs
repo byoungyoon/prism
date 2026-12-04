@@ -9,12 +9,12 @@ use std::process::{Command, Output, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct UsageWindow {
     /// "five_hour" | "seven_day" | other bucket id
@@ -26,7 +26,7 @@ pub struct UsageWindow {
     pub resets_at: Option<Value>,
 }
 
-#[derive(Serialize, Clone)]
+#[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Usage {
     /// "claude" | "codex" | "antigravity"
@@ -36,6 +36,10 @@ pub struct Usage {
     /// why there are no windows (not signed in, API billing, …)
     pub note: Option<String>,
     pub updated_at: u64,
+    /// a passing failure (rate limit, server down): `windows` are the last ones fetched, as of
+    /// `updated_at`; with no windows, keep whatever is already shown
+    #[serde(default)]
+    pub stale: bool,
 }
 
 fn now_ms() -> u64 {
@@ -47,7 +51,7 @@ fn win(id: &str, label: &str, used: f64, resets_at: Option<Value>) -> UsageWindo
 }
 
 fn note(provider: &str, msg: &str) -> Usage {
-    Usage { provider: provider.into(), windows: vec![], plan: None, note: Some(msg.into()), updated_at: now_ms() }
+    Usage { provider: provider.into(), windows: vec![], plan: None, note: Some(msg.into()), updated_at: now_ms(), stale: false }
 }
 
 fn http() -> reqwest::blocking::Client {
@@ -159,6 +163,119 @@ fn claude_credentials(config_dir: Option<&str>) -> Option<Value> {
     serde_json::from_str(&std::fs::read_to_string(dir.join(".credentials.json")).ok()?).ok()
 }
 
+/// Several Prism apps (and `tauri dev`) may poll the same account; a fetch this recent is reused.
+const CLAUDE_FRESH_MS: u64 = 4 * 60 * 1000;
+/// Waits between tries after a passing failure without Retry-After: 1, 2, 4 … up to 30 minutes.
+const CLAUDE_BACKOFF_MS: u64 = 60 * 1000;
+const CLAUDE_BACKOFF_MAX_MS: u64 = 30 * 60 * 1000;
+const CLAUDE_RETRY_NOTE: &str = "잠시 뒤 다시 확인할게요";
+
+/// What one request to the usage endpoint came to.
+enum Fetched {
+    Ok(Usage),
+    /// rate limited, server trouble or no connection: try again later (seconds the server asked for)
+    Later(Option<u64>),
+    /// an answer to show as is (signed out, unreadable reply …); not cached
+    Final(Usage),
+}
+
+/// Last good answer and the retry schedule, shared by every app on this machine for one account.
+#[derive(Serialize, Deserialize, Default)]
+struct Shared {
+    last: Option<Usage>,
+    fails: u32,
+    /// epoch ms before which nobody should ask again
+    next_try: u64,
+}
+
+fn shared_path(config_dir: Option<&str>) -> PathBuf {
+    let hash = Sha256::digest(config_dir.unwrap_or("default").as_bytes());
+    std::env::temp_dir().join(format!("prism-claude-usage-{}.json", hex8(&hash)))
+}
+
+fn load_shared(path: &std::path::Path) -> Shared {
+    std::fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn save_shared(path: &std::path::Path, shared: &Shared) {
+    let Ok(text) = serde_json::to_string(shared) else { return };
+    // write aside then rename, so another app never reads half a file
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, path).is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+/// The last numbers, marked as not fresh; with none, a plain "later" note.
+fn stale_or_note(last: Option<Usage>) -> Usage {
+    match last {
+        Some(mut u) => {
+            u.stale = true;
+            u.note = Some(CLAUDE_RETRY_NOTE.into());
+            u
+        }
+        None => Usage { stale: true, ..note("claude", CLAUDE_RETRY_NOTE) },
+    }
+}
+
+/// Reuse a recent fetch, respect the retry schedule, and on a passing failure keep the last numbers.
+fn claude_cached(path: &std::path::Path, now: u64, fetch: impl FnOnce() -> Fetched) -> Usage {
+    let mut shared = load_shared(path);
+    if let Some(last) = &shared.last {
+        if shared.fails == 0 && now.saturating_sub(last.updated_at) < CLAUDE_FRESH_MS {
+            return last.clone();
+        }
+    }
+    if now < shared.next_try {
+        return stale_or_note(shared.last);
+    }
+    match fetch() {
+        Fetched::Ok(u) => {
+            save_shared(path, &Shared { last: Some(u.clone()), fails: 0, next_try: 0 });
+            u
+        }
+        Fetched::Later(retry_after) => {
+            shared.fails = shared.fails.saturating_add(1);
+            let backoff = CLAUDE_BACKOFF_MS.saturating_mul(1 << (shared.fails - 1).min(10));
+            let wait = retry_after.map(|s| s.saturating_mul(1000)).unwrap_or(backoff).min(CLAUDE_BACKOFF_MAX_MS);
+            shared.next_try = now + wait;
+            save_shared(path, &shared);
+            stale_or_note(shared.last)
+        }
+        Fetched::Final(u) => u,
+    }
+}
+
+/// What `set_usage` should keep instead of `incoming`: the numbers already on screen when the new
+/// answer is a passing failure with nothing better, or older than them.
+pub fn keep_shown(shown: Option<&Usage>, incoming: &Usage) -> Option<Usage> {
+    let shown = shown.filter(|s| !s.windows.is_empty())?;
+    if !incoming.stale {
+        return None;
+    }
+    if incoming.windows.is_empty() {
+        let mut keep = shown.clone();
+        keep.stale = true;
+        keep.note = incoming.note.clone();
+        return Some(keep);
+    }
+    // the screen already has newer numbers (a running agent's status line, say)
+    (shown.updated_at > incoming.updated_at).then(|| shown.clone())
+}
+
+/// The installed Claude Code's version for the User-Agent (looked up once), else a known one.
+fn claude_user_agent() -> &'static str {
+    static UA: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    UA.get_or_init(|| {
+        let version = crate::sys::which("claude")
+            .and_then(|_| output_within(crate::sys::command("claude").arg("--version"), Duration::from_secs(5)))
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().map(String::from))
+            .filter(|v| !v.is_empty() && v.chars().all(|c| c.is_ascii_digit() || c == '.'));
+        format!("claude-code/{}", version.as_deref().unwrap_or("2.1.0"))
+    })
+}
+
 pub fn claude(config_dir: Option<&str>) -> Usage {
     // the inherited "default" account may itself point at a custom CLAUDE_CONFIG_DIR
     let env_dir = std::env::var("CLAUDE_CONFIG_DIR").ok();
@@ -170,19 +287,27 @@ pub fn claude(config_dir: Option<&str>) -> Usage {
         return note("claude", "구독 로그인 정보가 없어요");
     };
     let plan = creds.pointer("/claudeAiOauth/subscriptionType").and_then(Value::as_str).map(String::from);
+    claude_cached(&shared_path(dir.as_deref()), now_ms(), || claude_fetch(token, plan))
+}
+
+fn claude_fetch(token: &str, plan: Option<String>) -> Fetched {
     let res = http()
         .get("https://api.anthropic.com/api/oauth/usage")
         .header("Authorization", format!("Bearer {token}"))
         .header("anthropic-beta", "oauth-2025-04-20")
-        .header("User-Agent", "claude-code/2.1.0")
+        .header("User-Agent", claude_user_agent())
         .send();
     let res = match res {
-        Ok(r) if r.status().as_u16() == 401 => return note("claude", "Claude를 한 번 실행하면 갱신돼요"),
-        Ok(r) if !r.status().is_success() => return note("claude", &format!("사용량 조회 실패 ({})", r.status().as_u16())),
+        Ok(r) if r.status().as_u16() == 401 => return Fetched::Final(note("claude", "Claude를 한 번 실행하면 갱신돼요")),
+        Ok(r) if r.status().as_u16() == 429 || r.status().as_u16() == 408 || r.status().is_server_error() => {
+            let after = r.headers().get("retry-after").and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+            return Fetched::Later(after);
+        }
+        Ok(r) if !r.status().is_success() => return Fetched::Final(note("claude", &format!("사용량을 못 가져왔어요 ({})", r.status().as_u16()))),
         Ok(r) => r,
-        Err(_) => return note("claude", "사용량 서버에 연결하지 못했어요"),
+        Err(_) => return Fetched::Later(None),
     };
-    let Ok(v) = res.json::<Value>() else { return note("claude", "사용량 응답을 읽지 못했어요") };
+    let Ok(v) = res.json::<Value>() else { return Fetched::Later(None) };
     let window = |key: &str| {
         let w = v.get(key)?;
         let used = w.get("utilization").or_else(|| w.get("used_percentage")).and_then(Value::as_f64)?;
@@ -201,7 +326,7 @@ pub fn claude(config_dir: Option<&str>) -> Usage {
             windows.push(win(key, &format!("주간 · {}", model[..1].to_uppercase() + &model[1..]), u, r));
         }
     }
-    Usage { provider: "claude".into(), windows, plan, note: None, updated_at: now_ms() }
+    Fetched::Ok(Usage { provider: "claude".into(), windows, plan, note: None, updated_at: now_ms(), stale: false })
 }
 
 // ── Codex ─────────────────────────────────────────────
@@ -248,7 +373,7 @@ pub fn codex(home: Option<&str>) -> Usage {
         };
         windows.push(win(id, label, used, w.get("reset_at").cloned()));
     }
-    Usage { provider: "codex".into(), windows, plan, note: None, updated_at: now_ms() }
+    Usage { provider: "codex".into(), windows, plan, note: None, updated_at: now_ms(), stale: false }
 }
 
 
@@ -294,7 +419,7 @@ pub fn antigravity() -> Usage {
             windows.push(win(key, label, u, r));
         }
     }
-    Usage { provider: "antigravity".into(), windows, plan: None, note: None, updated_at: now_ms() }
+    Usage { provider: "antigravity".into(), windows, plan: None, note: None, updated_at: now_ms(), stale: false }
 }
 
 #[cfg(test)]
@@ -333,6 +458,82 @@ mod tests {
         assert_eq!(got[0], ("claude".to_string(), "ok".to_string()));
         assert_eq!(got.len(), 3);
         assert!(got[1..].iter().all(|(_, n)| n.contains("못 가져왔어요")));
+    }
+
+    fn tmp_cache(name: &str) -> std::path::PathBuf {
+        let p = std::env::temp_dir().join(format!("prism-usage-test-{name}-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&p);
+        p
+    }
+
+    fn good(at: u64, used: f64) -> super::Usage {
+        super::Usage { provider: "claude".into(), windows: vec![super::win("five_hour", "5시간", used, None)], plan: None, note: None, updated_at: at, stale: false }
+    }
+
+    #[test]
+    fn rate_limit_keeps_last_numbers_and_waits() {
+        use super::{claude_cached, Fetched};
+        let path = tmp_cache("keep");
+        let t0 = 1_000_000_000;
+        let u = claude_cached(&path, t0, || Fetched::Ok(good(t0, 30.0)));
+        assert!(!u.stale && u.windows.len() == 1);
+        // another app a minute later: no request, same numbers
+        let u = claude_cached(&path, t0 + 60_000, || panic!("should reuse the shared answer"));
+        assert_eq!(u.windows[0].used_percent, 30.0);
+        // past the fresh window the server says 429, retry after 114s
+        let t1 = t0 + 5 * 60_000;
+        let u = claude_cached(&path, t1, || Fetched::Later(Some(114)));
+        assert!(u.stale);
+        assert_eq!(u.windows[0].used_percent, 30.0);
+        assert_eq!(u.updated_at, t0, "shown as of the last good fetch");
+        // within Retry-After nobody asks again
+        let u = claude_cached(&path, t1 + 100_000, || panic!("must wait for Retry-After"));
+        assert!(u.stale && u.windows.len() == 1);
+        // after it, ask again and recover
+        let u = claude_cached(&path, t1 + 115_000, || Fetched::Ok(good(t1 + 115_000, 40.0)));
+        assert!(!u.stale);
+        assert_eq!(u.windows[0].used_percent, 40.0);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn failures_without_retry_after_back_off_longer() {
+        use super::{claude_cached, load_shared, Fetched};
+        let path = tmp_cache("backoff");
+        let t = 2_000_000_000;
+        let u = claude_cached(&path, t, || Fetched::Later(None));
+        // nothing fetched yet: a plain note, no numbers
+        assert!(u.windows.is_empty() && u.stale);
+        assert_eq!(u.note.as_deref(), Some("잠시 뒤 다시 확인할게요"));
+        assert_eq!(load_shared(&path).next_try, t + 60_000);
+        let t2 = t + 60_000;
+        claude_cached(&path, t2, || Fetched::Later(None));
+        assert_eq!(load_shared(&path).next_try, t2 + 120_000);
+        let t3 = t2 + 120_000;
+        claude_cached(&path, t3, || Fetched::Later(None));
+        assert_eq!(load_shared(&path).next_try, t3 + 240_000);
+        // capped at 30 minutes, also for a huge Retry-After
+        claude_cached(&path, t3 + 240_000, || Fetched::Later(Some(99_999)));
+        assert_eq!(load_shared(&path).next_try, t3 + 240_000 + 30 * 60_000);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn screen_keeps_numbers_through_a_passing_failure() {
+        let shown = good(500, 20.0);
+        let blank = super::Usage { stale: true, ..super::note("claude", "잠시 뒤 다시 확인할게요") };
+        let keep = super::keep_shown(Some(&shown), &blank).expect("keep the numbers");
+        assert!(keep.stale && keep.windows.len() == 1);
+        // a fresh answer replaces them
+        assert!(super::keep_shown(Some(&shown), &good(900, 25.0)).is_none());
+        // an older cached answer does not override newer status-line numbers
+        let mut older = good(100, 10.0);
+        older.stale = true;
+        let keep = super::keep_shown(Some(&shown), &older).unwrap();
+        assert_eq!(keep.windows[0].used_percent, 20.0);
+        assert!(!keep.stale);
+        // nothing shown yet: take what came
+        assert!(super::keep_shown(None, &blank).is_none());
     }
 
     /// live check against the real endpoints: `cargo test usage_live -- --ignored --nocapture`
