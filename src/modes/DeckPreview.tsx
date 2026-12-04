@@ -733,12 +733,12 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
       <button type="button" title="되돌린 것을 다시 앞으로 (⇧⌘Z)" disabled={!history?.forward.length} onClick={() => void fileHistory(true)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
         다시 앞으로
       </button>
-      <button type="button" title="다른 pptx 파일로 발표 자료를 바꿔요" onClick={() => fileInput.current?.click()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-        pptx 불러오기
-      </button>
-      <button type="button" title="지금 발표 자료를 pptx 파일로 저장해요" onClick={() => void exportDeck()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-        pptx 내보내기
-      </button>
+      <FileMenu
+        items={[
+          { label: "pptx 불러오기", title: "다른 pptx 파일로 발표 자료를 바꿔요", run: () => fileInput.current?.click() },
+          { label: "pptx 내보내기", title: "지금 발표 자료를 pptx 파일로 저장해요", run: () => void exportDeck() },
+        ]}
+      />
     </>
   );
 
@@ -871,6 +871,52 @@ function Center({ text, children }: { text?: string; children?: React.ReactNode 
   return (
     <div className="flex size-full flex-col items-center justify-center gap-3 p-6 text-center text-[14px] text-[var(--text)]" style={{ background: "var(--bg1)" }}>
       {text ? <span className="text-ink-2">{text}</span> : children}
+    </div>
+  );
+}
+
+/** the toolbar's "파일 ▾": pptx 불러오기 · 내보내기 folded into one button so the toolbar stays on one line */
+function FileMenu({ items }: { items: { label: string; title: string; run: () => void }[] }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent | KeyboardEvent) => {
+      if (e instanceof KeyboardEvent ? e.key === "Escape" : !box.current?.contains(e.target as Node)) setOpen(false);
+    };
+    window.addEventListener("pointerdown", close);
+    window.addEventListener("keydown", close);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("keydown", close);
+    };
+  }, [open]);
+  return (
+    <div ref={box} className="relative">
+      <button type="button" aria-haspopup="menu" aria-expanded={open} title="pptx 파일 불러오기·내보내기" onClick={() => setOpen((o) => !o)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
+        파일 ▾
+      </button>
+      {open && (
+        <div role="menu" aria-label="파일" className="absolute right-0 top-full z-30 mt-1 min-w-36 rounded-xl p-1"
+          style={{ background: "color-mix(in srgb, var(--bg2) 97%, transparent)", border: "1px solid var(--glass-border)", boxShadow: "var(--shadow)", color: "var(--text)" }}
+        >
+          {items.map((it) => (
+            <button
+              key={it.label}
+              type="button"
+              role="menuitem"
+              title={it.title}
+              onClick={() => {
+                setOpen(false);
+                it.run();
+              }}
+              className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-[var(--chip)]"
+            >
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
