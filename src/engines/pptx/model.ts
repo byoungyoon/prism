@@ -679,6 +679,42 @@ export class Deck {
     });
   }
 
+  /** the font of every run of a shape (latin and East Asian, so Hangul changes too) */
+  setFont(index: number, id: number, font: string) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const body = kid(el, "txBody");
+      if (!body) return;
+      const rps: Element[] = [];
+      for (const para of kids(body, "p")) {
+        for (const r of kids(para).filter((k) => k.localName === "r" || k.localName === "fld")) {
+          let rp = kid(r, "rPr");
+          if (!rp) r.insertBefore((rp = doc.createElementNS(NS.a, "a:rPr")), r.firstChild);
+          rps.push(rp);
+        }
+        const end = kid(para, "endParaRPr");
+        if (end) rps.push(end);
+      }
+      // schema order inside rPr: latin, ea, cs come after the fill and line, before the links
+      const after: Record<string, string[]> = {
+        latin: ["ea", "cs", "sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"],
+        ea: ["cs", "sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"],
+      };
+      for (const rp of rps) {
+        for (const tag of ["latin", "ea"]) {
+          let f = kid(rp, tag);
+          if (!f) {
+            f = doc.createElementNS(NS.a, `a:${tag}`);
+            const next = kids(rp).find((k) => after[tag].includes(k.localName));
+            rp.insertBefore(f, next ?? null);
+          }
+          f.setAttribute("typeface", font);
+        }
+      }
+      this.put(p, doc);
+    });
+  }
+
   /** a new text box, rectangle or ellipse; returns its id */
   addShape(index: number, kind: "text" | "rect" | "ellipse" | "line", box: Box, text = ""): number {
     return this.edit(() => {
