@@ -7,6 +7,7 @@
 // Shape ids are the pptx's own `p:cNvPr/@id` (unique within a slide): the same ids an agent's
 // engine call (deckcraft `inspect_slide`, `set_text {id}`…) points at.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
+import { readTransition, type Transition } from "./slideStyle.ts";
 
 export const EMU_PX = 9525;
 export const EMU_PT = 12700;
@@ -91,6 +92,8 @@ export interface Slide {
   backgroundImage: string | null;
   shapes: Shape[];
   hidden: boolean;
+  /** its transition (slideStyle.ts), null: none */
+  transition: Transition | null;
 }
 
 type Part = string | Uint8Array;
@@ -458,7 +461,7 @@ export class Deck {
     const shapes = kids(tree)
       .map((el) => readShape(el, ctx, identity))
       .filter((s): s is Shape => !!s);
-    return { index, path: p, width: this.width, height: this.height, background, backgroundImage, shapes, hidden: root.getAttribute("show") === "0" };
+    return { index, path: p, width: this.width, height: this.height, background, backgroundImage, shapes, hidden: root.getAttribute("show") === "0", transition: readTransition(root) };
   }
 
   // used by readShape
@@ -468,6 +471,14 @@ export class Deck {
   /** @internal */ _rels = (p: string) => this.rels(p);
   /** @internal */ _media = (p: string) => this.mediaUrl(p);
   /** @internal */ _xml = (p: string) => this.xml(p);
+  /** @internal slideStyle.ts: changes one slide's XML as one undo step */
+  _editSlide(index: number, fn: (doc: XMLDocument) => void) {
+    this.edit(() => {
+      const { p, doc } = this.slideDoc(index);
+      fn(doc);
+      this.put(p, doc);
+    });
+  }
 
   // ── editing ──
 
