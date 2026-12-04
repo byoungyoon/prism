@@ -81,6 +81,7 @@ const SCREENS = {
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
+  "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -614,11 +615,11 @@ async function openScreen(page, screen, o, data) {
     if (screen === "board") await phoneTab("보드").click();
     if (screen === "chat") await phoneTab("총괄").click();
   }
-  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor") {
+  if (screen === "mode-menu" || screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor" || screen === "pptx-picture") {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
     await tabs.waitFor();
-    if (screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor") {
+    if (screen === "pptx-mode" || screen === "pptx-region" || screen === "pptx-cursor" || screen === "pptx-picture") {
       await tabs.getByRole("tab", { name: /PPTX/ }).click();
       // 폭이 좁으면 미리보기 탭으로 간 뒤에 기다린다 (그 전엔 영역이 숨어 있다)
       if (narrow) await page.getByRole("tabpanel", { name: "PPTX 탭" }).getByRole("tablist", { name: "화면" }).getByRole("tab", { name: "미리보기" }).click();
@@ -636,6 +637,7 @@ async function openScreen(page, screen, o, data) {
       });
       await page.waitForTimeout(900);
     }
+    if (screen === "pptx-picture") await insertPictures(page);
     if (screen === "pptx-region") {
       // 미리보기가 준비돼야 '영역 지정' 버튼이 생긴다 (엔진이 설치돼 있어야 함)
       await page.getByRole("button", { name: "영역 지정" }).click({ timeout: 20000 });
@@ -856,3 +858,62 @@ main().then(
     process.exit(1);
   },
 );
+
+/** PPTX 캔버스에 사진 넣기: 슬라이드 1에 끌어놓기(webp→png 변환), ⌘V 붙여넣기(png), '사진' 버튼(파일 고르기) */
+async function insertPictures(page) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  const board = page.locator('div[tabindex="0"].select-none').first();
+  await board.waitFor();
+  await page.waitForTimeout(400);
+  // 그림 만들기: 색 그라데이션 + 글씨 (가로로 긴 것 / 세로로 긴 것)
+  const make = (w, h, a, b, label, type) =>
+    page.evaluate(
+      async ({ w, h, a, b, label, type }) => {
+        const c = document.createElement("canvas");
+        c.width = w;
+        c.height = h;
+        const g = c.getContext("2d");
+        const gr = g.createLinearGradient(0, 0, w, h);
+        gr.addColorStop(0, a);
+        gr.addColorStop(1, b);
+        g.fillStyle = gr;
+        g.fillRect(0, 0, w, h);
+        g.fillStyle = "#fff";
+        g.font = `bold ${Math.round(h / 7)}px sans-serif`;
+        g.textAlign = "center";
+        g.fillText(label, w / 2, h / 2);
+        const blob = await new Promise((ok) => c.toBlob(ok, type, 0.9));
+        return Array.from(new Uint8Array(await blob.arrayBuffer()));
+      },
+      { w, h, a, b, label, type },
+    );
+  const dropped = await make(800, 500, "#2f3e66", "#e58f4c", "끌어놓기 (webp)", "image/webp");
+  const pasted = await make(400, 600, "#3c8d6e", "#f5d061", "⌘V", "image/png");
+  const picked = await make(900, 450, "#7d4ca8", "#e24c6a", "사진 버튼 (jpg)", "image/jpeg");
+  const r = await board.boundingBox();
+  // 1) 끌어놓기: 보드 왼쪽 위쯤 (슬라이드 1 안)
+  await board.evaluate(
+    (el, { bytes, x, y }) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "끌어놓기.webp", { type: "image/webp" }));
+      for (const type of ["dragenter", "dragover", "drop"]) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt }));
+    },
+    { bytes: dropped, x: r.x + r.width * 0.3, y: r.y + r.height * 0.25 },
+  );
+  await page.waitForTimeout(500);
+  // 2) ⌘V: 보드에 초점을 두고 붙여넣기 (현재 슬라이드 가운데)
+  await board.evaluate((el, bytes) => {
+    el.focus();
+    const dt = new DataTransfer();
+    dt.items.add(new File([new Uint8Array(bytes)], "image.png", { type: "image/png" }));
+    document.dispatchEvent(new ClipboardEvent("paste", { bubbles: true, cancelable: true, clipboardData: dt }));
+  }, pasted);
+  await page.waitForTimeout(500);
+  // 3) '사진' 버튼 → 파일 고르기
+  const chooser = page.waitForEvent("filechooser");
+  await page.getByRole("button", { name: "사진", exact: true }).click();
+  await (await chooser).setFiles({ name: "사진.jpg", mimeType: "image/jpeg", buffer: Buffer.from(picked) });
+  await page.waitForTimeout(700);
+  const n = await page.evaluate(() => document.querySelectorAll('img[src^="blob:"]').length);
+  console.log(`  사진 넣기: 캔버스에 보이는 blob 그림 ${n}개`);
+}

@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent as RDragEvent,
   type KeyboardEvent as RKeyboardEvent,
   type MouseEvent as RMouseEvent,
   type PointerEvent as RPointerEvent,
@@ -65,6 +66,8 @@ export interface CanvasHandle {
   focusSlide(index: number): void;
   /** zooms by a factor around the middle of the canvas */
   zoomBy(factor: number): void;
+  /** puts pictures in the middle of the current slide (the 사진 button) */
+  insertPictures(files: File[]): Promise<void>;
 }
 
 export interface DeckCanvasProps {
@@ -113,6 +116,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
   const spaceRef = useRef(false);
   const [spaceDown, setSpaceDown] = useState(false);
   const fitted = useRef(false);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
 
   const slides: Slide[] = deck.slides();
   const frames = layoutFrames(slides.map((s) => ({ width: s.width, height: s.height })));
@@ -162,11 +167,78 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
         if (f) setView((v) => centerView(v, f, size.w, size.h));
       },
       zoomBy: (factor: number) => setView((v) => zoomAt(v, size.w / 2, size.h / 2, factor)),
+      insertPictures: (files: File[]) => insertRef.current(files, selectionRef.current.slide),
     }),
     // frames are rebuilt each render; the size is what matters
     [frames.length, size.w, size.h, slides.map((s) => `${s.width}x${s.height}`).join()],
   );
 
+  // ── pictures: drop, paste (⌘V) and the 사진 button all land here ──
+
+  /** adds pictures to a slide (centered on `at`, slide EMU, or the slide's middle), one undo step, and selects them */
+  const insertPictures = async (files: File[], slideIndex: number, at?: { x: number; y: number }) => {
+    const imgs = imageFiles(files);
+    const s = deck.slides()[slideIndex];
+    if (!imgs.length || !s) return;
+    const pics: Awaited<ReturnType<typeof readPicture>>[] = [];
+    for (const f of imgs) {
+      try {
+        pics.push(await readPicture(f));
+      } catch (err) {
+        console.warn(err);
+      }
+    }
+    if (!pics.length) return;
+    const ids: number[] = [];
+    deck.batch(() => {
+      pics.forEach((p, i) => {
+        // several at once: each a little lower-right of the last
+        const off = i * 190500;
+        const c = at ?? { x: s.width / 2, y: s.height / 2 };
+        ids.push(deck.addPicture(slideIndex, p.bytes, p.ext, pictureBox(p, s, { x: c.x + off, y: c.y + off })));
+      });
+    });
+    onChange();
+    onTool("select");
+    onSelect({ slide: slideIndex, ids });
+    box.current?.focus({ preventScroll: true });
+  };
+  const insertRef = useRef(insertPictures);
+  insertRef.current = insertPictures;
+
+  const [dropOver, setDropOver] = useState(false);
+  const hasFiles = (e: RDragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+  const onDragOver = (e: RDragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!dropOver) setDropOver(true);
+  };
+  const onDrop = (e: RDragEvent<HTMLDivElement>) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    setDropOver(false);
+    const files = imageFiles(e.dataTransfer.files);
+    if (!files.length) return;
+    const b = toBoard(e);
+    const f = frameAt(frames, b.x, b.y);
+    // dropped beside the slides: the current slide's middle
+    if (f) void insertPictures(files, f.index, toSlide(f, b));
+    else void insertPictures(files, selection.slide);
+  };
+
+  // ⌘V with the board focused: images on the clipboard become pictures (text fields keep their own paste)
+  useEffect(() => {
+    const onPaste = (e: ClipboardEvent) => {
+      if (document.activeElement !== box.current) return;
+      const files = imageFiles(Array.from(e.clipboardData?.items ?? []).filter((it) => it.kind === "file").map((it) => it.getAsFile()).filter((f): f is File => !!f));
+      if (!files.length) return;
+      e.preventDefault();
+      void insertRef.current(files, selectionRef.current.slide);
+    };
+    document.addEventListener("paste", onPaste);
+    return () => document.removeEventListener("paste", onPaste);
+  }, []);
   // ── geometry helpers ──
 
   const local = (e: { clientX: number; clientY: number }) => {
@@ -543,6 +615,11 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       style={{ cursor: spaceDown ? "grab" : tool === "select" ? undefined : "crosshair" }}
       onPointerDown={onPointerDown}
       onDoubleClick={onDoubleClick}
+      onDragOver={onDragOver}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOver(false);
+      }}
+      onDrop={onDrop}
       onKeyDown={onKeyDown}
       onKeyUp={(e) => {
         if (e.code === "Space") {
@@ -666,12 +743,59 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
         />
       )}
 
+      {dropOver && (
+        <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border-2 border-dashed border-[var(--navy)] bg-[rgba(47,62,102,0.06)]">
+          <span className="rounded-md bg-white/90 px-3 py-1.5 text-[12px] text-[var(--text)] shadow">놓은 자리에 사진을 넣어요</span>
+        </div>
+      )}
+
       {overlay && <div className="pointer-events-none absolute inset-0">{overlay({ boxToScreen, viewport: view })}</div>}
 
       {!size.w && <div className="absolute inset-0 grid place-items-center text-[12px] text-[var(--done)]">캔버스 준비 중…</div>}
     </div>
   );
 });
+
+/** image files among dropped/pasted items */
+export const imageFiles = (list: FileList | File[] | null | undefined): File[] => Array.from(list ?? []).filter((f) => f.type.startsWith("image/"));
+
+/**
+ * an image file as bytes PowerPoint and Keynote both read: png/jpeg/gif as they are, anything else
+ * (webp, bmp, avif…) redrawn to png. Also its pixel size.
+ */
+export async function readPicture(file: Blob): Promise<{ bytes: Uint8Array; ext: "png" | "jpeg" | "gif"; w: number; h: number }> {
+  const bmp = await createImageBitmap(file).catch(() => {
+    throw new Error("이 사진은 읽을 수 없어요");
+  });
+  const w = bmp.width;
+  const h = bmp.height;
+  const keep = ({ "image/png": "png", "image/jpeg": "jpeg", "image/gif": "gif" } as const)[file.type as "image/png"];
+  if (keep) {
+    bmp.close();
+    return { bytes: new Uint8Array(await file.arrayBuffer()), ext: keep, w, h };
+  }
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  c.getContext("2d")!.drawImage(bmp, 0, 0);
+  bmp.close();
+  const png = await new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("사진을 png로 바꾸지 못했어요"))), "image/png"));
+  return { bytes: new Uint8Array(await png.arrayBuffer()), ext: "png", w, h };
+}
+
+/** a picture's box: its own ratio, at most 60% of the slide (and no bigger than its pixels), centered on a point, kept on the slide */
+export function pictureBox(px: { w: number; h: number }, slide: { width: number; height: number }, at?: { x: number; y: number }): Box {
+  const w0 = Math.max(1, px.w) * EMU_PX;
+  const h0 = Math.max(1, px.h) * EMU_PX;
+  const s = Math.min(1, (slide.width * 0.6) / w0, (slide.height * 0.6) / h0);
+  const w = w0 * s;
+  const h = h0 * s;
+  const cx = at?.x ?? slide.width / 2;
+  const cy = at?.y ?? slide.height / 2;
+  const x = Math.max(0, Math.min(slide.width - w, cx - w / 2));
+  const y = Math.max(0, Math.min(slide.height - h, cy - h / 2));
+  return roundBox({ x, y, w, h });
+}
 
 function rectStyle(r: Box): CSSProperties {
   return { left: r.x, top: r.y, width: r.w, height: r.h };

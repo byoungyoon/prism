@@ -44,6 +44,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const [tool, setTool] = useState<Tool>("select");
   const [dragging, setDragging] = useState(false);
   const canvas = useRef<CanvasHandle>(null);
+  const picker = useRef<HTMLInputElement>(null);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -97,6 +98,21 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             {t.label}
           </button>
         ))}
+        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className="rounded-md px-2.5 py-1 hover:bg-[var(--chip)]">
+          사진
+        </button>
+        <input
+          ref={picker}
+          type="file"
+          accept="image/png,image/jpeg,image/gif,image/webp,image/bmp"
+          multiple
+          hidden
+          onChange={(e) => {
+            const files = Array.from(e.target.files ?? []);
+            e.target.value = "";
+            if (files.length) void canvas.current?.insertPictures(files);
+          }}
+        />
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         <button type="button" title="이 화면에서 한 편집 취소 (⌘Z)" disabled={!deck.canUndo} onClick={() => { deck.undo(); changed(); }} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
           편집 취소
