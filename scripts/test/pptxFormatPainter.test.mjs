@@ -16,6 +16,9 @@ test("도형의 서식을 읽어 다른 도형에 입히고, 한 번에 되돌�
   const src = deck.addShape(0, "rect", { x: 100000, y: 100000, w: 900000, h: 500000 }, "원본");
   deck.setFill(0, src, "#FF8800");
   deck.setTextStyle(0, src, { size: 30, color: "#112233", bold: true, italic: true, align: "ctr" });
+  deck.setLine(0, src, { color: "#0000FF", width: 25400 });
+  deck.setEffects(0, src, `<a:effectLst xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:outerShdw blurRad="50800" dist="38100" dir="2700000" algn="tl"><a:srgbClr val="000000"><a:alpha val="40000"/></a:srgbClr></a:outerShdw></a:effectLst>`);
+  deck.setFontFace(0, src, "Arial");
   const dst = deck.addShape(0, "rect", { x: 2000000, y: 2000000, w: 900000, h: 500000 }, "대상");
 
   const fmt = readFormat(deck.slides()[0].shapes.find((s) => s.id === src));
@@ -23,6 +26,9 @@ test("도형의 서식을 읽어 다른 도형에 입히고, 한 번에 되돌�
   assert.equal(fmt.fill?.replace("#", "").toUpperCase(), "FF8800");
   assert.equal(fmt.text?.size, 30);
   assert.equal(fmt.text?.bold, true);
+  assert.equal(fmt.text?.font, "Arial");
+  assert.equal(fmt.line?.width, 25400);
+  assert.match(fmt.effects ?? "", /outerShdw/);
 
   const n = applyFormat(deck, 0, [dst], fmt);
   assert.equal(n, 1);
@@ -33,6 +39,10 @@ test("도형의 서식을 읽어 다른 도형에 입히고, 한 번에 되돌�
   assert.equal(run.bold, true);
   assert.equal(run.italic, true);
   assert.equal(after.paras[0].align, "ctr");
+  assert.equal(after.fontFace, "Arial");
+  assert.equal(after.line?.color.replace("#", "").toUpperCase(), "0000FF");
+  assert.equal(after.line?.width, 25400);
+  assert.match(after.effects ?? "", /outerShdw/);
   assert.equal(after.text, "대상");
 
   deck.undo();

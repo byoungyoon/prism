@@ -64,6 +64,10 @@ export interface Shape extends Box {
   flipV: boolean;
   fill: string | null;
   line: { color: string; width: number } | null;
+  /** the shape's a:effectLst as XML (shadow etc.), or null when it has none */
+  effects: string | null;
+  /** the first run's own latin typeface as written (e.g. "맑은 고딕", "+mn-lt"), or null */
+  fontFace: string | null;
   paras: Para[];
   anchor: "t" | "ctr" | "b";
   /** l, t, r, b insets (EMU) */
@@ -644,6 +648,67 @@ export class Deck {
     });
   }
 
+  /** a shape's line; null: no line. Width in EMU. */
+  setLine(index: number, id: number, line: { color: string; width: number } | null) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const pr = kid(el, "spPr");
+      if (!pr) throw new Error("이 요소는 선을 바꿀 수 없어요");
+      kid(pr, "ln")?.remove();
+      const ln = doc.createElementNS(NS.a, "a:ln");
+      if (line) {
+        ln.setAttribute("w", String(Math.round(line.width)));
+        ln.appendChild(solid(doc, line.color));
+      } else ln.appendChild(doc.createElementNS(NS.a, "a:noFill"));
+      placeAfter(pr, ln, ["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"]);
+      this.put(p, doc);
+    });
+  }
+
+  /** a shape's effects (shadow etc.) from effectLst XML, as read by Shape.effects; null: none */
+  setEffects(index: number, id: number, xml: string | null) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const pr = kid(el, "spPr");
+      if (!pr) throw new Error("이 요소는 그림자를 바꿀 수 없어요");
+      kid(pr, "effectLst")?.remove();
+      if (xml) {
+        const parsed = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+        const eff = doc.importNode(parsed, true) as Element;
+        placeAfter(pr, eff, ["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln"]);
+      }
+      this.put(p, doc);
+    });
+  }
+
+  /** the latin typeface of every run (as written, e.g. "맑은 고딕" or "+mn-lt"); null: follow the theme */
+  setFontFace(index: number, id: number, face: string | null) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const body = kid(el, "txBody");
+      if (!body) return;
+      for (const para of kids(body, "p")) {
+        const rps = [...kids(para).filter((k) => k.localName === "r" || k.localName === "fld").map((r) => kid(r, "rPr")), kid(para, "endParaRPr")];
+        for (const rp of rps) {
+          if (!rp) continue;
+          let lat = kid(rp, "latin");
+          if (!face) {
+            lat?.remove();
+            continue;
+          }
+          if (!lat) {
+            lat = doc.createElementNS(NS.a, "a:latin");
+            // latin comes after the fill, line and effects and before ea/cs/sym/links
+            const after = kids(rp).filter((k) => ["ln", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "effectLst", "effectDag", "highlight", "uLnTx", "uLn", "uFillTx", "uFill"].includes(k.localName)).pop();
+            rp.insertBefore(lat, after ? after.nextSibling : rp.firstChild);
+          }
+          lat.setAttribute("typeface", face);
+        }
+      }
+      this.put(p, doc);
+    });
+  }
+
   /** text look on every run of a shape */
   setTextStyle(index: number, id: number, style: { size?: number; color?: string; bold?: boolean; italic?: boolean; align?: Para["align"] }) {
     this.edit(() => {
@@ -1129,6 +1194,23 @@ function ensureXfrm(doc: XMLDocument, el: Element, inherited?: Box): Element {
   }
   return xf;
 }
+/** the shape's a:effectLst as XML text, or null when it has none */
+function effectXml(spPr: Element | null): string | null {
+  const e = spPr ? kid(spPr, "effectLst") : null;
+  return e && e.childNodes.length ? new XMLSerializer().serializeToString(e) : null;
+}
+/** the first run's latin typeface as written (falls back to the paragraph end mark) */
+function firstLatin(sp: Element): string | null {
+  const body = kid(sp, "txBody");
+  const p = body ? kid(body, "p") : null;
+  const rp = (p && kid(kids(p, "r")[0] ?? null, "rPr")) || (p && kid(p, "endParaRPr")) || null;
+  return rp ? kid(rp, "latin")?.getAttribute("typeface") ?? null : null;
+}
+/** inserts a child after the last of the named siblings that exist (else first) */
+function placeAfter(parent: Element, node: Element, names: string[]) {
+  const prev = kids(parent).filter((k) => names.includes(k.localName)).pop();
+  parent.insertBefore(node, prev ? prev.nextSibling : parent.firstChild);
+}
 function solid(doc: XMLDocument, color: string): Element {
   const f = doc.createElementNS(NS.a, "a:solidFill");
   const c = doc.createElementNS(NS.a, "a:srgbClr");
@@ -1187,6 +1269,8 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
     flipV: raw.flipV,
     fill: null,
     line: null,
+    effects: effectXml(spPr),
+    fontFace: firstLatin(el),
     paras: [],
     anchor: "t",
     inset: [91440, 45720, 91440, 45720],
