@@ -9,6 +9,8 @@ import { useShallow } from "zustand/react/shallow";
 import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
+import { IS_MAC, usePermSheet } from "../components/PermissionSetup";
+import { KeyStylePicker } from "../engines/pptx/ShortcutHelp";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -524,12 +526,35 @@ export function SettingsScreen() {
           </>
         )}
 
+        {/* desktop only (also shown in dev previews so scripts/shot.mjs can open it) */}
+        {IS_MAC && (!isRemote || import.meta.env.DEV) && (
+          <Card
+            title="macOS 권한 준비"
+            aside={
+              <button onClick={() => usePermSheet.getState().show()} className="glass-soft min-h-9 rounded-full px-4 text-[13px]">
+                다시 열기
+              </button>
+            }
+          >
+            <span className="text-[12px] leading-relaxed text-ink-2">
+              폴더 접근 · 화면 기록 · 알림 허락을 한 화면에서 다시 받아요. 일하는 도중에 macOS 허락 창이 자꾸 뜨면 여기서 &lsquo;전체 디스크 접근 권한&rsquo;을 켜 주세요.
+            </span>
+          </Card>
+        )}
+
         <WorkCopies projectId={project.id} />
 
         <Card title="캐릭터 보기" aside={<Switch on={critters} onChange={setCritters} label="팀원 캐릭터 보기" />}>
           <span className="text-[12px] leading-relaxed text-ink-2">
             팀원들을 동글동글한 캐릭터로 보여줘요. 앱 화면 곳곳을 돌아다니며 자기 일이 있는 곳(작업 보드, 보고, 허락 요청, 편집 화면)으로 걸어가요. 이 기기에만 적용되고, 기기에서 &lsquo;동작 줄이기&rsquo;를 켜두면 움직임은 멈춰요.
           </span>
+        </Card>
+
+        <Card title="발표 자료 단축키">
+          <span className="text-[12px] leading-relaxed text-ink-2">
+            PPTX 화면에서 쓸 단축키 방식을 골라요. 이 기기에 저장되고, PPTX 화면 도구줄의 &lsquo;?&rsquo; 버튼이나 <kbd>?</kbd> 키로 목록을 볼 수 있어요.
+          </span>
+          <KeyStylePicker />
         </Card>
 
         <Card title="허락 방식">
@@ -578,7 +603,7 @@ export function SettingsScreen() {
             <button
               onClick={() => void saveTeam(draft)}
               className="min-h-9 rounded-full border-0 px-5 text-[13px] font-semibold whitespace-nowrap"
-              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(232,161,90,0.4)" }}
+              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(var(--amber-rgb),0.4)" }}
             >
               저장
             </button>

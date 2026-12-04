@@ -94,6 +94,12 @@ export interface Slide {
 }
 
 type Part = string | Uint8Array;
+/** shapes on the board clipboard (⌘C): their XML and the links they use */
+export interface ShapeClip {
+  from: string;
+  xml: string[];
+  rels: Record<string, { type: string; target: string; external: boolean }>;
+}
 type Rels = Map<string, { type: string; target: string; external: boolean }>;
 type Rec = Element;
 
@@ -674,10 +680,22 @@ export class Deck {
   }
 
   /** a new text box, rectangle or ellipse; returns its id */
-  addShape(index: number, kind: "text" | "rect" | "ellipse", box: Box, text = ""): number {
+  addShape(index: number, kind: "text" | "rect" | "ellipse" | "line", box: Box, text = ""): number {
     return this.edit(() => {
       const { p, doc, tree } = this.slideDoc(index);
       const id = nextId(tree);
+      if (kind === "line") {
+        // a straight connector; a negative width/height (dragged up or left) becomes a flip
+        const r = (n: number) => Math.round(Math.abs(n));
+        const flip = `${box.w < 0 ? ' flipH="1"' : ""}${box.h < 0 ? ' flipV="1"' : ""}`;
+        const xml =
+          `<p:cxnSp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvCxnSpPr><p:cNvPr id="${id}" name="선 ${id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+          `<p:spPr><a:xfrm${flip}><a:off x="${Math.round(Math.min(box.x, box.x + box.w))}" y="${Math.round(Math.min(box.y, box.y + box.h))}"/><a:ext cx="${r(box.w)}" cy="${r(box.h)}"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom>` +
+          `<a:ln w="19050"><a:solidFill><a:srgbClr val="2B2520"/></a:solidFill></a:ln></p:spPr></p:cxnSp>`;
+        insertShape(tree, doc.importNode(new DOMParser().parseFromString(xml, "application/xml").documentElement, true) as Element);
+        this.put(p, doc);
+        return id;
+      }
       const name = kind === "text" ? `텍스트 상자 ${id}` : kind === "rect" ? `사각형 ${id}` : `타원 ${id}`;
       const r = (n: number) => Math.round(n);
       const fill = kind === "text" ? "<a:noFill/>" : '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>';
@@ -782,6 +800,154 @@ export class Deck {
       }
       this.put(p, doc);
       return out.filter((x, i) => i === 0 || !out.slice(0, i).includes(x));
+    });
+  }
+
+  /** the shapes as they are (for ⌘C): XML of each top-level element plus the slide's links they use */
+  copyShapes(index: number, ids: number[]): ShapeClip | null {
+    const { p, tree } = this.slideDoc(index);
+    const els = kids(tree).filter((x) => ids.includes(idOf(x) ?? -1));
+    if (!els.length) return null;
+    const rels = this.rels(p);
+    const used: ShapeClip["rels"] = {};
+    for (const e of els)
+      for (const n of [e, ...Array.from(e.getElementsByTagName("*"))])
+        for (const a of Array.from(n.attributes))
+          if (a.namespaceURI === NS.r) {
+            const r = rels.get(a.value);
+            if (r) used[a.value] = { type: r.type, target: r.target, external: r.external };
+          }
+    const ser = new XMLSerializer();
+    return { from: p, xml: els.map((e) => ser.serializeToString(e)), rels: used };
+  }
+
+  /**
+   * pastes copied shapes onto a slide (one undo step). On the slide they came from, the copies sit a
+   * little lower-right; elsewhere, in the same place. Links (pictures) are carried over. Returns new ids.
+   */
+  pasteShapes(index: number, clip: ShapeClip, nudge: number): number[] {
+    return this.edit(() => {
+      const { p, doc, tree } = this.slideDoc(index);
+      // links the shapes need on this slide
+      const map = new Map<string, string>();
+      const rels = Object.entries(clip.rels);
+      if (rels.length) {
+        const rp = relsPathOf(p);
+        if (!this.parts.has(rp)) {
+          this.parts.set(rp, `${XML_HEAD}<Relationships xmlns="${NS.rel}"></Relationships>`);
+          if (!this.order.includes(rp)) this.order.push(rp);
+        }
+        const rd = this.xml(rp);
+        const used = new Set(kids(rd.documentElement, "Relationship").map((r) => r.getAttribute("Id")));
+        for (const [old, r] of rels) {
+          if (clip.from === p) {
+            map.set(old, old);
+            continue;
+          }
+          let k = 1;
+          while (used.has(`rId${k}`)) k++;
+          used.add(`rId${k}`);
+          const rel = rd.createElementNS(NS.rel, "Relationship");
+          rel.setAttribute("Id", `rId${k}`);
+          rel.setAttribute("Type", r.type);
+          rel.setAttribute("Target", r.external ? r.target : relativePart(p, r.target));
+          if (r.external) rel.setAttribute("TargetMode", "External");
+          rd.documentElement.appendChild(rel);
+          map.set(old, `rId${k}`);
+        }
+        this.put(rp, rd);
+      }
+      const out: number[] = [];
+      for (const xml of clip.xml) {
+        const parsed = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+        if (parsed.localName === "parsererror") continue;
+        const c = doc.importNode(parsed, true) as Element;
+        // fresh ids for the shape and any members
+        const prs = Array.from(c.getElementsByTagNameNS(NS.p, "cNvPr"));
+        // inserted shapes are in the tree already, so nextId sees their ids
+        const first = nextId(tree);
+        prs.forEach((pr, i) => pr.setAttribute("id", String(first + i)));
+        for (const n of [c, ...Array.from(c.getElementsByTagName("*"))])
+          for (const a of Array.from(n.attributes)) if (a.namespaceURI === NS.r && map.has(a.value)) a.value = map.get(a.value)!;
+        const off = path(xfrmOf(c), "off");
+        if (off && nudge) {
+          off.setAttribute("x", String((numAttr(off, "x") ?? 0) + nudge));
+          off.setAttribute("y", String((numAttr(off, "y") ?? 0) + nudge));
+        }
+        insertShape(tree, c);
+        out.push(first);
+      }
+      this.put(p, doc);
+      return out;
+    });
+  }
+
+  /** puts top-level shapes into one group (p:grpSp) where the top-most of them was; returns its id */
+  groupShapes(index: number, ids: number[], name?: string): number | null {
+    const shapes = this.slides()[index]?.shapes.filter((s) => ids.includes(s.id)) ?? [];
+    if (shapes.length < 2) return null;
+    return this.edit(() => {
+      const { p, doc, tree } = this.slideDoc(index);
+      const els = kids(tree).filter((x) => ids.includes(idOf(x) ?? -1));
+      if (els.length < 2) return null;
+      const r = (n: number) => String(Math.round(n));
+      const x0 = Math.min(...shapes.map((s) => s.x));
+      const y0 = Math.min(...shapes.map((s) => s.y));
+      const x1 = Math.max(...shapes.map((s) => s.x + s.w));
+      const y1 = Math.max(...shapes.map((s) => s.y + s.h));
+      const id = nextId(tree);
+      const g = new DOMParser().parseFromString(
+        `<p:grpSp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvGrpSpPr><p:cNvPr id="${id}" name="${esc(name ?? `그룹 ${id}`)}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
+          `<p:grpSpPr><a:xfrm><a:off x="${r(x0)}" y="${r(y0)}"/><a:ext cx="${r(x1 - x0)}" cy="${r(y1 - y0)}"/><a:chOff x="${r(x0)}" y="${r(y0)}"/><a:chExt cx="${r(x1 - x0)}" cy="${r(y1 - y0)}"/></a:xfrm></p:grpSpPr></p:grpSp>`,
+        "application/xml",
+      ).documentElement;
+      const grp = doc.importNode(g, true) as Element;
+      els[els.length - 1].after(grp);
+      for (const e of els) {
+        // a placeholder without its own place gets the one it showed at
+        if (!xfrmOf(e)) ensureXfrm(doc, e, shapes.find((s) => s.id === idOf(e)));
+        grp.appendChild(e);
+      }
+      this.put(p, doc);
+      return id;
+    });
+  }
+
+  /** takes a group's members out onto the slide in its place; returns their ids ([] if not a group) */
+  ungroupShapes(index: number, id: number): number[] {
+    return this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      if (el.localName !== "grpSp") return [];
+      const xf = xfrmOf(el);
+      const g = boxOfXfrm(xf);
+      const co = kid(xf, "chOff");
+      const ce = kid(xf, "chExt");
+      const cx = numAttr(co, "x") ?? g?.x ?? 0;
+      const cy = numAttr(co, "y") ?? g?.y ?? 0;
+      const sx = g && ce && (numAttr(ce, "cx") ?? 0) > 0 ? g.w / numAttr(ce, "cx")! : 1;
+      const sy = g && ce && (numAttr(ce, "cy") ?? 0) > 0 ? g.h / numAttr(ce, "cy")! : 1;
+      const members = kids(el).filter((k) => idOf(k) != null && k.localName !== "nvGrpSpPr");
+      const out: number[] = [];
+      let at: Element = el;
+      for (const m of members) {
+        const mx = xfrmOf(m);
+        const off = kid(mx, "off");
+        const ext = kid(mx, "ext");
+        if (g && off) {
+          off.setAttribute("x", String(Math.round(g.x + ((numAttr(off, "x") ?? 0) - cx) * sx)));
+          off.setAttribute("y", String(Math.round(g.y + ((numAttr(off, "y") ?? 0) - cy) * sy)));
+        }
+        if (ext) {
+          ext.setAttribute("cx", String(Math.round((numAttr(ext, "cx") ?? 0) * sx)));
+          ext.setAttribute("cy", String(Math.round((numAttr(ext, "cy") ?? 0) * sy)));
+        }
+        at.after(m);
+        at = m;
+        out.push(idOf(m)!);
+      }
+      el.remove();
+      this.put(p, doc);
+      return out;
     });
   }
 

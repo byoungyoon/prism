@@ -7,6 +7,7 @@ import { ModeScreen } from "./modes/ModeScreen";
 import { syncWorkMode } from "./modes/store";
 import { AccountSheet } from "./components/AccountSheet";
 import { Onboarding } from "./components/Onboarding";
+import { PermissionSheet } from "./components/PermissionSetup";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { QuitConfirm } from "./components/QuitConfirm";
 import { CoatMenu } from "./components/CoatMenu";
@@ -206,6 +207,7 @@ export default function App() {
 
       <AccountSheet />
       <Onboarding />
+      <PermissionSheet />
       <UpdateBanner />
       <InstallNotice />
       <QuitConfirm />

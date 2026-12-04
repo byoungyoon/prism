@@ -6,11 +6,12 @@ import { api, type CliStatus, type Provider } from "../lib/api";
 import { useApp } from "../store";
 import { Installer } from "./SetupSheet";
 import { ConnectPanel } from "./ConnectPanel";
+import { IS_MAC, markPermsSeen, PermIntro, PermissionList } from "./PermissionSetup";
 import { isRemote } from "../lib/transport";
 import { useShallow } from "zustand/react/shallow";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
-type Step = "pick" | "install" | "login" | "start";
+type Step = "pick" | "install" | "allow" | "login" | "start";
 
 const SUBS: { id: Provider; title: string; sub: string; mark: string }[] = [
   { id: "claude", title: "Claude", sub: "Claude Pro · Max 구독", mark: "C" },
@@ -21,6 +22,8 @@ const SUBS: { id: Provider; title: string; sub: string; mark: string }[] = [
 const STEPS: { id: Step; label: string }[] = [
   { id: "pick", label: "구독 선택" },
   { id: "install", label: "준비" },
+  // macOS only: the privacy permissions the team needs, asked once here instead of mid-work
+  ...(IS_MAC ? [{ id: "allow" as Step, label: "권한" }] : []),
   { id: "login", label: "로그인" },
   { id: "start", label: "첫 작업" },
 ];
@@ -94,12 +97,12 @@ export function Onboarding() {
   );
   const notLoggedIn = loginTargets.filter((a) => !a.status.loggedIn);
 
-  // auto-advance install → login → start
+  // auto-advance install → (allow →) login → start
   useEffect(() => {
     if (!open) return;
     if (step === "install" && tools.length && !missing.length) {
       void loadAccounts();
-      setStep("login");
+      setStep(IS_MAC ? "allow" : "login");
     }
     if (step === "login" && loginTargets.length && !notLoggedIn.length) {
       // leave "로그인됨" on screen long enough to be read
@@ -128,6 +131,7 @@ export function Onboarding() {
     setBusy(true);
     try {
       await api.setPrefs(providers, true);
+      markPermsSeen();
       if (go) {
         const title = name.trim() || "첫-프로젝트";
         const p = await createProject(title);
@@ -231,7 +235,7 @@ export function Onboarding() {
                         setStep("install");
                       }}
                       className="min-h-12 rounded-full border-0 text-[15px] font-semibold disabled:opacity-40"
-                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(232,161,90,0.4)" }}
+                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(var(--amber-rgb),0.4)" }}
                     >
                       다음
                     </button>
@@ -288,6 +292,23 @@ export function Onboarding() {
                         </button>
                       </div>
                     )}
+                  </>
+                )}
+
+                {step === "allow" && (
+                  <>
+                    <PermIntro />
+                    <PermissionList />
+                    <button
+                      onClick={() => {
+                        markPermsSeen();
+                        setStep("login");
+                      }}
+                      className="min-h-12 rounded-full border-0 text-[15px] font-semibold"
+                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(var(--amber-rgb),0.4)" }}
+                    >
+                      다음
+                    </button>
                   </>
                 )}
 
@@ -363,7 +384,7 @@ export function Onboarding() {
                       disabled={busy || !idea.trim()}
                       onClick={() => void finish(true)}
                       className="min-h-12 rounded-full border-0 text-[15px] font-semibold disabled:opacity-40"
-                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(232,161,90,0.4)" }}
+                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(var(--amber-rgb),0.4)" }}
                     >
                       {busy ? "팀을 부르는 중…" : "AI 팀에게 맡기기"}
                     </button>

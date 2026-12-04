@@ -16,6 +16,7 @@ import { PermissionAsks } from "./PermissionAsks";
 import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { Markdown } from "./Markdown";
 import { catName } from "./critters/pixel/coats";
+import { splitRegionNote } from "../modes/deckRegionNote";
 
 const bubbleIn = {
   initial: { opacity: 0, y: 8 },
@@ -112,10 +113,14 @@ export const isImage = (p: string) => /\.(png|jpe?g|gif|webp|heic|bmp|svg)$/i.te
 
 /** "text\n첨부 파일: a, b" → text + file chips */
 export function MyMessage({ text }: { text: string }) {
-  const [body, files] = text.includes(ATTACH_MARK) ? [text.split(ATTACH_MARK)[0], text.split(ATTACH_MARK)[1].split(", ")] : [text, []];
+  const [full, files] = text.includes(ATTACH_MARK) ? [text.split(ATTACH_MARK)[0], text.split(ATTACH_MARK)[1].split(", ")] : [text, []];
+  // a PPTX region order: the order, and the region lines folded into one chip
+  const region = splitRegionNote(full);
+  const body = region ? region.order : full;
   return (
     <>
       {body}
+      {region && <RegionChip count={region.count} slides={region.slides} detail={region.detail} />}
       {files.length > 0 && (
         <span className="mt-1.5 flex flex-wrap gap-1">
           {files.map((f) => (
@@ -126,6 +131,26 @@ export function MyMessage({ text }: { text: string }) {
         </span>
       )}
     </>
+  );
+}
+
+/** '📍영역 2개 (4장)': opens to the lines the AI got */
+function RegionChip({ count, slides, detail }: { count: number; slides: string; detail: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <span className="mt-1.5 flex flex-col items-start gap-1">
+      <button
+        type="button"
+        aria-expanded={open}
+        title={open ? "접기" : "AI에게 같이 간 영역 정보 보기"}
+        onClick={() => setOpen((o) => !o)}
+        className="rounded-md border-0 px-1.5 py-0.5 text-[11px]"
+        style={{ background: "rgba(255,255,255,0.18)", color: "inherit" }}
+      >
+        📍영역 {count}개{slides ? ` (${slides})` : ""} {open ? "▴" : "▾"}
+      </button>
+      {open && <span className="text-[11px] leading-snug opacity-85">{detail}</span>}
+    </span>
   );
 }
 
@@ -782,7 +807,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
         style={dropping && live ? { boxShadow: "0 0 0 2px var(--amber)" } : undefined}
       >
         {dropping && live && (
-          <span className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[14px] text-[12.5px] font-semibold" style={{ background: "rgba(232,161,90,0.18)" }}>
+          <span className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[14px] text-[12.5px] font-semibold" style={{ background: "rgba(var(--amber-rgb),0.18)" }}>
             여기에 놓으면 첨부돼요
           </span>
         )}

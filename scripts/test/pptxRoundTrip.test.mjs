@@ -88,3 +88,16 @@ test("사진 넣기를 되돌리면 그림과 미디어가 함께 사라진다",
   assert.ok(!deck.slides()[1].shapes.some((s) => s.id === id));
   assert.ok(!Object.keys(unzipSync(deck.save())).some((n) => n.startsWith("ppt/media/")));
 });
+
+test("작업대(슬라이드 밖)에 둔 도형은 저장 후 다시 열어도 그 자리에 있다", () => {
+  const d = Deck.open(buildPptx());
+  const W = d.width;
+  const out = d.addShape(0, "rect", { x: -3000000, y: -1000000, w: 2000000, h: 800000 });
+  const edge = d.addShape(0, "ellipse", { x: W - 500000, y: 100000, w: 1500000, h: 900000 });
+  const again = Deck.open(d.save());
+  const shapes = again.slides()[0].shapes;
+  const a = shapes.find((s) => s.id === out);
+  const b = shapes.find((s) => s.id === edge);
+  assert.deepEqual([a.x, a.y, a.w, a.h], [-3000000, -1000000, 2000000, 800000]);
+  assert.deepEqual([b.x, b.y], [W - 500000, 100000]);
+});

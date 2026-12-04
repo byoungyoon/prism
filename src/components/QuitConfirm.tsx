@@ -95,7 +95,7 @@ export function QuitConfirm() {
               <button
                 onClick={() => void quit()}
                 className="min-h-10 rounded-full border-0 px-5 text-[13.5px] font-semibold"
-                style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(232,161,90,0.4)" }}
+                style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(var(--amber-rgb),0.4)" }}
               >
                 끄기
               </button>

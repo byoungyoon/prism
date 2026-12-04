@@ -6,10 +6,13 @@ import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { DeckCanvas, type Editing, type CanvasApi, type CanvasHandle } from "./DeckCanvas";
 import { LayersPanel } from "./LayersPanel";
 import { PropsPanel } from "./PropsPanel";
-import type { Box, Deck } from "./model";
+import { EMU_PX, type Box, type Deck, type ShapeClip } from "./model";
 import type { Tool } from "./canvasMath";
+import { actionFor, getKeyStyle, useKeyStyle, type Action } from "./keymap";
+import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
+import { ToolMenu, type MenuItem } from "./ToolMenu";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -22,8 +25,12 @@ export interface DeckEditorProps {
   regionMode?: boolean;
   /** ⌘Z / ⇧⌘Z with nothing left to undo in memory */
   onHistoryKey?: (redo: boolean) => void;
-  /** extra buttons after the editor's own (file history, import/export) */
+  /** extra buttons after the editor's own (e.g. 영역 지정) */
   toolbar?: ReactNode;
+  /** the parent's file actions (save, import…): shown in the 파일 menu, before PDF로 저장 */
+  fileItems?: MenuItem[];
+  /** the saved file's own history: the undo button falls back to it when nothing is left in memory */
+  fileHistory?: { back: boolean; forward: boolean; go(redo: boolean): void };
   /** slides whose content changed from outside: highlighted in the layers list */
   flash?: number[];
   /** Prism Slides: who works on which slide (by slide index), shown on the thumbnails */
@@ -53,11 +60,36 @@ function downloadPdf(bytes: Uint8Array, name: string) {
 const TOOLS: { tool: Tool; label: string; key: string }[] = [
   { tool: "select", label: "선택", key: "V" },
   { tool: "text", label: "글자", key: "T" },
+];
+/** folded into one 도형 menu */
+const SHAPES: { tool: Tool; label: string; key: string }[] = [
   { tool: "rect", label: "사각형", key: "R" },
   { tool: "ellipse", label: "타원", key: "O" },
+  { tool: "line", label: "선", key: "L" },
 ];
+const BTN = "rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35";
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners }: DeckEditorProps) {
+/** font sizes ⇧⌘> / ⇧⌘< step through (as in PowerPoint) */
+const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96, 120, 144];
+const nextSize = (pt: number, step: 1 | -1) =>
+  step > 0 ? (SIZES.find((x) => x > pt + 0.01) ?? Math.round(pt * 1.1)) : ([...SIZES].reverse().find((x) => x < pt - 0.01) ?? Math.max(1, Math.round(pt * 0.9)));
+
+/** the board's clipboard: shapes copied with ⌘C (kept across reloads of the deck) */
+let clip: ShapeClip | null = null;
+/** how many times the same copy was pasted on its own slide (each lands a step lower-right) */
+let pastes = 0;
+
+/** a key in a field (or a button's Enter/Space) is the field's own, never a board shortcut */
+function isField(t: EventTarget | null, key = ""): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t.isContentEditable) return true;
+  const tag = t.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if ((tag === "BUTTON" || tag === "A" || t.getAttribute("role") === "button") && (key === "Enter" || key === " ")) return true;
+  return false;
+}
+
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -71,6 +103,9 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   /** making the PDF: pages done / total */
   const [pdf, setPdf] = useState<{ done: number; total: number } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const [keyStyle] = useKeyStyle();
+  const [help, setHelp] = useState(false);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -120,36 +155,302 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       setPdf(null);
     }
   };
+  // one undo button: this screen's edits first, then the saved file's own history (as ⌘Z does)
+  const canUndo = deck.canUndo || !!fileHistory?.back;
+  const canRedo = deck.canRedo || !!fileHistory?.forward;
+  const undo = () => {
+    if (deck.canUndo) {
+      deck.undo();
+      changed();
+    } else fileHistory?.go(false);
+  };
+  const redo = () => {
+    if (deck.canRedo) {
+      deck.redo();
+      changed();
+    } else fileHistory?.go(true);
+  };
+  const shape = SHAPES.find((t) => t.tool === tool);
   const select = ({ slide: s, ids: next }: { slide: number; ids: number[] }) => {
     setCur(s);
     setSel(next);
   };
 
+  // ── shortcuts ──
+  // Read on the window, not on the board: a click on the tool bar or the layers list moves focus off
+  // the board, and the keys used to stop working then. Keys in a text field are never touched.
+
+  /** the action a shortcut asks for; true when it was used (the browser's own meaning is stopped) */
+  const act = (a: Action): boolean => {
+    const shapes = deck.slides()[slide]?.shapes ?? [];
+    const picked = shapes.filter((s) => ids.includes(s.id));
+    const textable = picked.filter((s) => s.textable);
+    switch (a.do) {
+      case "undo":
+      case "redo": {
+        const redo = a.do === "redo";
+        // in-memory steps first; with none left, the parent steps back the file's history
+        if (redo ? !deck.canRedo : !deck.canUndo) {
+          onHistoryKey?.(redo);
+          return true;
+        }
+        if (redo) deck.redo();
+        else deck.undo();
+        changed();
+        const left = deck.slides()[slide]?.shapes.map((s) => s.id) ?? [];
+        setSel(ids.filter((id) => left.includes(id)));
+        return true;
+      }
+      case "copy":
+      case "cut": {
+        if (!ids.length) return false;
+        clip = deck.copyShapes(slide, ids);
+        pastes = 0;
+        // the system clipboard gets the text, so an older picture there is not pasted instead
+        const text = picked.map((s) => s.text).filter(Boolean).join("\n");
+        void navigator.clipboard?.writeText(text || " ").catch(() => {});
+        if (a.do === "cut") {
+          deck.deleteShapes(slide, ids);
+          setSel([]);
+          changed();
+        }
+        return true;
+      }
+      case "paste":
+        return false; // handled by the paste event below (pictures) or its fallback
+      case "selectAll":
+        setSel(shapes.map((s) => s.id));
+        return true;
+      case "duplicate":
+        if (!ids.length) return true;
+        setSel(deck.duplicateShapes(slide, ids));
+        changed();
+        return true;
+      case "delete":
+        if (!ids.length) return false;
+        deck.deleteShapes(slide, ids);
+        setSel([]);
+        changed();
+        return true;
+      case "nudge": {
+        if (!picked.length) return false;
+        const d = (a.big ? 10 : 1) * EMU_PX;
+        deck.batch(() => {
+          for (const s of picked) deck.setBox(slide, s.id, { x: s.x + a.dx * d, y: s.y + a.dy * d, w: s.w, h: s.h });
+        });
+        changed();
+        return true;
+      }
+      case "escape":
+        if (help) setHelp(false);
+        else if (tool !== "select") setTool("select");
+        else if (ids.length) setSel([]);
+        else return false;
+        return true;
+      case "edit": {
+        const s = picked.length === 1 ? picked[0] : null;
+        if (!s?.textable || (s.kind !== "text" && s.kind !== "shape")) return false;
+        setEditing({ slide, id: s.id });
+        return true;
+      }
+      case "group": {
+        const id = deck.groupShapes(slide, ids, a.frame ? `프레임 ${slide + 1}-${ids.length}` : undefined);
+        if (id != null) {
+          setSel([id]);
+          changed();
+        }
+        return true;
+      }
+      case "ungroup": {
+        const groups = picked.filter((s) => s.kind === "group");
+        if (!groups.length) return true;
+        const out: number[] = [];
+        deck.batch(() => {
+          for (const g of groups) out.push(...deck.ungroupShapes(slide, g.id));
+        });
+        setSel([...ids.filter((id) => !groups.some((g) => g.id === id)), ...out]);
+        changed();
+        return true;
+      }
+      case "arrange": {
+        if (!ids.length) return true;
+        // keep the selection's order: the top-most goes first when moving backwards
+        const order = picked.map((s) => s.id);
+        if (a.how === "backward" || a.how === "back") order.reverse();
+        deck.batch(() => {
+          for (const id of order) deck.arrange(slide, id, a.how);
+        });
+        changed();
+        return true;
+      }
+      case "bold":
+      case "italic": {
+        if (!textable.length) return true;
+        const k = a.do;
+        const on = !textable[0].paras.some((p) => p.runs.some((r) => r[k]));
+        deck.batch(() => {
+          for (const s of textable) deck.setTextStyle(slide, s.id, { [k]: on });
+        });
+        changed();
+        return true;
+      }
+      case "fontSize": {
+        if (!textable.length) return true;
+        deck.batch(() => {
+          for (const s of textable) deck.setTextStyle(slide, s.id, { size: nextSize(s.paras[0]?.runs[0]?.size ?? 18, a.step) });
+        });
+        changed();
+        return true;
+      }
+      case "tool":
+        setTool(a.tool);
+        return true;
+      case "fit":
+        canvas.current?.fit();
+        return true;
+      case "zoom":
+        canvas.current?.zoomBy(a.factor);
+        return true;
+      case "newSlide": {
+        if (!count) return true;
+        const at = deck.duplicateSlide(slide, true);
+        changed();
+        pickSlide(at);
+        return true;
+      }
+      case "present":
+        if (!count) return true;
+        present(a.fromHere ? slide : 0);
+        return true;
+      case "help":
+        setHelp((h) => !h);
+        return true;
+    }
+  };
+  const actRef = useRef(act);
+  actRef.current = act;
+  const selRef = useRef({ slide, ids });
+  selRef.current = { slide, ids };
+  const showRef = useRef(show);
+  showRef.current = show;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  /** a ⌘V waiting to learn whether the system clipboard holds pictures */
+  const pendingPaste = useRef<number | null>(null);
+
+  useEffect(() => {
+    /** the board takes keys when focus is on it, elsewhere in this editor, or nowhere (body) */
+    const owns = (t: EventTarget | null) => {
+      const el = root.current;
+      if (!el || !el.getClientRects().length) return false; // hidden (another mode is showing)
+      return t === document.body || t === document.documentElement || t == null || (t instanceof Node && el.contains(t));
+    };
+    const pasteShapes = () => {
+      if (!clip) return;
+      const s = selRef.current.slide;
+      pastes += 1;
+      const nudge = clip.from === deck.slidePaths()[s] ? 190500 * pastes : 0;
+      try {
+        const next = deck.pasteShapes(s, clip, nudge);
+        setSel(next);
+        setTool("select");
+        changed();
+      } catch (err) {
+        console.warn(err);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || showRef.current != null || editingRef.current) return;
+      if (!owns(e.target) || isField(e.target, e.key)) return;
+      const a = actionFor(e, getKeyStyle());
+      if (!a) return;
+      if (a.do === "paste") {
+        // let the paste event run first: pictures there win; otherwise our copied shapes go in
+        if (pendingPaste.current) clearTimeout(pendingPaste.current);
+        pendingPaste.current = window.setTimeout(() => {
+          pendingPaste.current = null;
+          pasteShapes();
+        }, 60);
+        return;
+      }
+      let used = false;
+      try {
+        used = actRef.current(a);
+      } catch (err) {
+        console.warn(err);
+        onError?.(`단축키를 처리하지 못했어요: ${err instanceof Error ? err.message : String(err)}`);
+        used = true;
+      }
+      if (used) e.preventDefault();
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (showRef.current != null || editingRef.current || !owns(e.target) || isField(e.target)) return;
+      const files = Array.from(e.clipboardData?.items ?? [])
+        .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+        .map((it) => it.getAsFile())
+        .filter((f): f is File => !!f);
+      if (pendingPaste.current) {
+        clearTimeout(pendingPaste.current);
+        pendingPaste.current = null;
+      }
+      e.preventDefault();
+      if (files.length) void canvas.current?.insertPictures(files);
+      else pasteShapes();
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("paste", onPaste);
+      if (pendingPaste.current) clearTimeout(pendingPaste.current);
+    };
+    // reads the latest state through refs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deck]);
+
   return (
     <div
-      className="flex size-full min-h-0 flex-col text-[var(--text)]"
+      ref={root}
+      className="relative flex size-full min-h-0 flex-col text-[var(--text)]"
       onPointerDownCapture={() => setDragging(true)}
-      onKeyDown={(e) => {
-        // F5 from the first slide, ⇧F5 from this one (as in PowerPoint)
-        if (e.key !== "F5" || editing) return;
-        e.preventDefault();
-        present(e.shiftKey ? slide : 0);
-      }}
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-1 border-b border-[var(--line)] px-2 py-1.5 text-[12px]">
+      <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-[var(--line)] bg-[var(--bg2)] px-2 py-1.5 text-[12px]">
+        <ToolMenu
+          label="파일 ▾"
+          ariaLabel="파일"
+          title="저장 · 불러오기 · PDF로 저장"
+          items={[
+            ...fileItems,
+            {
+              label: pdf ? `PDF 만드는 중… ${pdf.done}/${pdf.total}` : "PDF로 저장…",
+              title: "모든 슬라이드를 PDF 파일 하나로 저장해요",
+              disabled: !count || !!pdf,
+              sep: fileItems.length > 0,
+              run: () => void exportPdf(),
+            },
+          ]}
+        />
+        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         {TOOLS.map((t) => (
           <button
             key={t.tool}
             type="button"
-            title={`${t.label} (${t.key})`}
+            title={keyStyle === "figma" ? `${t.label} (${t.key})` : t.label}
             aria-pressed={tool === t.tool}
             onClick={() => setTool(t.tool)}
-            className={`rounded-md px-2.5 py-1 ${tool === t.tool ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
+            className={`rounded-md px-2 py-1 ${tool === t.tool ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
           >
             {t.label}
           </button>
         ))}
-        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className="rounded-md px-2.5 py-1 hover:bg-[var(--chip)]">
+        <ToolMenu
+          label={`${shape?.label ?? "도형"} ▾`}
+          ariaLabel="도형"
+          title="사각형 (R) · 타원 (O) · 선 (L)"
+          className={`rounded-md px-2 py-1 ${shape ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
+          items={SHAPES.map((t) => ({ label: t.label, hint: t.key, checked: tool === t.tool, run: () => setTool(t.tool) }))}
+        />
+        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className={BTN}>
           사진
         </button>
         <input
@@ -165,43 +466,85 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           }}
         />
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
-        <button type="button" title="이 화면에서 한 편집 취소 (⌘Z)" disabled={!deck.canUndo} onClick={() => { deck.undo(); changed(); }} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          편집 취소
+        <div className="flex items-center">
+          <button type="button" title="되돌리기 (⌘Z)" aria-label="되돌리기" disabled={!canUndo} onClick={undo} className="flex items-center rounded-l-md py-1 pr-1 pl-2 hover:bg-[var(--chip)] disabled:opacity-35">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M5.5 3.5 2.5 6.5l3 3" />
+              <path d="M2.5 6.5h7a4 4 0 0 1 0 8H7" />
+            </svg>
+          </button>
+          <ToolMenu
+            label="▾"
+            ariaLabel="되돌리기 더 보기"
+            title="다시 하기 (⇧⌘Z) · 저장된 파일 되돌리기"
+            className="rounded-r-md py-1 pr-1.5 pl-0.5 text-[10px] text-[var(--done)] hover:bg-[var(--chip)]"
+            items={[
+              { label: "다시 하기", hint: "⇧⌘Z", disabled: !canRedo, run: redo },
+              ...(fileHistory
+                ? [
+                    { label: "한 단계 전으로", title: "저장된 파일을 한 단계 되돌려요", disabled: !fileHistory.back, sep: true, run: () => fileHistory.go(false) },
+                    { label: "다시 앞으로", title: "되돌린 파일을 다시 앞으로", disabled: !fileHistory.forward, run: () => fileHistory.go(true) },
+                  ]
+                : []),
+            ]}
+          />
+        </div>
+        <ToolMenu
+          label="보기 ▾"
+          ariaLabel="보기"
+          title="확대 · 축소 · 맞춤 보기 (⌘ + 휠로도 확대·축소)"
+          items={[
+            { label: "확대", run: () => canvas.current?.zoomBy(1.25) },
+            { label: "축소", run: () => canvas.current?.zoomBy(1 / 1.25) },
+            { label: "맞춤 보기", hint: "⇧1", title: "모든 슬라이드 보기", run: () => canvas.current?.fit() },
+            { label: "50%", sep: true, run: () => canvas.current?.zoomTo(0.5) },
+            { label: "100%", run: () => canvas.current?.zoomTo(1) },
+            { label: "200%", run: () => canvas.current?.zoomTo(2) },
+            { label: "단축키 보기", hint: "?", title: "단축키 목록 · 피그마식/파워포인트식 고르기", sep: true, run: () => setHelp(true) },
+          ]}
+        />
+        <button
+          type="button"
+          data-shortcut-button
+          title="단축키 보기 · 피그마식/파워포인트식 고르기 (?)"
+          aria-pressed={help}
+          onClick={() => setHelp((h) => !h)}
+          aria-label="단축키"
+          className={`grid size-5 place-items-center rounded-full text-[11px] font-semibold ${help ? "bg-[var(--navy)] text-[var(--me-fg)]" : "text-[var(--done)] hover:bg-[var(--chip)]"}`}
+          style={{ border: "1px solid var(--line)" }}
+        >
+          ?
         </button>
-        <button type="button" title="이 화면에서 취소한 편집 다시 (⇧⌘Z)" disabled={!deck.canRedo} onClick={() => { deck.redo(); changed(); }} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          편집 다시
-        </button>
-        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
-        <button type="button" title="축소" onClick={() => canvas.current?.zoomBy(1 / 1.25)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-          −
-        </button>
-        <button type="button" title="확대" onClick={() => canvas.current?.zoomBy(1.25)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-          +
-        </button>
-        <button type="button" title="모든 슬라이드 보기 (⇧1)" onClick={() => canvas.current?.fit()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-          맞춤 보기
-        </button>
-        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
-        <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="rounded-md px-2 py-1 font-semibold hover:bg-[var(--chip)] disabled:opacity-35">
-          ▶ 발표하기
-        </button>
-        <button type="button" title={`지금 고른 슬라이드 ${slide + 1}부터 발표해요 (⇧F5)`} disabled={!count} onClick={() => present(slide)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          이 장부터
-        </button>
-        <button type="button" title="모든 슬라이드를 PDF 파일 하나로 저장해요" disabled={!count || !!pdf} onClick={() => void exportPdf()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-          {pdf ? `PDF 만드는 중… ${pdf.done}/${pdf.total}` : "PDF로 저장"}
-        </button>
-        {toolbar && <span className="mx-1 h-4 w-px bg-[var(--line)]" />}
         {toolbar}
-        <span className="ml-auto text-[11px] text-[var(--done)]">{count}장 · 슬라이드 {slide + 1}</span>
+        <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
+          {count ? slide + 1 : 0}/{count}
+        </span>
+        <div className="flex items-center overflow-hidden rounded-full" style={{ background: "var(--amber)", color: "#2B2520" }}>
+          <button type="button" title="첫 장부터 전체 화면으로 발표해요 (F5) · ← → 넘기기 · Esc 끝내기" disabled={!count} onClick={() => present(0)} className="py-1 pr-1.5 pl-3 font-semibold hover:bg-black/5 disabled:opacity-35">
+            ▶ 발표하기
+          </button>
+          <ToolMenu
+            label="▾"
+            ariaLabel="발표 더 보기"
+            title="이 장부터 발표 (⇧F5)"
+            align="right"
+            disabled={!count}
+            className="border-l border-black/10 py-1 pr-2.5 pl-1.5 text-[10px] hover:bg-black/5"
+            items={[
+              { label: "처음부터", hint: "F5", run: () => present(0) },
+              { label: "이 장부터", hint: "⇧F5", title: `지금 고른 슬라이드 ${slide + 1}부터 발표해요`, run: () => present(slide) },
+            ]}
+          />
+        </div>
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="w-56 shrink-0 overflow-y-auto border-r border-[var(--line)]">
+        {/* side panels give way before the canvas does (narrow window or ⌘+ app zoom) */}
+        <aside className="w-56 min-w-32 shrink overflow-y-auto border-r border-[var(--line)]">
           <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} />
         </aside>
 
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-48 flex-1">
           <DeckCanvas
             ref={canvas}
             deck={deck}
@@ -215,14 +558,14 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             overlay={overlay}
             onRegionSelect={onRegionSelect}
             regionMode={regionMode}
-            onHistoryKey={onHistoryKey}
           />
         </div>
 
-        <aside className="w-60 shrink-0 overflow-y-auto border-l border-[var(--line)]">
+        <aside className="w-60 min-w-52 shrink overflow-y-auto border-l border-[var(--line)]">
           <PropsPanel deck={deck} cur={slide} sel={ids} onChange={changed} />
         </aside>
       </div>
+      {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
     </div>
   );

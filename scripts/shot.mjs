@@ -70,6 +70,8 @@ const SCREENS = {
   edit: "편집 (파일 편집 화면, 엔진이 없으면 설치 안내)",
   home: "홈 (프로젝트 목록)",
   settings: "팀 설정",
+  "perms-card": "팀 설정의 'macOS 권한 준비' 칸 (다시 열기 버튼)",
+  perms: "팀 설정에서 'macOS 권한 준비 → 다시 열기'를 눌러 뜬 권한 준비 창",
   shop: "츄르 상점 (관제탑에서 츄르 잔액 버튼을 눌러 연 상태)",
   "shop-cats": "상점 고양이 탭: 뽑기 버튼·확률표·보유 목록 (일부만 보유; -s gacha)",
   "shop-poor": "상점 고양이 탭: 츄르가 모자라 뽑기 버튼이 막힌 상태 (-s gacha-poor)",
@@ -90,7 +92,8 @@ const SCREENS = {
   "name-long": "너무 긴 이름을 적고 Enter를 눌렀을 때",
   "name-hold": "터치로 고양이를 길게 눌러 메뉴를 띄운 모습",
   "mode-menu": "맨 위 작업 모드 탭(기본 · PPTX)이 보이는 모습",
-  "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
+  "pptx-region-chat": "PPTX 탭 채팅: 영역 지시를 보낸 말풍선 (지시 글 + '📍영역 2개 (1장)' 칩, 칩을 눌러 펼친 모습; -s pptx)",
+  "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역 두 개(①②)를 고르고 지시 한 줄을 적은 모습 (영역 칩은 한 묶음) (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
   "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
   "slides-team": "Prism Slides 팀 작업 화면 (-s slides-team): 총괄 대화(작업 카드 칩·보고) + 발표 미리보기에서 J1·J2가 각자 다른 장을 맡아 이름표 표시",
@@ -98,10 +101,20 @@ const SCREENS = {
   "slides-tabs": "Prism Slides 작업 화면: '+' 메뉴에서 폴더의 자료(사진)를 열어 위쪽 탭이 늘어난 모습 (-s demo)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
-  "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
+  "pptx-keys": "PPTX 탭 단축키 검사: 레이어 목록에서 고른 뒤 ⌘D·Delete·한글 자판 R·? 를 눌러 확인하고 도움말을 띄운 모습 (-s pptx; 실패하면 오류로 끝남)",
+  "pptx-keys-ppt": "PPTX 탭 단축키 도움말에서 '파워포인트식'을 고른 모습 (-s pptx)",
+  "keys-settings": "팀 설정의 '발표 자료 단축키' 칸 (피그마식 / 파워포인트식)",
+  "pptx-pdf": "PPTX 탭에서 '파일 ▾ → PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
+  "pptx-workarea": "PPTX 탭 슬라이드 밖 작업대: 왼쪽에 네모를 그리고, 오른쪽에 사진을 놓고, 하나는 슬라이드에 걸치게 옮긴 모습 (pptx·PDF도 shots/에 받음; -s pptx)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
+  "pptx-menu": "PPTX 탭 도구줄에서 '파일 ▾' 메뉴를 연 모습 (저장·pptx로 저장·불러오기·PDF로 저장; -s pptx)",
+  "pptx-undo": "PPTX 탭 도구줄에서 되돌리기 옆 ▾ 메뉴(다시 하기·파일 한 단계 전으로)를 연 모습 (-s pptx)",
+  "pptx-zoom-fit": "PPTX 캔버스 '맞춤 보기': 도형 선택(손잡이) + 영역① + 팀원 커서 이름표 (배율 비교용; -s pptx)",
+  "pptx-zoom-50": "위와 같은 장면을 '보기 ▾ → 50%'로 (-s pptx)",
+  "pptx-zoom-100": "위와 같은 장면을 '보기 ▾ → 100%'로 (-s pptx)",
+  "pptx-zoom-200": "위와 같은 장면을 '보기 ▾ → 200%'로 (-s pptx)",
   "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -231,6 +244,13 @@ function fakeApi(cmd, args, data) {
       return data.prefs;
     case "install_check":
       return data.install ?? null;
+    // 권한 준비 창: 전체 디스크·화면 기록은 아직, 폴더는 한 번 물어본 적 없음
+    case "perm_status":
+      return { mac: true, screen: false, fullDisk: false };
+    case "perm_ask_folders":
+      return [{ id: "desktop", ok: true }, { id: "documents", ok: true }, { id: "downloads", ok: false }];
+    case "perm_ask_screen":
+      return false;
     case "prefs_set_coat": {
       const coats = { ...data.prefs?.coats };
       if (args.coat) coats[args.member] = args.coat;
@@ -630,7 +650,7 @@ async function openScreen(page, screen, o, data) {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
         if (a) Object.assign(set, { view: { name: "agent", id: a.id }, projectId: focus });
-      } else if (screen === "settings" || screen === "slides-ai") Object.assign(set, { view: { name: "settings" }, projectId: focus });
+      } else if (screen === "settings" || screen === "slides-ai" || screen === "keys-settings" || screen.startsWith("perms")) Object.assign(set, { view: { name: "settings" }, projectId: focus });
       else Object.assign(set, { view: { name: "main" }, projectId: focus ?? app.getState().projectId });
       app.setState(set);
       if (screen === "edit" && edit) window.__openEdit(edit.projectId, edit.taskId, edit.path);
@@ -679,11 +699,60 @@ async function openScreen(page, screen, o, data) {
       await page.waitForTimeout(400);
       await page.evaluate(() => {
         const projectId = window.__app.getState().projectId;
-        const ev = (agentId, name, input, tool) => ({ projectId, agentId, name, phase: "start", call: { engine: "deckcraft", tool, input } });
-        window.__demoCursorEvent(ev("w1", "W1", { index: 0, id: 4, fill: "#F5B301" }, "shape.set"));
-        window.__demoCursorEvent(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
+        const ev = (agentId, name, input, tool, phase = "start") => ({ projectId, agentId, name, phase, call: { engine: "deckcraft", tool, input } });
+        const send = (e) => window.__demoCursorEvent(e);
+        // W1: 클릭(색 바꾸기) → 끌어 옮기기 → 크기 조절이 한꺼번에 몰려 온다 (줄 세워 차례로 보여야 한다)
+        const fill = ev("w1", "W1", { index: 0, id: 4, fill: "#F5B301" }, "shape.set");
+        const move = ev("w1", "W1", { index: 0, id: 4, x: 120, y: 80 }, "shape.move");
+        const size = ev("w1", "W1", { index: 0, id: 4, w: 300, h: 120 }, "shape.resize");
+        send(fill);
+        send({ ...fill, phase: "end" });
+        send(move);
+        send({ ...move, phase: "end" });
+        send(size);
+        // W2: 글자 입력 (글상자 안에 깜빡이는 커서)
+        send(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
       });
-      await page.waitForTimeout(900);
+      await page.waitForTimeout(o.frames > 1 ? 200 : 2600);
+    }
+    if (screen.startsWith("pptx-zoom-")) {
+      // 배율이 달라도 손잡이·테두리·번호·이름표가 같은 화면 크기로 보이는지 비교하는 장면
+      await page.getByRole("button", { name: "영역 지정" }).waitFor({ timeout: 20000 });
+      const label = await page.getByText("슬라이드 1", { exact: true }).first().boundingBox();
+      const sx = label.x;
+      const sy = label.y + label.height + 6;
+      await page.getByRole("button", { name: "영역 지정" }).click();
+      await page.mouse.move(sx + 20, sy + 70);
+      await page.mouse.down();
+      await page.mouse.move(sx + 150, sy + 110, { steps: 6 });
+      await page.mouse.up();
+      // 슬라이드 1의 제목 글상자를 고른다 (영역을 잡으면 선택이 풀리니 그 뒤에) (왼쪽 요소 목록에서)
+      await page.locator("aside").getByText("회사 소개 발표", { exact: true }).last().click();
+      await page.waitForFunction(() => typeof window.__demoCursorEvent === "function");
+      await page.evaluate(() => {
+        const projectId = window.__app.getState().projectId;
+        window.__demoCursorEvent({ projectId, agentId: "w1", name: "W1", phase: "start", call: { engine: "deckcraft", tool: "shape.set", input: { index: 0, id: 3, fill: "#F5B301" } } });
+      });
+      const z = screen.slice("pptx-zoom-".length);
+      await page.getByRole("button", { name: "보기", exact: true }).click();
+      await page.getByRole("menuitem", { name: z === "fit" ? /맞춤 보기/ : `${z}%` }).click();
+      // 영역 ①이 캔버스 왼쪽 위에 오도록 휠로 옮긴다 (배율만 다르고 같은 자리를 비교)
+      await page.waitForTimeout(300);
+      const cv = await page.locator("[data-region]").first().evaluate((el) => {
+        const c = el.closest(".relative.size-full").getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        return { cx: c.x + c.width / 2, cy: c.y + c.height / 2, dx: r.x - (c.x + 60), dy: r.y - (c.y + 80) };
+      });
+      await page.locator("[data-region]").first().evaluate((el, d) => {
+        el.closest(".relative.size-full").dispatchEvent(new WheelEvent("wheel", { deltaX: d.dx, deltaY: d.dy, bubbles: true, cancelable: true }));
+      }, cv);
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(1200);
+      const m = await page.evaluate(() => {
+        const pick = (sel) => { const el = document.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return `${Math.round(r.width * 10) / 10}x${Math.round(r.height * 10) / 10}`; };
+        return { handle: pick("[data-handle]"), nametag: [...document.querySelectorAll("span,div")].filter((e) => e.textContent === "W1" && !e.children.length).map((e) => { const r = e.getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}`; })[0], badge: pick("[data-region] > span"), remove: pick("[data-region] > button") };
+      });
+      console.log(`배율 ${z}: 손잡이 ${m.handle} · 이름표 ${m.nametag} · 번호 ${m.badge} · × ${m.remove}`);
     }
     if (screen === "pptx-present") {
       await page.getByRole("button", { name: /발표하기/ }).click({ timeout: 20000 });
@@ -693,19 +762,30 @@ async function openScreen(page, screen, o, data) {
       await page.keyboard.press("Escape");
       await show.waitFor({ state: "detached", timeout: 5000 });
       console.log("발표: Esc로 닫힘 확인");
-      await page.getByRole("button", { name: "이 장부터" }).click();
+      await page.getByRole("button", { name: "발표 더 보기" }).click();
+      await page.getByRole("menuitem", { name: /이 장부터/ }).click();
       await show.waitFor();
       await page.keyboard.press("ArrowRight");
       await page.mouse.move(10, 10);
     }
     if (screen === "pptx-pdf") {
       // 브라우저에선 PDF가 내려받기로 온다: shots/ 에 저장해 둔다
-      const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByRole("button", { name: "PDF로 저장" }).click({ timeout: 20000 })]);
+      const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 }).then(() => page.getByRole("menuitem", { name: /PDF로 저장/ }).click())]);
       const file = path.join(o.out, `${o.name || o.scenario}-${dl.suggestedFilename()}`);
       await dl.saveAs(file);
       console.log(`PDF 저장: ${file}`);
     }
     if (screen === "pptx-picture") await insertPictures(page);
+    if (screen === "pptx-workarea") await useWorkArea(page, o);
+    if (screen === "pptx-keys" || screen === "pptx-keys-ppt") await tryShortcuts(page, screen === "pptx-keys-ppt");
+    if (screen === "pptx-menu") {
+      await page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 });
+      await page.getByRole("menu", { name: "파일" }).waitFor();
+    }
+    if (screen === "pptx-undo") {
+      await page.getByRole("button", { name: "되돌리기 더 보기" }).click({ timeout: 20000 });
+      await page.getByRole("menu", { name: "되돌리기 더 보기" }).waitFor();
+    }
     if (screen === "pptx-start" || screen === "pptx-drafting") {
       const form = page.getByRole("form", { name: "발표 자료 시작 도우미" });
       await form.waitFor({ timeout: 10000 });
@@ -717,22 +797,57 @@ async function openScreen(page, screen, o, data) {
         await page.getByRole("status", { name: "초안 만드는 중" }).waitFor({ timeout: 5000 });
       }
     }
+    if (screen === "pptx-region-chat") {
+      // 영역 지시를 보낸 뒤의 PPTX 채팅 말풍선 (긴 영역 글은 칩으로 접힌다)
+      await page.evaluate(() => {
+        const st = window.__app.getState();
+        const pid = st.projectId;
+        const t = st.teams[pid];
+        const text = "1번은 글씨 크게, 2번은 사진으로\n\n[영역1] 발표자료.pptx 1장 (x6% y22% w34% h70%) 도형 #2 \"회사 소개 발표\", #3 \"2026년 상반기 한글 시험 문서\"\n[영역2] 1장 (x10% y60% w40% h25%) 도형 #4 Rectangle 3";
+        const msg = { id: 9001, kind: "me", text, taskIds: [], at: Date.now(), escalation: null, permission: null };
+        window.__app.setState({ teams: { ...st.teams, [pid]: { ...t, deckChat: [...(t.deckChat ?? []), msg] } } });
+      });
+      await page.getByRole("button", { name: /📍영역 2개/ }).click({ timeout: 5000 });
+    }
     if (screen === "pptx-region") {
       // 미리보기가 준비돼야 '영역 지정' 버튼이 생긴다 (엔진이 설치돼 있어야 함)
       await page.getByRole("button", { name: "영역 지정" }).click({ timeout: 20000 });
       const box = await page.getByRole("region", { name: "발표 자료 편집" }).boundingBox();
       // 맞춤 보기에서 슬라이드 1은 가운데 위쪽: 그 안에서 드래그한다
-      await page.mouse.move(box.x + box.width * 0.36, box.y + box.height * 0.24);
-      await page.mouse.down();
-      await page.mouse.move(box.x + box.width * 0.6, box.y + box.height * 0.36, { steps: 6 });
-      await page.mouse.up();
-      await page.getByRole("textbox", { name: "이 영역에 시킬 일" }).fill("여기 글씨 크게");
+      // 슬라이드 1의 자리: '슬라이드 1' 이름표 바로 아래 (도구줄 모양이 바뀌어도 따라간다)
+      const label = await page.getByText("슬라이드 1", { exact: true }).first().boundingBox();
+      const sx = label ? label.x : box.x + box.width * 0.36;
+      const sy = label ? label.y + label.height + 6 : box.y + box.height * 0.24;
+      const dragArea = async (x0, y0, x1, y1) => {
+        await page.mouse.move(sx + x0, sy + y0);
+        await page.mouse.down();
+        await page.mouse.move(sx + x1, sy + y1, { steps: 6 });
+        await page.mouse.up();
+      };
+      // 영역 두 개: 번호(1, 2)가 붙고 지시는 한 줄
+      await dragArea(14, 10, 150, 50);
+      await dragArea(20, 66, 170, 100);
+      await page.getByRole("textbox", { name: "선택 영역에 시킬 일" }).fill("1번은 글씨 크게, 2번은 사진으로");
     }
   }
   if (screen.startsWith("account")) {
     await page.evaluate(() => window.__app.getState().openAccounts());
     await page.getByRole("dialog", { name: "계정" }).waitFor();
     if (screen === "account-end") await page.getByRole("dialog", { name: "계정" }).evaluate((el) => (el.scrollTop = el.scrollHeight));
+  }
+  if (screen === "keys-settings") {
+    const card = page.getByRole("heading", { name: "발표 자료 단축키" });
+    await card.waitFor({ timeout: 15000 });
+    await card.evaluate((el) => el.closest("section")?.scrollIntoView({ block: "center" }));
+  }
+  if (screen.startsWith("perms")) {
+    const card = page.getByRole("heading", { name: "macOS 권한 준비" });
+    await card.waitFor({ timeout: 15000 });
+    await card.scrollIntoViewIfNeeded();
+    if (screen === "perms") {
+      await page.getByRole("button", { name: "다시 열기" }).click();
+      await page.getByRole("dialog", { name: "권한 준비하기" }).waitFor();
+    }
   }
   if (screen.startsWith("install-")) await page.getByRole("alertdialog").waitFor({ timeout: 15000 });
   if (screen === "arrange" || screen === "lift") {
@@ -941,7 +1056,141 @@ main().then(
   },
 );
 
+/** PPTX 단축키 검사: 보드가 아닌 곳(레이어 목록)을 누른 뒤에도 키가 먹는지, 한글 자판에서도 도구 키가 먹는지 */
+async function tryShortcuts(page, ppt) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  await page.waitForTimeout(400);
+  const layers = page.getByRole("region", { name: "발표 자료 편집" }).locator("aside").first();
+  const rows = layers.locator("li > div");
+  const count = () => rows.count();
+  const before = await count();
+  // 레이어 목록의 마지막 줄(지금 장의 도형)을 누른다: 예전엔 여기서 보드 포커스가 빠져 키가 안 먹었다
+  await rows.last().click();
+  await page.keyboard.press("ControlOrMeta+d");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before + 1) throw new Error(`⌘D 복제가 안 됐어요 (${before} → ${await count()})`);
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before) throw new Error("Delete 지우기가 안 됐어요");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before + 1) throw new Error("⌘Z 되돌리기가 안 됐어요");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.waitForTimeout(150);
+  if ((await count()) !== before) throw new Error("⌘Z로 처음 모습까지 되돌아가지 않았어요");
+  console.log("  OK   레이어 목록을 누른 뒤에도 ⌘D · → · Delete · ⌘Z");
+  // 한글 자판의 R(ㄱ): 물리 키로 알아본다
+  await page.evaluate(() => document.body.dispatchEvent(new KeyboardEvent("keydown", { code: "KeyR", key: "ㄱ", bubbles: true, cancelable: true })));
+  // 도형은 '도형 ▾' 메뉴 하나로 접혀 있다: 사각형을 고르면 메뉴 이름이 '사각형 ▾'로 바뀐다
+  const shapeMenu = page.getByRole("button", { name: "도형", exact: true });
+  const isRect = async () => (await shapeMenu.textContent())?.includes("사각형");
+  if (!(await isRect())) throw new Error("한글 자판 R(ㄱ)로 사각형 도구가 안 골라졌어요");
+  await page.keyboard.press("Escape");
+  console.log("  OK   한글 자판 R(ㄱ) → 사각형 도구, Esc → 선택");
+  // 글자 입력 중에는 도구 키가 글자로 들어간다 (영역 지정 입력칸 대신 레이어 이름 바꾸기 칸)
+  await rows.last().dblclick();
+  const name = layers.locator("input").first();
+  if (await name.count()) {
+    await name.press("End");
+    await name.type("r");
+    if (await isRect()) throw new Error("글자 입력 중에 R이 도구를 바꿨어요");
+    await name.press("Escape");
+    console.log("  OK   글자 입력 중 R은 글자로 들어감");
+  }
+  await page.keyboard.press("Shift+Slash");
+  const help = page.getByRole("dialog", { name: "단축키" });
+  await help.waitFor({ timeout: 3000 });
+  console.log("  OK   ? → 단축키 도움말");
+  if (ppt) await help.getByRole("radio", { name: "파워포인트식" }).click();
+  await page.mouse.move(5, 5);
+}
+
 /** PPTX 캔버스에 사진 넣기: 슬라이드 1에 끌어놓기(webp→png 변환), ⌘V 붙여넣기(png), '사진' 버튼(파일 고르기) */
+/** the PPTX work area (작업대): draw, drop and move things beside slide 1, then download the pptx and PDF */
+async function useWorkArea(page, o) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  const board = page.locator('div[tabindex="0"].select-none').first();
+  await board.waitFor();
+  await page.waitForTimeout(400);
+  const slideRect = () => board.evaluate((el) => {
+    const r = el.querySelector(".bg-white")?.getBoundingClientRect();
+    return r && { x: r.x, y: r.y, w: r.width, h: r.height };
+  });
+  // slide 1 at about 45% of the board's width, in the middle (its work area shows all around)
+  let b = await board.boundingBox();
+  let s = await slideRect();
+  await board.evaluate((el, { x, y, f }) => el.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, ctrlKey: true, clientX: x, clientY: y, deltaY: -Math.log(f) / 0.003 })), { x: s.x + s.w / 2, y: s.y + s.h / 2, f: (b.width * 0.45) / s.w });
+  await page.waitForTimeout(200);
+  s = await slideRect();
+  await page.mouse.move(s.x + s.w / 2, s.y + s.h / 2);
+  await page.mouse.wheel(s.x + s.w / 2 - (b.x + b.width / 2), s.y + s.h / 2 - (b.y + b.height / 2));
+  await page.waitForTimeout(200);
+  s = await slideRect();
+  // 1) 네모 그리기: 슬라이드 왼쪽 작업대
+  await board.focus();
+  await page.keyboard.press("r");
+  await page.mouse.move(s.x - s.w * 0.4, s.y + s.h * 0.15);
+  await page.mouse.down();
+  await page.mouse.move(s.x - s.w * 0.08, s.y + s.h * 0.45, { steps: 6 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  // 2) 사진 끌어놓기: 슬라이드 오른쪽 작업대
+  const bytes = await page.evaluate(async () => {
+    const c = document.createElement("canvas");
+    c.width = 600;
+    c.height = 400;
+    const g = c.getContext("2d");
+    const gr = g.createLinearGradient(0, 0, 600, 400);
+    gr.addColorStop(0, "#2f3e66");
+    gr.addColorStop(1, "#e58f4c");
+    g.fillStyle = gr;
+    g.fillRect(0, 0, 600, 400);
+    g.fillStyle = "#fff";
+    g.font = "bold 60px sans-serif";
+    g.textAlign = "center";
+    g.fillText("작업대 사진", 300, 220);
+    const blob = await new Promise((ok) => c.toBlob(ok, "image/png"));
+    return Array.from(new Uint8Array(await blob.arrayBuffer()));
+  });
+  await board.evaluate(
+    (el, { bytes, x, y }) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "작업대.png", { type: "image/png" }));
+      for (const type of ["dragenter", "dragover", "drop"]) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt }));
+    },
+    { bytes, x: s.x + s.w * 1.27, y: s.y + s.h * 0.3 },
+  );
+  await page.waitForTimeout(600);
+  // 3) 방금 놓은 사진을 슬라이드 오른쪽 끝에 걸치게 아래로 끌어 옮긴다
+  await page.mouse.move(s.x + s.w * 1.27, s.y + s.h * 0.3);
+  await page.mouse.down();
+  await page.mouse.move(s.x + s.w * 1.05, s.y + s.h * 0.72, { steps: 8 });
+  await page.mouse.up();
+  await page.waitForTimeout(200);
+  // 4) 그린 네모는 작업대에 그대로; 하나 더: 사진을 하나 더 놓아 작업대에 둔다
+  await board.evaluate(
+    (el, { bytes, x, y }) => {
+      const dt = new DataTransfer();
+      dt.items.add(new File([new Uint8Array(bytes)], "작업대2.png", { type: "image/png" }));
+      for (const type of ["dragenter", "dragover", "drop"]) el.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, clientX: x, clientY: y, dataTransfer: dt }));
+    },
+    { bytes, x: s.x + s.w * 1.27, y: s.y + s.h * 0.15 },
+  );
+  await page.waitForTimeout(600);
+  // 내보낸 파일: pptx·PDF를 shots/에 받아 둔다
+  for (const item of [/pptx로 저장/, /PDF로 저장/]) {
+    const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 }).then(() => page.getByRole("menuitem", { name: item }).click())]);
+    const file = path.join(o.out, `${o.name || o.scenario}-workarea-${dl.suggestedFilename()}`);
+    await dl.saveAs(file);
+    console.log(`내보냄: ${file}`);
+  }
+  await page.keyboard.press("Escape");
+  await page.mouse.move(b.x + 5, b.y + 5);
+  await page.waitForTimeout(300);
+}
+
 async function insertPictures(page) {
   await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
   const board = page.locator('div[tabindex="0"].select-none').first();
