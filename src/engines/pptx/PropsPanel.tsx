@@ -5,6 +5,7 @@ import { EMU_PT, EMU_PX, type Deck, type Para, type Shape } from "./model";
 import { SlidePanel } from "./SlidePanel";
 import { TextFormatPanel } from "./TextFormatPanel";
 import { ShapeStylePanel } from "./ShapeStylePanel";
+import { TablePanel } from "./TablePanel";
 
 type Unit = "px" | "pt";
 
@@ -133,6 +134,8 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
           <TextFormatPanel deck={deck} cur={cur} shapes={shapes} onChange={onChange} onError={setMsg} />
         </Group>
       )}
+
+      {shapes.length === 1 && shapes[0].kind === "table" && <TablePanel deck={deck} cur={cur} shape={shapes[0]} onChange={onChange} />}
 
       {msg && <p className="text-[11px] text-[var(--block-ink)]">{msg}</p>}
     </div>

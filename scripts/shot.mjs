@@ -111,6 +111,8 @@ const SCREENS = {
   "pptx-work": "PPTX 작업대 동작 검사: 작업대에 그리기·클릭 선택·안팎으로 끌기·크기 조절·글 편집·고무줄 선택·마우스 자리에 붙여넣기·지우기를 차례로 눌러 확인 (-s pptx; 실패하면 오류로 끝남)",
   "pptx-style": "PPTX 탭 선·채우기 서식: 네모·별·선을 그려 점선·두께·투명도·그림자·화살표 끝을 넣고, 오른쪽 서식 칸을 보여준 모습 (-s pptx)",
   "pptx-shapes": "PPTX 탭 도형 모양 갤러리: 화살표·별·말풍선·하트를 골라 그린 뒤 '모양 ▾' 갤러리를 연 모습 (-s pptx)",
+  "pptx-table": "PPTX 탭 표: '표 ▾'에서 4행×4열을 골라 넣고, 칸을 더블클릭해 글을 쓰고 Tab으로 옮겨 채운 뒤 오른쪽 '표' 패널 (-s pptx)",
+  "pptx-table-grid": "PPTX 탭 '표 ▾' 격자에서 3행×5열을 가리킨 모습 (-s pptx)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
@@ -821,6 +823,7 @@ async function openScreen(page, screen, o, data) {
     if (screen === "pptx-workarea") await useWorkArea(page, o);
     if (screen === "pptx-shapes") await drawPresetShapes(page);
     if (screen === "pptx-style") await styleShapes(page);
+    if (screen === "pptx-table" || screen === "pptx-table-grid") await makeTable(page, screen === "pptx-table-grid");
     if (screen === "pptx-work") await tryWorkArea(page);
     if (screen === "pptx-keys" || screen === "pptx-keys-ppt") await tryShortcuts(page, screen === "pptx-keys-ppt");
     if (screen === "pptx-text") await tryTextFormat(page);
@@ -1596,7 +1599,6 @@ async function insertPictures(page) {
   console.log(`  사진 넣기: 캔버스에 보이는 blob 그림 ${n}개`);
 }
 
-// 도형 모양 갤러리(T-217): 몇 가지를 골라 슬라이드에 끌어 그리고, 갤러리를 다시 연다
 /** pptx-style: shapes drawn and given line/fill/shadow looks from the right column (ShapeStylePanel) */
 async function styleShapes(page) {
   await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
@@ -1647,6 +1649,37 @@ async function styleShapes(page) {
   await page.waitForTimeout(400);
 }
 
+async function makeTable(page, gridOnly) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  await page.waitForTimeout(400);
+  await page.getByRole("button", { name: "표 ▾" }).click();
+  const grid = page.getByRole("dialog", { name: "표 넣기" });
+  if (gridOnly) {
+    await grid.getByRole("button", { name: "3행 5열 표" }).hover();
+    await page.waitForTimeout(200);
+    return;
+  }
+  await grid.getByRole("button", { name: "4행 4열 표" }).click();
+  await page.waitForTimeout(300);
+  // 새 표는 슬라이드 가운데, 폭 2/3, 행 높이 0.4in (슬라이드 높이의 약 5.4%)
+  const slide = page.locator('div[tabindex="0"].select-none .bg-white').first();
+  const s = await slide.boundingBox();
+  const rowH = (370840 / 6858000) * s.height;
+  await page.mouse.dblclick(s.x + s.width * 0.25, s.y + s.height / 2 - rowH * 1.5);
+  const rows = [["항목", "1분기", "2분기", "3분기"], ["매출", "120", "150", "180"], ["비용", "80", "90", "95"], ["이익", "40", "60", "85"]];
+  for (const [i, row] of rows.entries()) {
+    for (const [j, v] of row.entries()) {
+      const box = page.getByRole("textbox", { name: `표 칸 ${i + 1}행 ${j + 1}열` });
+      await box.waitFor({ timeout: 5000 });
+      await box.fill(v);
+      if (i < rows.length - 1 || j < row.length - 1) await box.press("Tab");
+      else await box.press("Escape");
+    }
+  }
+  await page.waitForTimeout(300);
+}
+
+// 도형 모양 갤러리(T-217): 몇 가지를 골라 슬라이드에 끌어 그리고, 갤러리를 다시 연다
 async function drawPresetShapes(page) {
   await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
   await page.waitForTimeout(400);

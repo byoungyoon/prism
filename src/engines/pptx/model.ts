@@ -11,6 +11,7 @@ import { readTransition, type Transition } from "./slideStyle.ts";
 import { presetLabel } from "./presetShapes.ts";
 import { autoNumLabel } from "./textFormat.ts";
 import { readLineStyle, readShadow, type ArrowEnd, type LineDash, type Shadow } from "./shapeStyle.ts";
+import { readTable, type TableInfo } from "./tableEdit.ts";
 
 export const EMU_PX = 9525;
 export const EMU_PT = 12700;
@@ -93,6 +94,8 @@ export interface Shape extends Box {
   /** a group's members, already in slide coordinates */
   children: Shape[];
   table: string[][] | null;
+  /** a table's grid, cell looks and merges (tableEdit.ts) */
+  tableInfo?: TableInfo;
   /** the text as plain lines */
   text: string;
   /** can carry text (sp) */
@@ -1311,7 +1314,8 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
     if (uri.endsWith("/table")) {
       const tbl = kid(data, "tbl");
       const table = kids(tbl, "tr").map((tr) => kids(tr, "tc").map((tc) => kids(kid(tc, "txBody"), "p").map(plainOfPara).join("\n")));
-      return { ...base, kind: "table", table, textable: false, text: table.map((r) => r.join("\t")).join("\n") };
+      const tableInfo = readTable(tbl, (e) => c.deck._color(e, c.th), (v) => c.th.colors.get(v) ?? c.th.colors.get({ lt1: "bg1", dk1: "tx1" }[v] ?? ""));
+      return { ...base, kind: "table", table, tableInfo, textable: false, text: table.map((r) => r.join("\t")).join("\n") };
     }
     return { ...base, kind: uri.includes("chart") ? "chart" : "other", textable: false };
   }
