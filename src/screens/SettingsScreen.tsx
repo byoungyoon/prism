@@ -9,6 +9,7 @@ import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
 import { IS_MAC, usePermSheet } from "../components/PermissionSetup";
+import { KeyStylePicker } from "../engines/pptx/ShortcutHelp";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -505,6 +506,13 @@ export function SettingsScreen() {
           <span className="text-[12px] leading-relaxed text-ink-2">
             팀원들을 동글동글한 캐릭터로 보여줘요. 앱 화면 곳곳을 돌아다니며 자기 일이 있는 곳(작업 보드, 보고, 허락 요청, 편집 화면)으로 걸어가요. 이 기기에만 적용되고, 기기에서 &lsquo;동작 줄이기&rsquo;를 켜두면 움직임은 멈춰요.
           </span>
+        </Card>
+
+        <Card title="발표 자료 단축키">
+          <span className="text-[12px] leading-relaxed text-ink-2">
+            PPTX 화면에서 쓸 단축키 방식을 골라요. 이 기기에 저장되고, PPTX 화면 도구줄의 &lsquo;?&rsquo; 버튼이나 <kbd>?</kbd> 키로 목록을 볼 수 있어요.
+          </span>
+          <KeyStylePicker />
         </Card>
 
         <Card title="허락 방식">

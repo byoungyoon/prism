@@ -6,8 +6,10 @@ import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
 import { DeckCanvas, type Editing, type CanvasApi, type CanvasHandle } from "./DeckCanvas";
 import { LayersPanel } from "./LayersPanel";
 import { PropsPanel } from "./PropsPanel";
-import type { Box, Deck } from "./model";
+import { EMU_PX, type Box, type Deck, type ShapeClip } from "./model";
 import type { Tool } from "./canvasMath";
+import { actionFor, getKeyStyle, useKeyStyle, type Action } from "./keymap";
+import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
@@ -61,8 +63,29 @@ const TOOLS: { tool: Tool; label: string; key: string }[] = [
 const SHAPES: { tool: Tool; label: string; key: string }[] = [
   { tool: "rect", label: "사각형", key: "R" },
   { tool: "ellipse", label: "타원", key: "O" },
+  { tool: "line", label: "선", key: "L" },
 ];
 const BTN = "rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35";
+
+/** font sizes ⇧⌘> / ⇧⌘< step through (as in PowerPoint) */
+const SIZES = [8, 9, 10, 10.5, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 40, 44, 48, 54, 60, 66, 72, 80, 88, 96, 120, 144];
+const nextSize = (pt: number, step: 1 | -1) =>
+  step > 0 ? (SIZES.find((x) => x > pt + 0.01) ?? Math.round(pt * 1.1)) : ([...SIZES].reverse().find((x) => x < pt - 0.01) ?? Math.max(1, Math.round(pt * 0.9)));
+
+/** the board's clipboard: shapes copied with ⌘C (kept across reloads of the deck) */
+let clip: ShapeClip | null = null;
+/** how many times the same copy was pasted on its own slide (each lands a step lower-right) */
+let pastes = 0;
+
+/** a key in a field (or a button's Enter/Space) is the field's own, never a board shortcut */
+function isField(t: EventTarget | null, key = ""): boolean {
+  if (!(t instanceof HTMLElement)) return false;
+  if (t.isContentEditable) return true;
+  const tag = t.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return true;
+  if ((tag === "BUTTON" || tag === "A" || t.getAttribute("role") === "button") && (key === "Enter" || key === " ")) return true;
+  return false;
+}
 
 export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
@@ -78,6 +101,9 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   /** making the PDF: pages done / total */
   const [pdf, setPdf] = useState<{ done: number; total: number } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const [keyStyle] = useKeyStyle();
+  const [help, setHelp] = useState(false);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -148,16 +174,243 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     setSel(next);
   };
 
+  // ── shortcuts ──
+  // Read on the window, not on the board: a click on the tool bar or the layers list moves focus off
+  // the board, and the keys used to stop working then. Keys in a text field are never touched.
+
+  /** the action a shortcut asks for; true when it was used (the browser's own meaning is stopped) */
+  const act = (a: Action): boolean => {
+    const shapes = deck.slides()[slide]?.shapes ?? [];
+    const picked = shapes.filter((s) => ids.includes(s.id));
+    const textable = picked.filter((s) => s.textable);
+    switch (a.do) {
+      case "undo":
+      case "redo": {
+        const redo = a.do === "redo";
+        // in-memory steps first; with none left, the parent steps back the file's history
+        if (redo ? !deck.canRedo : !deck.canUndo) {
+          onHistoryKey?.(redo);
+          return true;
+        }
+        if (redo) deck.redo();
+        else deck.undo();
+        changed();
+        const left = deck.slides()[slide]?.shapes.map((s) => s.id) ?? [];
+        setSel(ids.filter((id) => left.includes(id)));
+        return true;
+      }
+      case "copy":
+      case "cut": {
+        if (!ids.length) return false;
+        clip = deck.copyShapes(slide, ids);
+        pastes = 0;
+        // the system clipboard gets the text, so an older picture there is not pasted instead
+        const text = picked.map((s) => s.text).filter(Boolean).join("\n");
+        void navigator.clipboard?.writeText(text || " ").catch(() => {});
+        if (a.do === "cut") {
+          deck.deleteShapes(slide, ids);
+          setSel([]);
+          changed();
+        }
+        return true;
+      }
+      case "paste":
+        return false; // handled by the paste event below (pictures) or its fallback
+      case "selectAll":
+        setSel(shapes.map((s) => s.id));
+        return true;
+      case "duplicate":
+        if (!ids.length) return true;
+        setSel(deck.duplicateShapes(slide, ids));
+        changed();
+        return true;
+      case "delete":
+        if (!ids.length) return false;
+        deck.deleteShapes(slide, ids);
+        setSel([]);
+        changed();
+        return true;
+      case "nudge": {
+        if (!picked.length) return false;
+        const d = (a.big ? 10 : 1) * EMU_PX;
+        deck.batch(() => {
+          for (const s of picked) deck.setBox(slide, s.id, { x: s.x + a.dx * d, y: s.y + a.dy * d, w: s.w, h: s.h });
+        });
+        changed();
+        return true;
+      }
+      case "escape":
+        if (help) setHelp(false);
+        else if (tool !== "select") setTool("select");
+        else if (ids.length) setSel([]);
+        else return false;
+        return true;
+      case "edit": {
+        const s = picked.length === 1 ? picked[0] : null;
+        if (!s?.textable || (s.kind !== "text" && s.kind !== "shape")) return false;
+        setEditing({ slide, id: s.id });
+        return true;
+      }
+      case "group": {
+        const id = deck.groupShapes(slide, ids, a.frame ? `프레임 ${slide + 1}-${ids.length}` : undefined);
+        if (id != null) {
+          setSel([id]);
+          changed();
+        }
+        return true;
+      }
+      case "ungroup": {
+        const groups = picked.filter((s) => s.kind === "group");
+        if (!groups.length) return true;
+        const out: number[] = [];
+        deck.batch(() => {
+          for (const g of groups) out.push(...deck.ungroupShapes(slide, g.id));
+        });
+        setSel([...ids.filter((id) => !groups.some((g) => g.id === id)), ...out]);
+        changed();
+        return true;
+      }
+      case "arrange": {
+        if (!ids.length) return true;
+        // keep the selection's order: the top-most goes first when moving backwards
+        const order = picked.map((s) => s.id);
+        if (a.how === "backward" || a.how === "back") order.reverse();
+        deck.batch(() => {
+          for (const id of order) deck.arrange(slide, id, a.how);
+        });
+        changed();
+        return true;
+      }
+      case "bold":
+      case "italic": {
+        if (!textable.length) return true;
+        const k = a.do;
+        const on = !textable[0].paras.some((p) => p.runs.some((r) => r[k]));
+        deck.batch(() => {
+          for (const s of textable) deck.setTextStyle(slide, s.id, { [k]: on });
+        });
+        changed();
+        return true;
+      }
+      case "fontSize": {
+        if (!textable.length) return true;
+        deck.batch(() => {
+          for (const s of textable) deck.setTextStyle(slide, s.id, { size: nextSize(s.paras[0]?.runs[0]?.size ?? 18, a.step) });
+        });
+        changed();
+        return true;
+      }
+      case "tool":
+        setTool(a.tool);
+        return true;
+      case "fit":
+        canvas.current?.fit();
+        return true;
+      case "zoom":
+        canvas.current?.zoomBy(a.factor);
+        return true;
+      case "newSlide": {
+        if (!count) return true;
+        const at = deck.duplicateSlide(slide, true);
+        changed();
+        pickSlide(at);
+        return true;
+      }
+      case "present":
+        if (!count) return true;
+        present(a.fromHere ? slide : 0);
+        return true;
+      case "help":
+        setHelp((h) => !h);
+        return true;
+    }
+  };
+  const actRef = useRef(act);
+  actRef.current = act;
+  const selRef = useRef({ slide, ids });
+  selRef.current = { slide, ids };
+  const showRef = useRef(show);
+  showRef.current = show;
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  /** a ⌘V waiting to learn whether the system clipboard holds pictures */
+  const pendingPaste = useRef<number | null>(null);
+
+  useEffect(() => {
+    /** the board takes keys when focus is on it, elsewhere in this editor, or nowhere (body) */
+    const owns = (t: EventTarget | null) => {
+      const el = root.current;
+      if (!el || !el.getClientRects().length) return false; // hidden (another mode is showing)
+      return t === document.body || t === document.documentElement || t == null || (t instanceof Node && el.contains(t));
+    };
+    const pasteShapes = () => {
+      if (!clip) return;
+      const s = selRef.current.slide;
+      pastes += 1;
+      const nudge = clip.from === deck.slidePaths()[s] ? 190500 * pastes : 0;
+      try {
+        const next = deck.pasteShapes(s, clip, nudge);
+        setSel(next);
+        setTool("select");
+        changed();
+      } catch (err) {
+        console.warn(err);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || showRef.current != null || editingRef.current) return;
+      if (!owns(e.target) || isField(e.target, e.key)) return;
+      const a = actionFor(e, getKeyStyle());
+      if (!a) return;
+      if (a.do === "paste") {
+        // let the paste event run first: pictures there win; otherwise our copied shapes go in
+        if (pendingPaste.current) clearTimeout(pendingPaste.current);
+        pendingPaste.current = window.setTimeout(() => {
+          pendingPaste.current = null;
+          pasteShapes();
+        }, 60);
+        return;
+      }
+      let used = false;
+      try {
+        used = actRef.current(a);
+      } catch (err) {
+        console.warn(err);
+        onError?.(`단축키를 처리하지 못했어요: ${err instanceof Error ? err.message : String(err)}`);
+        used = true;
+      }
+      if (used) e.preventDefault();
+    };
+    const onPaste = (e: ClipboardEvent) => {
+      if (showRef.current != null || editingRef.current || !owns(e.target) || isField(e.target)) return;
+      const files = Array.from(e.clipboardData?.items ?? [])
+        .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
+        .map((it) => it.getAsFile())
+        .filter((f): f is File => !!f);
+      if (pendingPaste.current) {
+        clearTimeout(pendingPaste.current);
+        pendingPaste.current = null;
+      }
+      e.preventDefault();
+      if (files.length) void canvas.current?.insertPictures(files);
+      else pasteShapes();
+    };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("paste", onPaste);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("paste", onPaste);
+      if (pendingPaste.current) clearTimeout(pendingPaste.current);
+    };
+    // reads the latest state through refs
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deck]);
+
   return (
     <div
-      className="flex size-full min-h-0 flex-col text-[var(--text)]"
+      ref={root}
+      className="relative flex size-full min-h-0 flex-col text-[var(--text)]"
       onPointerDownCapture={() => setDragging(true)}
-      onKeyDown={(e) => {
-        // F5 from the first slide, ⇧F5 from this one (as in PowerPoint)
-        if (e.key !== "F5" || editing) return;
-        e.preventDefault();
-        present(e.shiftKey ? slide : 0);
-      }}
     >
       <div className="flex shrink-0 flex-wrap items-center gap-0.5 border-b border-[var(--line)] bg-[var(--bg2)] px-2 py-1.5 text-[12px]">
         <ToolMenu
@@ -180,7 +433,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           <button
             key={t.tool}
             type="button"
-            title={`${t.label} (${t.key})`}
+            title={keyStyle === "figma" ? `${t.label} (${t.key})` : t.label}
             aria-pressed={tool === t.tool}
             onClick={() => setTool(t.tool)}
             className={`rounded-md px-2 py-1 ${tool === t.tool ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
@@ -191,7 +444,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         <ToolMenu
           label={`${shape?.label ?? "도형"} ▾`}
           ariaLabel="도형"
-          title="사각형 (R) · 타원 (O)"
+          title="사각형 (R) · 타원 (O) · 선 (L)"
           className={`rounded-md px-2 py-1 ${shape ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
           items={SHAPES.map((t) => ({ label: t.label, hint: t.key, checked: tool === t.tool, run: () => setTool(t.tool) }))}
         />
@@ -242,8 +495,21 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             { label: "확대", run: () => canvas.current?.zoomBy(1.25) },
             { label: "축소", run: () => canvas.current?.zoomBy(1 / 1.25) },
             { label: "맞춤 보기", hint: "⇧1", title: "모든 슬라이드 보기", run: () => canvas.current?.fit() },
+            { label: "단축키 보기", hint: "?", title: "단축키 목록 · 피그마식/파워포인트식 고르기", sep: true, run: () => setHelp(true) },
           ]}
         />
+        <button
+          type="button"
+          data-shortcut-button
+          title="단축키 보기 · 피그마식/파워포인트식 고르기 (?)"
+          aria-pressed={help}
+          onClick={() => setHelp((h) => !h)}
+          aria-label="단축키"
+          className={`grid size-5 place-items-center rounded-full text-[11px] font-semibold ${help ? "bg-[var(--navy)] text-[var(--me-fg)]" : "text-[var(--done)] hover:bg-[var(--chip)]"}`}
+          style={{ border: "1px solid var(--line)" }}
+        >
+          ?
+        </button>
         {toolbar}
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
           {count ? slide + 1 : 0}/{count}
@@ -286,7 +552,6 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             overlay={overlay}
             onRegionSelect={onRegionSelect}
             regionMode={regionMode}
-            onHistoryKey={onHistoryKey}
           />
         </div>
 
@@ -294,6 +559,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           <PropsPanel deck={deck} cur={slide} sel={ids} onChange={changed} />
         </aside>
       </div>
+      {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
     </div>
   );
