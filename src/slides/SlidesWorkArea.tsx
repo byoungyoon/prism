@@ -1,7 +1,7 @@
 // Prism Slides 작업 화면: 위쪽에 파일 탭 줄, 아래에 고른 파일. 발표 파일은 PptxMode(총괄 채팅 + 발표 미리보기)로,
 // 사진·PDF·글 파일은 MaterialView로 연다. 탭 상태는 작업 폴더별로 기억한다(localStorage).
 // DeckPreview 안쪽은 건드리지 않는다: 파일 경로 prop과 저장 상태 보고만 쓴다.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type FolderDoc } from "../lib/api";
 import { useApp } from "../store";
 import { PptxMode } from "../modes/PptxMode";
@@ -66,6 +66,22 @@ export function SlidesWorkArea() {
   tabsRef.current = tabs;
   const activeRef = useRef(active);
   activeRef.current = active;
+
+  // '+' 메뉴는 '+'의 오른쪽 끝에 맞춰 왼쪽으로 펼친다. 그래도 창(앱 화면) 밖으로 넘치면 창 안으로 밀어 넣는다.
+  // 앱 최상위(App.tsx)가 overflow-hidden이라 창 밖은 잘리므로 창 너비 기준으로 맞춘다.
+  const menuRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const el = menuRef.current;
+    if (!menu || !el) return;
+    el.style.transform = "";
+    const r = el.getBoundingClientRect();
+    const pad = 8;
+    const vw = document.documentElement.clientWidth;
+    let dx = 0;
+    if (r.right > vw - pad) dx = vw - pad - r.right;
+    if (r.left + dx < pad) dx = pad - r.left;
+    el.style.transform = dx ? `translateX(${dx}px)` : "";
+  }, [menu]);
 
   const activeTab = tabs.find((t) => t.path === active) ?? null;
   /** a deck tab with edits still being saved: switching now would lose them */
@@ -242,7 +258,7 @@ export function SlidesWorkArea() {
             +
           </button>
           {menu && (
-            <div role="menu" aria-label="작업 폴더 파일" className="glass absolute top-full left-0 z-20 mt-1 flex max-h-[320px] w-[260px] flex-col gap-0.5 overflow-y-auto rounded-xl p-1.5">
+            <div ref={menuRef} role="menu" aria-label="작업 폴더 파일" className="glass absolute top-full right-0 z-20 mt-1 flex max-h-[320px] w-[260px] max-w-[calc(100vw-16px)] flex-col gap-0.5 overflow-y-auto rounded-xl p-1.5">
               {docs.length === 0 && <span className="px-2 py-2 text-[12.5px] text-ink-2">이 폴더에 열 파일이 없어요.</span>}
               {docs.map((d) => (
                 <button key={d.path} type="button" role="menuitem" onClick={() => openFile(d.name)} className="flex items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-1.5 text-left text-[13px]">
