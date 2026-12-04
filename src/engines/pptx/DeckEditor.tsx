@@ -13,6 +13,7 @@ import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
+import { ArrangeMenu } from "./ArrangeMenu";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -502,6 +503,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             if (files.length) void canvas.current?.insertPictures(files);
           }}
         />
+        <ArrangeMenu deck={deck} slide={slide} ids={ids} onChange={changed} onError={onError} />
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         <div className="flex items-center">
           <button type="button" title="되돌리기 (⌘Z)" aria-label="되돌리기" disabled={!canUndo} onClick={undo} className="flex items-center rounded-l-md py-1 pr-1 pl-2 hover:bg-[var(--chip)] disabled:opacity-35">
