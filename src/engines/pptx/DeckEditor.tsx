@@ -13,6 +13,7 @@ import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
+import { applyFormat, readFormat, type PaintFormat } from "./formatPainter";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -78,6 +79,16 @@ const nextSize = (pt: number, step: 1 | -1) =>
 let clip: ShapeClip | null = null;
 /** how many times the same copy was pasted on its own slide (each lands a step lower-right) */
 let pastes = 0;
+/** the look last copied with the format painter (⌥⌘C or the brush); kept across reloads like clip */
+let copied: PaintFormat | null = null;
+
+/** the brush pointer over the board while the painter is on */
+const BRUSH_CURSOR = `url("data:image/svg+xml,${encodeURIComponent(
+  "<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path d='M19 3l2 2-9.5 9.5-2-2z' fill='%23444'/><path d='M8.5 13.5c-2 0-3.5 1-3.5 3 0 1.5-1 2.5-2 3 2 1 5.5 1 6.5-1.5.8-1.5.5-3.5-1-4.5z' fill='%23d97706'/></svg>",
+)}") 2 22, crosshair`;
+
+/** the same shape list (order aside) */
+const sameIds = (a: number[], b: number[]) => a.length === b.length && a.every((id) => b.includes(id));
 
 /** a key in a field (or a button's Enter/Space) is the field's own, never a board shortcut */
 /** inputs that take no typing: they only want arrows / space / letters, so ⌘ shortcuts still go to the board */
@@ -112,6 +123,10 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const root = useRef<HTMLDivElement>(null);
   const [keyStyle] = useKeyStyle();
   const [help, setHelp] = useState(false);
+  /** the format painter: the look it applies, and whether it stays on until Esc (a double click) */
+  const [paint, setPaint] = useState<{ fmt: PaintFormat; sticky: boolean } | null>(null);
+  const paintRef = useRef(paint);
+  paintRef.current = paint;
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -177,7 +192,32 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     } else fileHistory?.go(true);
   };
   const shape = SHAPES.find((t) => t.tool === tool);
+
+  /** takes the look of the first copyable shape in the selection (kept as the copied look) */
+  const copyFromSelection = () => {
+    const shapes = deck.slides()[slide]?.shapes ?? [];
+    const f = shapes
+      .filter((s) => ids.includes(s.id))
+      .map(readFormat)
+      .find((x): x is PaintFormat => !!x);
+    if (f) copied = f;
+  };
+  /** writes a look onto the given shapes of a slide (one undo step) */
+  const applyPaintTo = (s: number, targets: number[], fmt: PaintFormat) => {
+    if (applyFormat(deck, s, targets, fmt)) changed();
+  };
+  const paintOff = () => {
+    paintRef.current = null;
+    setPaint(null);
+  };
+
   const select = ({ slide: s, ids: next }: { slide: number; ids: number[] }) => {
+    // a click on another shape while the painter is on: the look goes onto what was picked
+    const p = paintRef.current;
+    if (p && next.length && !(s === slide && sameIds(next, sel))) {
+      applyPaintTo(s, next, p.fmt);
+      if (!p.sticky) paintOff();
+    }
     setCur(s);
     setSel(next);
   };
@@ -247,8 +287,22 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         changed();
         return true;
       }
+      case "paintCopy": {
+        // ⌥⌘C: take the look of the selection, and the next shape picked gets it
+        copyFromSelection();
+        if (!copied) return false;
+        setPaint({ fmt: copied, sticky: false });
+        paintRef.current = { fmt: copied, sticky: false };
+        return true;
+      }
+      case "paintPaste":
+        // ⌥⌘V: the copied look goes onto the selection now
+        if (!copied || !ids.length) return false;
+        applyPaintTo(slide, ids, copied);
+        return true;
       case "escape":
         if (help) setHelp(false);
+        else if (paint) paintOff();
         else if (tool !== "select") setTool("select");
         else if (ids.length) setSel([]);
         else return false;
@@ -538,6 +592,34 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           </svg>
           단축키
         </button>
+        <button
+          type="button"
+          data-paint-button
+          title={`서식 복사 (붓) — 도형을 고르고 누른 뒤 다른 도형을 누르면 서식이 입혀져요 · 두 번 누르면 Esc까지 계속 · 서식 복사 ⌥⌘C · 붙여넣기 ⌥⌘V`}
+          aria-pressed={!!paint}
+          aria-label="서식 복사"
+          onClick={(e) => {
+            // a second click of a double click keeps the painter on until Esc
+            if (paint) {
+              if (e.detail >= 2 && !paint.sticky) {
+                setPaint({ ...paint, sticky: true });
+                paintRef.current = { ...paint, sticky: true };
+              } else paintOff();
+              return;
+            }
+            copyFromSelection();
+            if (!copied) return;
+            setPaint({ fmt: copied, sticky: e.detail >= 2 });
+            paintRef.current = { fmt: copied, sticky: e.detail >= 2 };
+          }}
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${paint ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
+        >
+          <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M19 3l2 2-9.5 9.5-2-2z" />
+            <path d="M8.5 13.5c-2 0-3.5 1-3.5 3 0 1.5-1 2.5-2 3 2 1 5.5 1 6.5-1.5.8-1.5.5-3.5-1-4.5z" />
+          </svg>
+          서식 복사
+        </button>
         {toolbar}
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
           {count ? slide + 1 : 0}/{count}
@@ -567,7 +649,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} owners={owners} />
         </aside>
 
-        <div className="relative min-w-48 flex-1">
+        <div className="relative min-w-48 flex-1" style={paint ? { cursor: BRUSH_CURSOR } : undefined}>
           <DeckCanvas
             ref={canvas}
             deck={deck}
