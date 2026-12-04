@@ -370,9 +370,14 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         console.warn(err);
       }
     };
+    /** WebKit (the Mac app) can leave focus on a field that is no longer shown (a closed tab or panel):
+     *  keys still go there, so a hidden target counts as nowhere (body) */
+    const shown = (t: EventTarget | null) =>
+      t instanceof Element && t !== document.body && t !== document.documentElement && !t.getClientRects().length ? null : t;
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || showRef.current != null || editingRef.current) return;
-      if (!owns(e.target) || isField(e.target, e.key, e.metaKey || e.ctrlKey)) return;
+      const t = shown(e.target);
+      if (!owns(t) || isField(t, e.key, e.metaKey || e.ctrlKey)) return;
       // not in a typing place, so a 'composing' flag (WebKit with 한글 자판 on) is not real typing
       const a = actionFor(e, getKeyStyle(), true);
       if (!a) return;
@@ -396,7 +401,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       if (used) e.preventDefault();
     };
     const onPaste = (e: ClipboardEvent) => {
-      if (showRef.current != null || editingRef.current || !owns(e.target) || isField(e.target)) return;
+      const t = shown(e.target);
+      if (showRef.current != null || editingRef.current || !owns(t) || isField(t)) return;
       const files = Array.from(e.clipboardData?.items ?? [])
         .filter((it) => it.kind === "file" && it.type.startsWith("image/"))
         .map((it) => it.getAsFile())
@@ -522,10 +528,15 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           aria-pressed={help}
           onClick={() => setHelp((h) => !h)}
           aria-label="단축키"
-          className={`grid size-5 place-items-center rounded-full text-[11px] font-semibold ${help ? "bg-[var(--navy)] text-[var(--me-fg)]" : "text-[var(--done)] hover:bg-[var(--chip)]"}`}
-          style={{ border: "1px solid var(--line)" }}
+          // a chip the same height as the toolbar buttons beside it (영역 지정): py-1 minus the 1px border
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-[3px] font-medium ${help ? "bg-[var(--navy)] text-[var(--me-fg)]" : "text-[var(--text)] hover:bg-[var(--chip)]"}`}
+          style={{ border: `1px solid ${help ? "var(--navy)" : "var(--line)"}` }}
         >
-          ?
+          <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2.5" y="6" width="19" height="12" rx="2" />
+            <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" />
+          </svg>
+          단축키
         </button>
         {toolbar}
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
