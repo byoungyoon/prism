@@ -585,6 +585,20 @@ export class Deck {
     });
   }
 
+  /** sets flipH / flipV on a top-level shape (left out: kept) */
+  setFlip(index: number, id: number, flip: { flipH?: boolean; flipV?: boolean }) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const xf = ensureXfrm(doc, el, this.slides()[index]?.shapes.find((s) => s.id === id));
+      for (const k of ["flipH", "flipV"] as const) {
+        if (flip[k] == null) continue;
+        if (flip[k]) xf.setAttribute(k, "1");
+        else xf.removeAttribute(k);
+      }
+      this.put(p, doc);
+    });
+  }
+
   setName(index: number, id: number, name: string) {
     this.edit(() => {
       const { p, doc, el } = this.shapeEl(index, id);
