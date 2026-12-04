@@ -19,7 +19,8 @@ import { assignedOwners } from "../engines/pptx/owners";
 import { DeckDrafting, DeckStarter } from "./DeckStarter";
 import { addKind, planMerge, retryDelay, sameSnap, snapshot, type MergeOp, type Snap } from "../engines/pptx/sync";
 
-const MAIN_FILE = "발표자료.pptx";
+/** the deck a work folder opens first (Prism Slides tabs can open others) */
+export const DEFAULT_DECK_FILE = "발표자료.pptx";
 const TICK_MS = 1500;
 const RETRY_MS = 1500;
 const NOTICE_MS = 6000;
@@ -48,7 +49,7 @@ const oneLine = (t: string, max = 120) => {
 };
 const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
-type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
+export type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
 
 /** the file's ops applied to a deck (the merge of the person's edits over the file's version) */
 function applyOps(deck: Deck, ops: MergeOp[]) {
@@ -122,7 +123,8 @@ interface Pick {
   hit: Shape[];
 }
 
-export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
+export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveState }: { hidden?: boolean; file?: string; onSaveState?: (state: SaveState) => void }) {
+  const MAIN_FILE = file; // the file this preview edits (a Prism Slides tab; the main file by default)
   const pid = useApp((s) => s.projectId);
   const teamAgents = useApp((s) => (s.projectId ? s.teams[s.projectId]?.agents : undefined));
   const teamTasks = useApp((s) => (s.projectId ? s.teams[s.projectId]?.tasks : undefined));
@@ -130,6 +132,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const [deck, setDeck] = useState<Deck | null>(null);
   const [status, setStatus] = useState<"loading" | "empty" | "ready">("loading");
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  useEffect(() => onSaveState?.(saveState), [saveState]);
   const [notice, setNotice] = useState("");
   /** a leftover draft from a save that never finished, waiting for the person's choice */
   const [draftOffer, setDraftOffer] = useState<string | null>(null);

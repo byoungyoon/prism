@@ -93,6 +93,7 @@ const SCREENS = {
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역을 고른 뒤 입력칸이 뜬 모습 (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
   "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
+  "slides-tabs": "Prism Slides 작업 화면: '+' 메뉴에서 폴더의 자료(사진)를 열어 위쪽 탭이 늘어난 모습 (-s demo)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
@@ -258,6 +259,7 @@ function fakeApi(cmd, args, data) {
     case "lead_file_stamp":
       return data.leadFile && fs.existsSync(path.join(ROOT, data.leadFile)) ? "1" : "missing";
     case "lead_file_bytes":
+      if (args.path && args.path !== "발표자료.pptx") return { b64: fs.readFileSync(path.join(ROOT, "src-tauri/icons/prism-1024.png")).toString("base64"), stamp: "1" }; // 참고 자료(사진) 탭용 그림
       return { b64: fs.readFileSync(path.join(ROOT, data.leadFile)).toString("base64"), stamp: "1" };
     case "task_diff":
       return `@@ -1,2 +1,2 @@\n-  font-size: 13px;\n+  font-size: 15px;\n   line-height: 1.5;`;
@@ -621,6 +623,7 @@ async function openScreen(page, screen, o, data) {
       const app = window.__app;
       const set = { dark, critters: true, error: null, dashboardOpen: screen === "dashboard" || screen === "draft" };
       if (screen === "home" || screen === "slides-home") set.view = { name: "home" };
+      else if (screen === "slides-tabs") Object.assign(set, { view: { name: "main" }, projectId: focus });
       else if (screen === "agent") {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
@@ -640,6 +643,11 @@ async function openScreen(page, screen, o, data) {
   }
   if (screen === "slides") await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
   if (screen === "slides-home") await page.getByRole("heading", { name: "어느 작업 폴더에서 일할까요?" }).waitFor({ timeout: 5000 });
+  if (screen === "slides-tabs") {
+    await page.getByRole("button", { name: "+", exact: true }).click();
+    await page.getByRole("menuitem", { name: /제품 사진/ }).click();
+    await page.getByRole("tab", { name: /제품 사진/ }).waitFor({ timeout: 5000 });
+  }
   if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
@@ -815,7 +823,7 @@ async function capture(browser, base, o, data, log) {
       try {
         const shown = { ...data, install: INSTALL_ISSUES[screen] };
         // Prism Slides 첫 화면: 최근 폴더 목록 (하나는 옮겨져서 없는 폴더)
-        const src = screen === "slides-home" ? { ...data, recentFolders: SLIDES_HOME_RECENT, folderDocs: SLIDES_HOME_DOCS } : cmd === "install_check" ? shown : data;
+        const src = screen === "slides-home" ? { ...data, recentFolders: SLIDES_HOME_RECENT, folderDocs: SLIDES_HOME_DOCS } : screen === "slides-tabs" ? { ...data, folderDocs: SLIDES_HOME_DOCS } : cmd === "install_check" ? shown : data;
         route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(fakeApi(cmd, args, src) ?? null) });
       } catch (e) {
         route.fulfill({ status: 400, contentType: "application/json", body: JSON.stringify(e.message) });
