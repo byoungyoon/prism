@@ -175,7 +175,8 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
   );
 }
 
-const TRIANGLE: Record<string, string> = {
+/** clip-path polygons for the preset shapes CSS has no border for (also used by the PDF renderer) */
+export const TRIANGLE: Record<string, string> = {
   triangle: "polygon(50% 0, 100% 100%, 0 100%)",
   rtTriangle: "polygon(0 0, 100% 100%, 0 100%)",
   diamond: "polygon(50% 0, 100% 50%, 50% 100%, 0 50%)",

@@ -1,0 +1,350 @@
+// A slide painted on a <canvas> straight from the model, following SlideView's rules (same boxes,
+// fills, borders, text sizes and fallback fonts). The PDF export turns each painted slide into a page
+// picture, so 한글 shows exactly as the system fonts draw it, with no font to embed.
+import { EMU_PT, FALLBACK_FONTS, type Deck, type Shape, type Slide } from "./model";
+import { TRIANGLE } from "./SlideView";
+import { buildPdf, type PdfPage } from "./pdf";
+
+type Ctx = CanvasRenderingContext2D;
+
+const EMU_PER_PT = 12700;
+/** the long side of each page picture, in pixels */
+const PAGE_PX = 2000;
+const JPEG_QUALITY = 0.92;
+
+// ── pictures ──────────────────────────────────────
+
+function loadImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((done) => {
+    const img = new Image();
+    img.onload = () => done(img);
+    img.onerror = () => done(null);
+    img.src = src;
+  });
+}
+
+function imagesOf(slides: Slide[]): string[] {
+  const out = new Set<string>();
+  const walk = (s: Shape) => {
+    if (s.kind === "pic" && s.image) out.add(s.image);
+    s.children.forEach(walk);
+  };
+  for (const sl of slides) {
+    if (sl.backgroundImage) out.add(sl.backgroundImage);
+    sl.shapes.forEach(walk);
+  }
+  return [...out];
+}
+
+// ── fonts ─────────────────────────────────────────
+
+const fontOf = (px: number, family: string, bold = false, italic = false) => `${italic ? "italic " : ""}${bold ? 700 : 400} ${Math.max(1, px)}px ${family || FALLBACK_FONTS}`;
+
+/** web fonts (Pretendard comes in pieces by character range) are fetched for the text in the slides
+ *  before anything is drawn; a canvas would otherwise fall back silently */
+async function loadFonts(slides: Slide[]) {
+  if (typeof document === "undefined" || !document.fonts) return;
+  const want = new Map<string, string>();
+  const add = (font: string, text: string) => want.set(font, (want.get(font) ?? "") + text);
+  const walk = (s: Shape) => {
+    for (const p of s.paras) for (const r of p.runs) add(fontOf(16, r.font, r.bold, r.italic), r.text);
+    if (s.table) add(fontOf(16, FALLBACK_FONTS), s.table.flat().join(""));
+    add(fontOf(16, FALLBACK_FONTS), "그림차트입력0123456789");
+    s.children.forEach(walk);
+  };
+  slides.forEach((sl) => sl.shapes.forEach(walk));
+  await Promise.all(
+    [...want].map(([font, text]) => {
+      const uniq = [...new Set(text)].join("") || "가";
+      return document.fonts.load(font, uniq).catch(() => []);
+    }),
+  );
+  await document.fonts.ready;
+}
+
+// ── text ──────────────────────────────────────────
+
+interface Piece {
+  text: string;
+  font: string;
+  px: number;
+  color: string;
+  underline: boolean;
+  w: number;
+}
+interface Line {
+  pieces: Piece[];
+  w: number;
+  h: number;
+  /** the biggest letter in the line (px) */
+  px: number;
+  indent: number;
+  align: string;
+}
+
+/** paragraphs laid into lines inside maxW: breaks at spaces (keep-all), and inside a word only when
+ *  the word alone is wider than the box (overflow-wrap: anywhere) */
+function layoutParas(ctx: Ctx, paras: Shape["paras"], k: (n: number) => number, maxW: number): Line[] {
+  const lines: Line[] = [];
+  for (const p of paras) {
+    const indent = p.level ? k(p.level * 457200) : 0;
+    const width = Math.max(1, maxW - indent);
+    const firstPx = Math.max(1, k((p.runs[0]?.size ?? 18) * EMU_PT));
+    const minH = firstPx * 1.2;
+    const mk = (): Line => ({ pieces: [], w: 0, h: minH, px: firstPx, indent, align: p.align });
+    let line = mk();
+    const close = () => {
+      // trailing spaces don't count for the width (so centring stays true)
+      while (line.pieces.length && !line.pieces[line.pieces.length - 1].text.trim()) {
+        line.w -= line.pieces.pop()!.w;
+      }
+      lines.push(line);
+      line = mk();
+    };
+    const place = (piece: Omit<Piece, "w">) => {
+      ctx.font = piece.font;
+      const w = ctx.measureText(piece.text).width;
+      const space = !piece.text.trim();
+      if (space && !line.pieces.length) return; // no space at a wrapped line's start
+      if (!space && line.pieces.length && line.w + w > width + 0.5) close();
+      if (!space && w > width + 0.5) {
+        // one word wider than the box: broken letter by letter
+        for (const ch of piece.text) {
+          const cw = ctx.measureText(ch).width;
+          if (line.pieces.length && line.w + cw > width + 0.5) close();
+          addPiece({ ...piece, text: ch, w: cw });
+        }
+        return;
+      }
+      addPiece({ ...piece, w });
+    };
+    const addPiece = (pc: Piece) => {
+      line.pieces.push(pc);
+      line.w += pc.w;
+      line.px = line.pieces.length === 1 ? pc.px : Math.max(line.px, pc.px);
+      line.h = Math.max(minH, line.px * 1.2);
+    };
+    const runs = p.runs.slice();
+    if (p.bullet && runs.some((r) => r.text)) {
+      const r0 = runs[0];
+      runs.unshift({ ...r0, text: `${p.bullet} `, bold: false, italic: false, underline: false, font: r0.font });
+    }
+    for (const r of runs) {
+      const px = Math.max(1, k(r.size * EMU_PT));
+      const font = fontOf(px, r.font, r.bold, r.italic);
+      const hard = r.text.split("\n");
+      hard.forEach((part, i) => {
+        if (i > 0) {
+          lines.push(line);
+          line = mk();
+        }
+        for (const tok of part.split(/(\s+)/)) if (tok) place({ text: tok, font, px, color: r.color, underline: r.underline });
+      });
+    }
+    // keep a line even when the paragraph is empty (it still takes its height)
+    lines.push(line);
+  }
+  return lines;
+}
+
+function drawLines(ctx: Ctx, lines: Line[], box: { x: number; y: number; w: number; h: number }, anchor: Shape["anchor"]) {
+  const total = lines.reduce((a, l) => a + l.h, 0);
+  let y = box.y + (anchor === "ctr" ? (box.h - total) / 2 : anchor === "b" ? box.h - total : 0);
+  ctx.textBaseline = "alphabetic";
+  for (const l of lines) {
+    const room = box.w - l.indent;
+    let x = box.x + l.indent + (l.align === "ctr" ? (room - l.w) / 2 : l.align === "r" ? room - l.w : 0);
+    for (const pc of l.pieces) {
+      ctx.font = pc.font;
+      const m = ctx.measureText(pc.text);
+      const asc = m.fontBoundingBoxAscent || pc.px * 0.93;
+      const desc = m.fontBoundingBoxDescent || pc.px * 0.24;
+      // CSS line-height 1.2: the letters sit in the middle of the line box, all on one baseline
+      const lineAsc = (l.px / pc.px) * asc;
+      const lineDesc = (l.px / pc.px) * desc;
+      const base = y + (l.h - (lineAsc + lineDesc)) / 2 + lineAsc;
+      ctx.fillStyle = "#000";
+      ctx.fillStyle = pc.color;
+      ctx.fillText(pc.text, x, base);
+      if (pc.underline) ctx.fillRect(x, base + pc.px * 0.1, pc.w, Math.max(1, pc.px / 14));
+      x += pc.w;
+    }
+    y += l.h;
+  }
+}
+
+// ── shapes ────────────────────────────────────────
+
+function polygon(ctx: Ctx, clip: string, w: number, h: number) {
+  const pts = clip
+    .replace(/^polygon\(|\)$/g, "")
+    .split(",")
+    .map((pt) => pt.trim().split(/\s+/).map((v, i) => (parseFloat(v) / (v.endsWith("%") ? 100 : 1)) * (v.endsWith("%") ? (i ? h : w) : 1)));
+  ctx.beginPath();
+  pts.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+  ctx.closePath();
+}
+
+function outline(ctx: Ctx, geom: string, x: number, y: number, w: number, h: number) {
+  ctx.beginPath();
+  if (geom === "ellipse") ctx.ellipse(x + w / 2, y + h / 2, Math.max(0, w / 2), Math.max(0, h / 2), 0, 0, Math.PI * 2);
+  else if (geom === "roundRect" && ctx.roundRect) ctx.roundRect(x, y, w, h, Math.max(0, Math.min(w, h) * 0.1667));
+  else ctx.rect(x, y, w, h);
+}
+
+function label(ctx: Ctx, text: string, w: number, h: number, px: number) {
+  ctx.font = fontOf(px, FALLBACK_FONTS);
+  ctx.fillStyle = "#6b7480";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, w / 2, h / 2);
+  ctx.textAlign = "left";
+}
+
+function drawShape(ctx: Ctx, s: Shape, k: (n: number) => number, imgs: Map<string, HTMLImageElement | null>, labelPx: number) {
+  const x = k(s.x);
+  const y = k(s.y);
+  const w = Math.max(1, k(s.w));
+  const h = Math.max(1, k(s.h));
+
+  if (s.kind === "group") {
+    // members are already in slide coordinates (SlideView turns no group itself either)
+    for (const c of s.children) drawShape(ctx, c, k, imgs, labelPx);
+    return;
+  }
+
+  ctx.save();
+  // rotate and flip around the box's centre, as CSS transform does
+  ctx.translate(x + w / 2, y + h / 2);
+  if (s.rot) ctx.rotate((s.rot * Math.PI) / 180);
+  ctx.scale(s.flipH ? -1 : 1, s.flipV ? -1 : 1);
+  ctx.translate(-w / 2, -h / 2);
+
+  if (s.kind === "line") {
+    ctx.strokeStyle = "#000";
+    ctx.strokeStyle = s.line?.color ?? "#000";
+    ctx.lineWidth = Math.max(1, k(s.line?.width ?? 12700));
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(w, h);
+    ctx.stroke();
+  } else if (s.kind === "pic") {
+    const img = s.image ? imgs.get(s.image) : null;
+    if (img) ctx.drawImage(img, 0, 0, w, h);
+    else {
+      ctx.fillStyle = "#f0f0f0";
+      ctx.fillRect(0, 0, w, h);
+      label(ctx, "그림", w, h, labelPx);
+    }
+  } else if (s.kind === "table" && s.table) {
+    const rows = s.table.length;
+    const cols = Math.max(1, ...s.table.map((r) => r.length));
+    const cw = w / cols;
+    const rh = h / Math.max(1, rows);
+    const px = Math.max(6, k(12 * EMU_PT));
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, w, h);
+    ctx.clip();
+    s.table.forEach((row, i) =>
+      row.forEach((cell, j) => {
+        ctx.fillStyle = i === 0 ? "#dfe6ef" : "#fff";
+        ctx.fillRect(j * cw, i * rh, cw, rh);
+        ctx.strokeStyle = "#9aa4b2";
+        ctx.lineWidth = 1;
+        ctx.strokeRect(j * cw + 0.5, i * rh + 0.5, cw - 1, rh - 1);
+        const pad = { x: px * 0.4, y: px * 0.2 };
+        const para = { runs: [{ text: cell, size: 12, color: "#000", bold: false, italic: false, underline: false, font: FALLBACK_FONTS }], align: "l" as const, level: 0, bullet: null };
+        const lines = layoutParas(ctx, [para], k, cw - pad.x * 2);
+        drawLines(ctx, lines, { x: j * cw + pad.x, y: i * rh + pad.y, w: cw - pad.x * 2, h: rh - pad.y * 2 }, "t");
+      }),
+    );
+    ctx.restore();
+  } else if (s.kind === "chart" || s.kind === "other") {
+    ctx.fillStyle = "rgba(154,164,178,0.12)";
+    ctx.fillRect(0, 0, w, h);
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = "#9aa4b2";
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, w - 1, h - 1);
+    ctx.setLineDash([]);
+    label(ctx, s.kind === "chart" ? "차트" : s.name || "요소", w, h, labelPx);
+  } else {
+    // text and shapes
+    const clip = TRIANGLE[s.geom];
+    if (s.fill) {
+      ctx.fillStyle = "#fff";
+      ctx.fillStyle = s.fill;
+      if (clip) polygon(ctx, clip, w, h);
+      else outline(ctx, s.geom, 0, 0, w, h);
+      ctx.fill();
+    }
+    if (s.line && !clip) {
+      // CSS draws the border inside the box (inset shadow)
+      const lw = Math.max(1, k(s.line.width));
+      ctx.strokeStyle = "#000";
+      ctx.strokeStyle = s.line.color;
+      ctx.lineWidth = lw;
+      outline(ctx, s.geom, lw / 2, lw / 2, w - lw, h - lw);
+      ctx.stroke();
+    }
+    const box = { x: k(s.inset[0]), y: k(s.inset[1]), w: w - k(s.inset[0]) - k(s.inset[2]), h: h - k(s.inset[1]) - k(s.inset[3]) };
+    if (s.text.trim()) drawLines(ctx, layoutParas(ctx, s.paras, k, box.w), box, s.anchor);
+    // an empty placeholder prints nothing (its "… 입력" hint is only for editing)
+  }
+  ctx.restore();
+}
+
+/** one slide painted on a new canvas, its long side PAGE_PX (or `longSide`) pixels */
+export async function paintSlide(slide: Slide, longSide = PAGE_PX, imgs?: Map<string, HTMLImageElement | null>): Promise<HTMLCanvasElement> {
+  const scale = longSide / Math.max(slide.width, slide.height);
+  const cv = document.createElement("canvas");
+  cv.width = Math.round(slide.width * scale);
+  cv.height = Math.round(slide.height * scale);
+  const ctx = cv.getContext("2d");
+  if (!ctx) throw new Error("그림판(canvas)을 쓸 수 없어요");
+  const pics = imgs ?? new Map(await Promise.all(imagesOf([slide]).map(async (u) => [u, await loadImage(u)] as const)));
+  const k = (n: number) => n * scale;
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  ctx.fillStyle = slide.background;
+  ctx.fillRect(0, 0, cv.width, cv.height);
+  const bg = slide.backgroundImage ? pics.get(slide.backgroundImage) : null;
+  if (bg) ctx.drawImage(bg, 0, 0, cv.width, cv.height);
+  const labelPx = Math.max(8, k(11 * 9525));
+  for (const s of slide.shapes) drawShape(ctx, s, k, pics, labelPx);
+  return cv;
+}
+
+function canvasJpeg(cv: HTMLCanvasElement): Promise<Uint8Array> {
+  return new Promise((done, fail) =>
+    cv.toBlob(
+      (b) => (b ? b.arrayBuffer().then((a) => done(new Uint8Array(a)), fail) : fail(new Error("페이지 그림을 만들지 못했어요"))),
+      "image/jpeg",
+      JPEG_QUALITY,
+    ),
+  );
+}
+
+/** the slides a show or a PDF uses: hidden slides are left out (all of them when every one is hidden) */
+export function shownSlides(deck: Deck): Slide[] {
+  const all = deck.slides();
+  const shown = all.filter((s) => !s.hidden);
+  return shown.length ? shown : all;
+}
+
+/** every shown slide as one PDF page; `onPage` reports progress (done, total) */
+export async function deckToPdf(deck: Deck, opts: { title?: string; onPage?: (done: number, total: number) => void } = {}): Promise<Uint8Array> {
+  const slides = shownSlides(deck);
+  await loadFonts(slides);
+  const imgs = new Map(await Promise.all(imagesOf(slides).map(async (u) => [u, await loadImage(u)] as const)));
+  const pages: PdfPage[] = [];
+  for (const [i, sl] of slides.entries()) {
+    const cv = await paintSlide(sl, PAGE_PX, imgs);
+    pages.push({ jpeg: await canvasJpeg(cv), px: { w: cv.width, h: cv.height }, pt: { w: sl.width / EMU_PER_PT, h: sl.height / EMU_PER_PT } });
+    opts.onPage?.(i + 1, slides.length);
+    // let the screen breathe between pages
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  return buildPdf(pages, opts.title);
+}
