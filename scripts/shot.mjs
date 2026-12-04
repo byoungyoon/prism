@@ -109,6 +109,7 @@ const SCREENS = {
   "pptx-pdf": "PPTX 탭에서 '파일 ▾ → PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
   "pptx-workarea": "PPTX 탭 슬라이드 밖 작업대: 왼쪽에 네모를 그리고, 오른쪽에 사진을 놓고, 하나는 슬라이드에 걸치게 옮긴 모습 (pptx·PDF도 shots/에 받음; -s pptx)",
   "pptx-work": "PPTX 작업대 동작 검사: 작업대에 그리기·클릭 선택·안팎으로 끌기·크기 조절·글 편집·고무줄 선택·마우스 자리에 붙여넣기·지우기를 차례로 눌러 확인 (-s pptx; 실패하면 오류로 끝남)",
+  "pptx-style": "PPTX 탭 선·채우기 서식: 네모·별·선을 그려 점선·두께·투명도·그림자·화살표 끝을 넣고, 오른쪽 서식 칸을 보여준 모습 (-s pptx)",
   "pptx-shapes": "PPTX 탭 도형 모양 갤러리: 화살표·별·말풍선·하트를 골라 그린 뒤 '모양 ▾' 갤러리를 연 모습 (-s pptx)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
@@ -819,6 +820,7 @@ async function openScreen(page, screen, o, data) {
     if (screen === "pptx-picture") await insertPictures(page);
     if (screen === "pptx-workarea") await useWorkArea(page, o);
     if (screen === "pptx-shapes") await drawPresetShapes(page);
+    if (screen === "pptx-style") await styleShapes(page);
     if (screen === "pptx-work") await tryWorkArea(page);
     if (screen === "pptx-keys" || screen === "pptx-keys-ppt") await tryShortcuts(page, screen === "pptx-keys-ppt");
     if (screen === "pptx-text") await tryTextFormat(page);
@@ -1595,6 +1597,56 @@ async function insertPictures(page) {
 }
 
 // 도형 모양 갤러리(T-217): 몇 가지를 골라 슬라이드에 끌어 그리고, 갤러리를 다시 연다
+/** pptx-style: shapes drawn and given line/fill/shadow looks from the right column (ShapeStylePanel) */
+async function styleShapes(page) {
+  await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
+  await page.waitForTimeout(400);
+  await page.getByRole("button", { name: "보기", exact: true }).click();
+  await page.getByRole("menuitem", { name: /맞춤 보기/ }).click();
+  await page.waitForTimeout(400);
+  const slide = page.locator('div[tabindex="0"].select-none .bg-white').first();
+  const s = await slide.boundingBox();
+  const drag = async (fx, fy, fw, fh) => {
+    await page.mouse.move(s.x + s.width * fx, s.y + s.height * fy);
+    await page.mouse.down();
+    await page.mouse.move(s.x + s.width * (fx + fw), s.y + s.height * (fy + fh), { steps: 6 });
+    await page.mouse.up();
+    await page.waitForTimeout(200);
+  };
+  const tool = async (name) => {
+    await page.getByRole("button", { name: "도형", exact: true }).click();
+    await page.getByRole("menuitemradio", { name: new RegExp(`^${name}`) }).click();
+  };
+  const pick = (label, value) => page.getByRole("combobox", { name: label }).selectOption(value);
+  // 1) a box: dashed thick line, see-through fill, shadow
+  await tool("사각형");
+  await drag(0.06, 0.6, 0.2, 0.3);
+  await page.getByLabel("채우기 색").fill("#4a90d9");
+  await page.getByLabel("선 색").fill("#1f4e79");
+  await pick("선 두께", "4.5");
+  await pick("점선 종류", "dash");
+  await page.getByLabel("채우기 투명도").fill("40");
+  await page.getByLabel("채우기 투명도").dispatchEvent("pointerup");
+  await page.getByLabel("그림자").check();
+  // 2) a star with a shadow, no line
+  await page.getByRole("button", { name: /모양 ▾/ }).click();
+  await page.getByRole("dialog", { name: "도형 모양" }).getByRole("button", { name: "포인트가 5개인 별", exact: true }).click();
+  await drag(0.32, 0.58, 0.18, 0.32);
+  await page.getByLabel("채우기 색").fill("#f5b301");
+  await page.getByRole("button", { name: "선 없음", exact: true }).click();
+  await page.getByLabel("그림자").check();
+  // 3) a line with arrow ends, dotted
+  await tool("선");
+  await drag(0.56, 0.62, 0.36, 0.22);
+  await pick("선 두께", "3");
+  await pick("점선 종류", "sysDot");
+  await pick("시작 화살표", "oval");
+  await pick("끝 화살표", "triangle");
+  // the box again: its fill / line / shadow settings in the right column
+  await page.getByText(/^사각형 \d+$/).first().click();
+  await page.waitForTimeout(400);
+}
+
 async function drawPresetShapes(page) {
   await page.getByRole("button", { name: "사진", exact: true }).waitFor({ timeout: 20000 });
   await page.waitForTimeout(400);

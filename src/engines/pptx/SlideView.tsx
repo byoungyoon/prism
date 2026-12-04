@@ -4,6 +4,8 @@ import { memo } from "react";
 import { EMU_PT, FALLBACK_FONTS, placeholderLabel, type Box, type Shape, type Slide } from "./model";
 import { isPlainGeom } from "./presetShapes";
 import { PresetSvg } from "./ShapeGallery";
+import { arrowHead, dashArray, shadowOffset } from "./shapeStyle";
+import { toSvgPath } from "./presetShapes";
 
 interface Props {
   slide: Slide;
@@ -50,6 +52,7 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
     width: Math.max(1, k(b.w)),
     height: Math.max(1, k(b.h)),
     transform: tf || undefined,
+    filter: cssShadow(s, k),
   };
   const data = top ? { "data-shape": `${slideIndex}:${s.id}` } : {};
 
@@ -73,10 +76,9 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
   if (s.kind === "line") {
     const w = Math.max(1, k(b.w));
     const h = Math.max(1, k(b.h));
-    const lw = Math.max(1, k(s.line?.width ?? 12700));
     return (
       <svg {...data} style={{ ...base, overflow: "visible" }} width={w} height={h}>
-        <line x1={0} y1={0} x2={w} y2={h} stroke={s.line?.color ?? "#000"} strokeWidth={lw} />
+        <LineSvg line={s.line} w={k(b.w)} h={k(b.h)} k={k} />
       </svg>
     );
   }
@@ -122,6 +124,8 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
   const radius = s.geom === "ellipse" ? "50%" : 0;
   // preset shapes other than plain boxes and ellipses: their outline as an SVG (presetShapes)
   const preset = s.geom !== "ellipse" && !isPlainGeom(s.geom);
+  // a dashed border on a plain box: drawn as SVG (a CSS inset shadow can't dash)
+  const dashed = !preset && !!s.line && (s.line.dash ?? "solid") !== "solid";
   const empty = !s.text.trim();
   const ph = placeholderLabel(s.placeholder);
   return (
@@ -131,10 +135,22 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
         ...base,
         background: preset ? undefined : s.fill ?? undefined,
         borderRadius: radius,
-        boxShadow: s.line && !preset ? `inset 0 0 0 ${Math.max(1, k(s.line.width))}px ${s.line.color}` : undefined,
+        boxShadow: s.line && !preset && !dashed ? `inset 0 0 0 ${Math.max(1, k(s.line.width))}px ${s.line.color}` : undefined,
       }}
     >
-      {preset && <PresetSvg geom={s.geom} adj={s.adj} w={Math.max(1, k(b.w))} h={Math.max(1, k(b.h))} fill={s.fill} line={s.line?.color ?? null} lineWidth={s.line ? Math.max(1, k(s.line.width)) : 0} />}
+      {preset && (
+        <PresetSvg
+          geom={s.geom}
+          adj={s.adj}
+          w={Math.max(1, k(b.w))}
+          h={Math.max(1, k(b.h))}
+          fill={s.fill}
+          line={s.line?.color ?? null}
+          lineWidth={s.line ? Math.max(1, k(s.line.width)) : 0}
+          dash={s.line ? dashArray(s.line.dash, Math.max(1, k(s.line.width))) : undefined}
+        />
+      )}
+      {dashed && s.line && <DashedBorder line={s.line} ellipse={s.geom === "ellipse"} w={Math.max(1, k(b.w))} h={Math.max(1, k(b.h))} k={k} />}
       <div
         className="absolute inset-0 flex flex-col"
         style={{
@@ -186,4 +202,69 @@ function ShapeView({ shape: s, scale, slideIndex, ghost, hideText, top }: { shap
 
 function Label({ text }: { text: string }) {
   return <span className="absolute inset-0 flex items-center justify-center text-[11px] text-[#6b7480]">{text}</span>;
+}
+
+/** the shape's outer shadow as a CSS drop-shadow (follows the painted outline) */
+function cssShadow(s: Shape, k: (n: number) => number): string | undefined {
+  if (!s.shadow) return undefined;
+  const { dx, dy } = shadowOffset(s.shadow);
+  // a CSS filter turns with the box, PowerPoint's shadow doesn't (rotWithShape="0"): undo the turn
+  const a = (-(s.rot || 0) * Math.PI) / 180;
+  let x = dx * Math.cos(a) - dy * Math.sin(a);
+  let y = dx * Math.sin(a) + dy * Math.cos(a);
+  if (s.flipH) x = -x;
+  if (s.flipV) y = -y;
+  return `drop-shadow(${k(x)}px ${k(y)}px ${k(s.shadow.blur) / 2}px ${s.shadow.color})`;
+}
+
+/** a straight line with its dash and arrow ends (shapeStyle) */
+function LineSvg({ line, w, h, k }: { line: Shape["line"]; w: number; h: number; k: (n: number) => number }) {
+  if (!line) return <line x1={0} y1={0} x2={w} y2={h} stroke="transparent" strokeWidth={6} />;
+  const lw = Math.max(1, k(line.width));
+  const ang = Math.atan2(h, w);
+  const len = Math.hypot(w, h) || 1;
+  const head = arrowHead(line.head ?? "none", 0, 0, ang + Math.PI, lw);
+  const tail = arrowHead(line.tail ?? "none", w, h, ang, lw);
+  const a = Math.min(len / 2, head?.back ?? 0);
+  const b = Math.min(len / 2, tail?.back ?? 0);
+  const dash = dashArray(line.dash, lw);
+  return (
+    <>
+      <line
+        x1={(w * a) / len}
+        y1={(h * a) / len}
+        x2={w - (w * b) / len}
+        y2={h - (h * b) / len}
+        stroke={line.color}
+        strokeWidth={lw}
+        strokeDasharray={dash.length ? dash.join(" ") : undefined}
+      />
+      {[head, tail].map((end, i) =>
+        end ? (
+          <path
+            key={i}
+            d={toSvgPath(end.cmds)}
+            fill={end.filled ? line.color : "none"}
+            stroke={end.filled ? "none" : line.color}
+            strokeWidth={end.filled ? undefined : lw}
+          />
+        ) : null,
+      )}
+    </>
+  );
+}
+
+/** a dashed border inside a plain box or ellipse */
+function DashedBorder({ line, ellipse, w, h, k }: { line: NonNullable<Shape["line"]>; ellipse: boolean; w: number; h: number; k: (n: number) => number }) {
+  const lw = Math.max(1, k(line.width));
+  const common = { fill: "none", stroke: line.color, strokeWidth: lw, strokeDasharray: dashArray(line.dash, lw).join(" ") };
+  return (
+    <svg className="pointer-events-none absolute top-0 left-0" width={w} height={h} aria-hidden="true">
+      {ellipse ? (
+        <ellipse cx={w / 2} cy={h / 2} rx={Math.max(0, (w - lw) / 2)} ry={Math.max(0, (h - lw) / 2)} {...common} />
+      ) : (
+        <rect x={lw / 2} y={lw / 2} width={Math.max(0, w - lw)} height={Math.max(0, h - lw)} {...common} />
+      )}
+    </svg>
+  );
 }

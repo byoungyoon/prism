@@ -15,6 +15,7 @@ export function PresetSvg({
   fill,
   line,
   lineWidth,
+  dash,
   style,
 }: {
   geom: string;
@@ -24,6 +25,8 @@ export function PresetSvg({
   fill: string | null;
   line: string | null;
   lineWidth: number;
+  /** stroke dash pattern in px (shapeStyle.dashArray) */
+  dash?: number[];
   style?: CSSProperties;
 }) {
   const paths = presetGeometry(geom, w, h, adj);
@@ -37,7 +40,7 @@ export function PresetSvg({
           <g key={i}>
             {filled && <path d={d} fill={fill!} fillRule="evenodd" />}
             {filled && shade && <path d={d} fill={shade} fillRule="evenodd" />}
-            {p.stroke && line && lineWidth > 0 && <path d={d} fill="none" stroke={line} strokeWidth={lineWidth} strokeLinejoin="round" />}
+            {p.stroke && line && lineWidth > 0 && <path d={d} fill="none" stroke={line} strokeWidth={lineWidth} strokeLinejoin="round" strokeDasharray={dash?.length ? dash.join(" ") : undefined} />}
           </g>
         );
       })}
