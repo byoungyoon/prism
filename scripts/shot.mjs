@@ -85,10 +85,12 @@ const SCREENS = {
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
-  "pptx-pdf": "PPTX 탭에서 'PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
+  "pptx-pdf": "PPTX 탭에서 '파일 ▾ → PDF로 저장'을 눌러 PDF를 받은 뒤의 도구줄 (받은 PDF는 shots/에 저장; -s pptx)",
   "pptx-picture": "PPTX 탭 캔버스에 사진을 세 방법(끌어놓기·⌘V 붙여넣기·'사진' 버튼)으로 넣은 모습 (-s pptx)",
   "pptx-start": "PPTX 탭 시작 도우미: 발표 자료가 없을 때 한 줄·장수·분위기를 고른 모습 (-s history)",
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
+  "pptx-menu": "PPTX 탭 도구줄에서 '파일 ▾' 메뉴를 연 모습 (저장·pptx로 저장·불러오기·PDF로 저장; -s pptx)",
+  "pptx-undo": "PPTX 탭 도구줄에서 되돌리기 옆 ▾ 메뉴(다시 하기·파일 한 단계 전으로)를 연 모습 (-s pptx)",
   "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -670,19 +672,28 @@ async function openScreen(page, screen, o, data) {
       await page.keyboard.press("Escape");
       await show.waitFor({ state: "detached", timeout: 5000 });
       console.log("발표: Esc로 닫힘 확인");
-      await page.getByRole("button", { name: "이 장부터" }).click();
+      await page.getByRole("button", { name: "발표 더 보기" }).click();
+      await page.getByRole("menuitem", { name: /이 장부터/ }).click();
       await show.waitFor();
       await page.keyboard.press("ArrowRight");
       await page.mouse.move(10, 10);
     }
     if (screen === "pptx-pdf") {
       // 브라우저에선 PDF가 내려받기로 온다: shots/ 에 저장해 둔다
-      const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByRole("button", { name: "PDF로 저장" }).click({ timeout: 20000 })]);
+      const [dl] = await Promise.all([page.waitForEvent("download", { timeout: 60000 }), page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 }).then(() => page.getByRole("menuitem", { name: /PDF로 저장/ }).click())]);
       const file = path.join(o.out, `${o.name || o.scenario}-${dl.suggestedFilename()}`);
       await dl.saveAs(file);
       console.log(`PDF 저장: ${file}`);
     }
     if (screen === "pptx-picture") await insertPictures(page);
+    if (screen === "pptx-menu") {
+      await page.getByRole("button", { name: "파일", exact: true }).click({ timeout: 20000 });
+      await page.getByRole("menu", { name: "파일" }).waitFor();
+    }
+    if (screen === "pptx-undo") {
+      await page.getByRole("button", { name: "되돌리기 더 보기" }).click({ timeout: 20000 });
+      await page.getByRole("menu", { name: "되돌리기 더 보기" }).waitFor();
+    }
     if (screen === "pptx-start" || screen === "pptx-drafting") {
       const form = page.getByRole("form", { name: "발표 자료 시작 도우미" });
       await form.waitFor({ timeout: 10000 });
