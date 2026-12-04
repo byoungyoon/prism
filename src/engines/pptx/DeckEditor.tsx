@@ -13,6 +13,7 @@ import { ShortcutHelp } from "./ShortcutHelp";
 import { Presenter } from "./Presenter";
 import { deckToPdf } from "./slideCanvas";
 import { ToolMenu, type MenuItem } from "./ToolMenu";
+import { ConsistencyPanel } from "../../deckai/ConsistencyPanel";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -112,6 +113,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   const root = useRef<HTMLDivElement>(null);
   const [keyStyle] = useKeyStyle();
   const [help, setHelp] = useState(false);
+  /** 디자인 통일 검사 패널 */
+  const [consistency, setConsistency] = useState(false);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -538,6 +541,9 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           </svg>
           단축키
         </button>
+        <button type="button" title="장마다 글꼴·글자 크기·글자색·정렬·여백이 같은지 봐요" aria-pressed={consistency} onClick={() => setConsistency((v) => !v)} className={BTN}>
+          디자인 검사
+        </button>
         {toolbar}
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
           {count ? slide + 1 : 0}/{count}
@@ -589,6 +595,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
         </aside>
       </div>
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
+      {consistency && <ConsistencyPanel deck={deck} cur={slide} onChange={changed} onPick={pickSlide} onClose={() => setConsistency(false)} />}
       {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
     </div>
   );
