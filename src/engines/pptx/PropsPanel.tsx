@@ -3,6 +3,7 @@
 import { useState, type ReactNode } from "react";
 import { EMU_PT, EMU_PX, type Deck, type Para, type Shape } from "./model";
 import { SlidePanel } from "./SlidePanel";
+import { ShapeStylePanel } from "./ShapeStylePanel";
 
 type Unit = "px" | "pt";
 
@@ -48,8 +49,6 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
   const textable = shapes.every((s) => s.textable && (s.kind === "text" || s.kind === "shape"));
   const firstRun = shapes[0].paras.find((p: Para) => p.runs.length)?.runs[0];
   const firstPara = shapes[0].paras[0];
-  const fill = shared(shapes, (s) => s.fill);
-  const fillMixed = !shapes.every((s) => s.fill === shapes[0].fill);
 
   const setBoxField = (field: "x" | "y" | "w" | "h", v: number) => {
     const emu = v * u;
@@ -84,26 +83,7 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
         <NumField label="회전°" value={shared(shapes, (s) => s.rot)} onCommit={(v) => each((s) => deck.setRotation(cur, s.id, v))} />
       </Group>
 
-      <Group title="채우기">
-        <div className="flex items-center gap-2">
-          <input
-            type="color"
-            aria-label="채우기 색"
-            disabled={fill === null}
-            value={typeof fill === "string" && /^#[0-9a-f]{6}$/i.test(fill) ? fill.toLowerCase() : "#ffffff"}
-            onChange={(e) => each((s) => deck.setFill(cur, s.id, e.target.value))}
-            className="size-7 cursor-pointer rounded border border-[var(--line)] disabled:opacity-40"
-          />
-          <span className="flex-1 truncate font-mono text-[11px] opacity-70">{fillMixed ? "여러 값" : fill ?? "없음"}</span>
-          <button
-            type="button"
-            className="rounded-md bg-[var(--chip)] px-2 py-1 hover:opacity-80"
-            onClick={() => each((s) => deck.setFill(cur, s.id, s.fill ? null : "#ffffff"))}
-          >
-            {fill === null ? "채우기 넣기" : "채우기 빼기"}
-          </button>
-        </div>
-      </Group>
+      <ShapeStylePanel deck={deck} cur={cur} shapes={shapes} onChange={onChange} />
 
       {textable && (
         <Group title="글자">

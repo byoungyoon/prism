@@ -4,6 +4,7 @@
 import { EMU_PT, FALLBACK_FONTS, type Deck, type Shape, type Slide } from "./model";
 import { isPlainGeom, presetGeometry, SHADE, tracePath } from "./presetShapes";
 import { buildPdf, type PdfPage } from "./pdf";
+import { arrowHead, dashArray, shadowOffset } from "./shapeStyle";
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -181,15 +182,46 @@ function outline(ctx: Ctx, geom: string, x: number, y: number, w: number, h: num
   else ctx.rect(x, y, w, h);
 }
 
+/** the shape's shadow (shapeStyle) for the next thing painted; offsets are in device pixels, so
+ *  rotation doesn't turn it (rotWithShape="0") */
+function shadowOn(ctx: Ctx, s: Shape, k: (n: number) => number) {
+  if (!s.shadow) return;
+  const { dx, dy } = shadowOffset(s.shadow);
+  const t = ctx.getTransform();
+  // the canvas may be scaled (screen pixel ratio): shadows aren't, so scale them by hand
+  const sc = Math.hypot(t.a, t.b) || 1;
+  ctx.shadowColor = s.shadow.color;
+  ctx.shadowBlur = k(s.shadow.blur) * sc;
+  ctx.shadowOffsetX = k(dx) * sc;
+  ctx.shadowOffsetY = k(dy) * sc;
+}
+function shadowOff(ctx: Ctx) {
+  ctx.shadowColor = "transparent";
+  ctx.shadowBlur = ctx.shadowOffsetX = ctx.shadowOffsetY = 0;
+}
+
+/** the line's color, width and dash on the context */
+function lineOn(ctx: Ctx, line: NonNullable<Shape["line"]>, lw: number) {
+  ctx.strokeStyle = "#000";
+  ctx.strokeStyle = line.color;
+  ctx.lineWidth = lw;
+  ctx.setLineDash(dashArray(line.dash, lw));
+}
+
 /** a preset shape (presetShapes): each path filled (with its shade) and stroked as PowerPoint does */
-function drawPreset(ctx: Ctx, s: Shape, w: number, h: number, lw: number) {
+function drawPreset(ctx: Ctx, s: Shape, w: number, h: number, lw: number, k: (n: number) => number) {
+  // the shadow falls under the first thing painted (the fill, or the line when there is none)
+  let shadow = !!s.shadow;
   for (const p of presetGeometry(s.geom, w, h, s.adj)) {
     ctx.beginPath();
     tracePath(ctx, p.cmds);
     if (s.fill && p.fill !== "none") {
+      if (shadow) shadowOn(ctx, s, k);
       ctx.fillStyle = "#fff";
       ctx.fillStyle = s.fill;
       ctx.fill("evenodd");
+      shadowOff(ctx);
+      shadow = false;
       const shade = SHADE[p.fill];
       if (shade) {
         ctx.fillStyle = shade;
@@ -197,13 +229,49 @@ function drawPreset(ctx: Ctx, s: Shape, w: number, h: number, lw: number) {
       }
     }
     if (s.line && p.stroke) {
-      ctx.strokeStyle = "#000";
-      ctx.strokeStyle = s.line.color;
-      ctx.lineWidth = lw;
+      if (shadow) shadowOn(ctx, s, k);
+      lineOn(ctx, s.line, lw);
       ctx.lineJoin = "round";
+      ctx.stroke();
+      ctx.setLineDash([]);
+      shadowOff(ctx);
+      shadow = false;
+    }
+  }
+}
+
+/** a straight line (connector) from (0,0) to (w,h), its arrow ends drawn over the tips */
+function drawLine(ctx: Ctx, s: Shape, w: number, h: number, k: (n: number) => number) {
+  const line = s.line;
+  if (!line) return;
+  const lw = Math.max(1, k(line.width));
+  const ang = Math.atan2(h, w);
+  const len = Math.hypot(w, h) || 1;
+  const head = arrowHead(line.head ?? "none", 0, 0, ang + Math.PI, lw);
+  const tail = arrowHead(line.tail ?? "none", w, h, ang, lw);
+  // the line stops short of a filled head so its square end doesn't poke out
+  const a = Math.min(len / 2, head?.back ?? 0);
+  const b = Math.min(len / 2, tail?.back ?? 0);
+  shadowOn(ctx, s, k);
+  lineOn(ctx, line, lw);
+  ctx.beginPath();
+  ctx.moveTo((w * a) / len, (h * a) / len);
+  ctx.lineTo(w - (w * b) / len, h - (h * b) / len);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  for (const end of [head, tail]) {
+    if (!end) continue;
+    ctx.beginPath();
+    tracePath(ctx, end.cmds);
+    if (end.filled) {
+      ctx.fillStyle = line.color;
+      ctx.fill();
+    } else {
+      ctx.lineJoin = "miter";
       ctx.stroke();
     }
   }
+  shadowOff(ctx);
 }
 
 function label(ctx: Ctx, text: string, w: number, h: number, px: number) {
@@ -235,16 +303,14 @@ function drawShape(ctx: Ctx, s: Shape, k: (n: number) => number, imgs: Map<strin
   ctx.translate(-w / 2, -h / 2);
 
   if (s.kind === "line") {
-    ctx.strokeStyle = "#000";
-    ctx.strokeStyle = s.line?.color ?? "#000";
-    ctx.lineWidth = Math.max(1, k(s.line?.width ?? 12700));
-    ctx.beginPath();
-    ctx.moveTo(0, 0);
-    ctx.lineTo(w, h);
-    ctx.stroke();
+    drawLine(ctx, s, k(s.w), k(s.h), k);
   } else if (s.kind === "pic") {
     const img = s.image ? imgs.get(s.image) : null;
-    if (img) ctx.drawImage(img, 0, 0, w, h);
+    if (img) {
+      shadowOn(ctx, s, k);
+      ctx.drawImage(img, 0, 0, w, h);
+      shadowOff(ctx);
+    }
     else {
       ctx.fillStyle = "#f0f0f0";
       ctx.fillRect(0, 0, w, h);
@@ -286,21 +352,24 @@ function drawShape(ctx: Ctx, s: Shape, k: (n: number) => number, imgs: Map<strin
   } else {
     // text and shapes
     if (s.geom !== "ellipse" && !isPlainGeom(s.geom)) {
-      drawPreset(ctx, s, w, h, s.line ? Math.max(1, k(s.line.width)) : 0);
+      drawPreset(ctx, s, w, h, s.line ? Math.max(1, k(s.line.width)) : 0, k);
     } else if (s.fill) {
+      shadowOn(ctx, s, k);
       ctx.fillStyle = "#fff";
       ctx.fillStyle = s.fill;
       outline(ctx, s.geom, 0, 0, w, h);
       ctx.fill();
+      shadowOff(ctx);
     }
     if (s.line && (s.geom === "ellipse" || isPlainGeom(s.geom))) {
       // CSS draws the border inside the box (inset shadow)
       const lw = Math.max(1, k(s.line.width));
-      ctx.strokeStyle = "#000";
-      ctx.strokeStyle = s.line.color;
-      ctx.lineWidth = lw;
+      if (!s.fill) shadowOn(ctx, s, k);
+      lineOn(ctx, s.line, lw);
       outline(ctx, s.geom, lw / 2, lw / 2, w - lw, h - lw);
       ctx.stroke();
+      ctx.setLineDash([]);
+      shadowOff(ctx);
     }
     const box = { x: k(s.inset[0]), y: k(s.inset[1]), w: w - k(s.inset[0]) - k(s.inset[2]), h: h - k(s.inset[1]) - k(s.inset[3]) };
     if (s.text.trim()) drawLines(ctx, layoutParas(ctx, s.paras, k, box.w), box, s.anchor);

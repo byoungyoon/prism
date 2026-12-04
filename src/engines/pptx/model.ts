@@ -9,6 +9,7 @@
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
 import { readTransition, type Transition } from "./slideStyle.ts";
 import { presetLabel } from "./presetShapes.ts";
+import { readLineStyle, readShadow, type ArrowEnd, type LineDash, type Shadow } from "./shapeStyle.ts";
 
 export const EMU_PX = 9525;
 export const EMU_PT = 12700;
@@ -67,7 +68,10 @@ export interface Shape extends Box {
   flipH: boolean;
   flipV: boolean;
   fill: string | null;
-  line: { color: string; width: number } | null;
+  /** dash / arrow ends: shapeStyle.ts (left out: solid, no arrows) */
+  line: { color: string; width: number; dash?: LineDash; head?: ArrowEnd; tail?: ArrowEnd } | null;
+  /** the outer shadow (a:effectLst/a:outerShdw), shapeStyle.ts */
+  shadow?: Shadow | null;
   paras: Para[];
   anchor: "t" | "ctr" | "b";
   /** l, t, r, b insets (EMU) */
@@ -474,6 +478,14 @@ export class Deck {
   /** @internal */ _rels = (p: string) => this.rels(p);
   /** @internal */ _media = (p: string) => this.mediaUrl(p);
   /** @internal */ _xml = (p: string) => this.xml(p);
+  /** @internal shapeStyle.ts: changes one top-level shape's XML as one undo step */
+  _editShape(index: number, id: number, fn: (doc: XMLDocument, el: Element) => void) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      fn(doc, el);
+      this.put(p, doc);
+    });
+  }
   /** @internal slideStyle.ts: changes one slide's XML as one undo step */
   _editSlide(index: number, fn: (doc: XMLDocument) => void) {
     this.edit(() => {
@@ -1256,10 +1268,14 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
     if (ln && kid(ln, "noFill")) base.line = null;
     else {
       const color = (ln && c.deck._color(kid(ln, "solidFill"), c.th)) || (lnRef && (numAttr(lnRef, "idx") ?? 0) > 0 ? c.deck._color(lnRef, c.th) : undefined);
-      if (color) base.line = { color, width: numAttr(ln, "w") ?? 12700 };
+      if (color) base.line = { color, width: numAttr(ln, "w") ?? 12700, ...readLineStyle(ln) };
     }
+    base.shadow = readShadow(spPr, (e) => c.deck._color(e, c.th));
   }
-  if (kind0 === "cxnSp") return { ...base, kind: "line", textable: false, line: base.line ?? { color: "#000000", width: 12700 } };
+  if (kind0 === "cxnSp") {
+    const off = !!kid(kid(spPr, "ln"), "noFill");
+    return { ...base, kind: "line", textable: false, line: base.line ?? (off ? null : { color: "#000000", width: 12700, ...readLineStyle(kid(spPr, "ln")) }) };
+  }
   if (kind0 === "grpSp") {
     const xf = xfrmOf(el);
     const co = kid(xf, "chOff");
