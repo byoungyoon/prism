@@ -21,9 +21,11 @@ interface Props {
   flash?: number[];
   /** who is working on a slide now (Prism Slides: a worker's name, by slide index) */
   owners?: Record<number, string>;
+  /** 이 장 다듬어 줘: the picked slides (by index) go to the polish sheet; no item when absent */
+  onPolish?(slides: number[]): void;
 }
 
-export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, flash = [], owners = {} }: Props) {
+export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, flash = [], owners = {}, onPolish }: Props) {
   const slides = deck.slides();
   const slide = slides[cur];
   const [msg, setMsg] = useState("");
@@ -203,6 +205,7 @@ export function LayersPanel({ deck, cur, sel, onPickSlide, onSelect, onChange, f
     { label: `지우기${many}`, run: remove },
     { label: "위로", run: () => moveSlide(-1), off: chosen[0] <= 0 },
     { label: "아래로", run: () => moveSlide(1), off: chosen[chosen.length - 1] >= n - 1 },
+    ...(onPolish ? [{ label: `이 장 다듬어 줘${many}`, run: () => onPolish(chosen) }] : []),
   ];
 
   // ── drag to reorder ──
