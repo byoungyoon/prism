@@ -9,6 +9,7 @@ import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
 import { IS_MAC, usePermSheet } from "../components/PermissionSetup";
+import { KeyStylePicker } from "../engines/pptx/ShortcutHelp";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -507,6 +508,13 @@ export function SettingsScreen() {
           </span>
         </Card>
 
+        <Card title="발표 자료 단축키">
+          <span className="text-[12px] leading-relaxed text-ink-2">
+            PPTX 화면에서 쓸 단축키 방식을 골라요. 이 기기에 저장되고, PPTX 화면 도구줄의 &lsquo;?&rsquo; 버튼이나 <kbd>?</kbd> 키로 목록을 볼 수 있어요.
+          </span>
+          <KeyStylePicker />
+        </Card>
+
         <Card title="허락 방식">
           <div role="radiogroup" aria-label="허락 방식" className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>
             {PERMISSIONS.map((p) => {
@@ -553,7 +561,7 @@ export function SettingsScreen() {
             <button
               onClick={() => void saveTeam(draft)}
               className="min-h-9 rounded-full border-0 px-5 text-[13px] font-semibold whitespace-nowrap"
-              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(232,161,90,0.4)" }}
+              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(var(--amber-rgb),0.4)" }}
             >
               저장
             </button>

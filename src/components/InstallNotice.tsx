@@ -100,7 +100,7 @@ export function InstallNotice() {
                 onClick={() => void fix()}
                 disabled={busy}
                 className="min-h-10 rounded-full border-0 px-5 text-[13.5px] font-semibold disabled:opacity-60"
-                style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(232,161,90,0.4)" }}
+                style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(var(--amber-rgb),0.4)" }}
               >
                 {busy ? "하는 중…" : text.action}
               </button>

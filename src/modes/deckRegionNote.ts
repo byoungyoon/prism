@@ -1,12 +1,14 @@
 // 영역 지정 → AI에게 가는 글. 입력 토큰을 아끼려고 한 영역을 한 줄로 줄인다:
 //   [영역1] 발표자료.pptx 4장 (x6% y22% w34% h70%) 도형 #299 Rectangle 3, #301 "제품명 (가칭)"
 // 좌표는 슬라이드 기준 백분율 정수 하나만 (정확한 값은 AI가 inspect_slide로 본다), 도형은 글자가 있으면
-// 글자(20자)만, 없으면 이름만. 파일명은 맨 앞 영역에 한 번. 채팅 말풍선은 이 부분을 칩으로 접는다.
+// 글자(20자)만, 없으면 이름만. 슬라이드 밖 작업대에 있으면 '(밖)', 경계에 걸치면 '(걸침)'. 파일명은 맨 앞 영역에 한 번. 채팅 말풍선은 이 부분을 칩으로 접는다.
 
 export interface RegionShape {
   id: number;
   name?: string;
   text?: string;
+  /** where it sits: off the slide on the work area (작업대) or across its edge gets a short tag */
+  place?: "in" | "edge" | "out";
 }
 export interface RegionPick {
   /** 0-based slide index */
@@ -31,7 +33,8 @@ const short = (t: string) => {
 };
 const shapeWord = (s: RegionShape) => {
   const text = s.text ? short(s.text) : "";
-  return text ? `#${s.id} "${text}"` : `#${s.id} ${s.name ?? "도형"}`;
+  const tag = s.place === "out" ? " (밖)" : s.place === "edge" ? " (걸침)" : "";
+  return (text ? `#${s.id} "${text}"` : `#${s.id} ${s.name ?? "도형"}`) + tag;
 };
 
 /** the order + one line per region */

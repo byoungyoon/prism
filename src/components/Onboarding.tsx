@@ -235,7 +235,7 @@ export function Onboarding() {
                         setStep("install");
                       }}
                       className="min-h-12 rounded-full border-0 text-[15px] font-semibold disabled:opacity-40"
-                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(232,161,90,0.4)" }}
+                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(var(--amber-rgb),0.4)" }}
                     >
                       다음
                     </button>
@@ -305,7 +305,7 @@ export function Onboarding() {
                         setStep("login");
                       }}
                       className="min-h-12 rounded-full border-0 text-[15px] font-semibold"
-                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(232,161,90,0.4)" }}
+                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(var(--amber-rgb),0.4)" }}
                     >
                       다음
                     </button>
@@ -384,7 +384,7 @@ export function Onboarding() {
                       disabled={busy || !idea.trim()}
                       onClick={() => void finish(true)}
                       className="min-h-12 rounded-full border-0 text-[15px] font-semibold disabled:opacity-40"
-                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(232,161,90,0.4)" }}
+                      style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 12px 26px rgba(var(--amber-rgb),0.4)" }}
                     >
                       {busy ? "팀을 부르는 중…" : "AI 팀에게 맡기기"}
                     </button>
