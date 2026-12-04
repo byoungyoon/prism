@@ -269,10 +269,141 @@ jobs:
           includeUpdaterJson: true
           args: --target ${{ matrix.target }}
 
+  # Prism Slides (PPTX-only app, its own identifier, icon and updater channel). Same three platforms,
+  # same draft release, but its own installers and its own update manifest latest-slides.json.
+  # Its updater file must not be called latest.json: that name belongs to Prism. So tauri-action does
+  # not write the manifest here (includeUpdaterJson: false); each build leaves one platform entry
+  # and the slides-manifest job below assembles latest-slides.json.
+  build-slides:
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    needs: [engines, draft]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+          - platform: macos-latest
+            target: x86_64-apple-darwin
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          shared-key: app-${{ matrix.target }}
+          save-if: false
+
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: engines
+          path: public/engines
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          releaseId: ${{ needs.draft.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+          releaseDraft: true
+          prerelease: false
+          includeUpdaterJson: false
+          args: --target ${{ matrix.target }} --config src-tauri/tauri.slides.conf.json
+
+      # This platform's entry for latest-slides.json. macOS updates from the .app.tar.gz, Windows from
+      # the .msi (the same file tauri-action's latest.json points to for Prism). GitHub turns spaces
+      # in uploaded file names into dots, so the URL uses the dotted name.
+      - name: Write this platform's update entry
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          bundle="src-tauri/target/$TARGET/release/bundle"
+          case "$TARGET" in
+            aarch64-apple-darwin) key=darwin-aarch64 ;;
+            x86_64-apple-darwin) key=darwin-x86_64 ;;
+            x86_64-pc-windows-msvc) key=windows-x86_64 ;;
+            *) echo "::error::unknown target $TARGET"; exit 1 ;;
+          esac
+          case "$key" in
+            darwin-*) file=$(find "$bundle/macos" -name 'Prism Slides.app.tar.gz' | head -n 1) ;;
+            windows-*) file=$(find "$bundle/msi" -name 'Prism Slides_*.msi' | head -n 1) ;;
+          esac
+          if [ -z "${file:-}" ] || [ ! -f "$file.sig" ]; then
+            echo "::error::no updater file or signature for $key in $bundle"
+            exit 1
+          fi
+          name=$(basename "$file" | tr ' ' '.')
+          jq -n --arg key "$key" \
+            --arg signature "$(cat "$file.sig")" \
+            --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$name" \
+            '{key: $key, value: {signature: $signature, url: $url}}' > "$RUNNER_TEMP/slides-entry-$TARGET.json"
+
+      # one file per platform: the three artifacts are merged into one folder later
+      - uses: actions/upload-artifact@v4
+        with:
+          name: slides-entry-${{ matrix.target }}
+          path: ${{ runner.temp }}/slides-entry-${{ matrix.target }}.json
+          if-no-files-found: error
+          retention-days: 1
+
+  # Runs after the Prism Slides builds: collects the three platform entries into latest-slides.json and
+  # attaches it to the same draft. Prism's latest.json is untouched.
+  slides-manifest:
+    if: ${{ startsWith(github.ref, 'refs/tags/') }}
+    needs: [draft, build-slides]
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: slides-entry-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/entries
+
+      - name: Build and attach latest-slides.json
+        run: |
+          set -euo pipefail
+          jq -s --arg version "${GITHUB_REF_NAME#v}" --arg date "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            '{version: $version, pub_date: $date, platforms: (map({(.key): .value}) | add)}' \
+            "$RUNNER_TEMP"/entries/*.json > "$RUNNER_TEMP/latest-slides.json"
+          # a re-run replaces the old manifest instead of adding a second one with the same name
+          old=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets?per_page=100" \
+            --jq '.[] | select(.name == "latest-slides.json") | .id')
+          for id in $old; do gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"; done
+          upload=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq .upload_url | sed 's/{?name,label}//')
+          curl --fail --silent --show-error -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/latest-slides.json" \
+            "$upload?name=latest-slides.json" > /dev/null
+
   # Runs only when all three builds succeeded: check the draft is complete, then publish it.
   publish:
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
-    needs: [draft, build]
+    needs: [draft, build, slides-manifest]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -292,6 +423,30 @@ jobs:
           fi
           gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/latest.json"
           node scripts/check-release.mjs assets "$GITHUB_REF_NAME" "$RUNNER_TEMP/latest.json" "$RUNNER_TEMP/assets.json" "$GITHUB_REPOSITORY"
+
+      # Prism Slides: its manifest, its three platforms, and every file those platforms point to.
+      - name: Check the Prism Slides installers and latest-slides.json
+        run: |
+          set -euo pipefail
+          id=$(jq -r '.[] | select(.name == "latest-slides.json") | .id' "$RUNNER_TEMP/assets.json")
+          if [ -z "$id" ]; then
+            echo "::error::latest-slides.json is missing from the draft. Use 'Re-run all jobs'."
+            exit 1
+          fi
+          gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$id" > "$RUNNER_TEMP/latest-slides.json"
+          problems=$(jq -r --slurpfile assets "$RUNNER_TEMP/assets.json" '
+            ($assets[0] | map(select(.state == "uploaded" and .size > 0) | .name)) as $names
+            | . as $m
+            | ["darwin-aarch64", "darwin-x86_64", "windows-x86_64"][] as $p
+            | if ($m.platforms[$p] == null) then "latest-slides.json에 \($p)가 없어요"
+              elif (($m.platforms[$p].signature // "" | length) == 0) then "\($p): 서명이 비어 있어요"
+              elif (($names | index($m.platforms[$p].url | split("/") | last)) == null) then "\($p): 가리키는 파일이 릴리스에 없어요 (\($m.platforms[$p].url))"
+              else empty end' "$RUNNER_TEMP/latest-slides.json")
+          if [ -n "$problems" ]; then
+            while IFS= read -r line; do echo "::error::$line"; done <<< "$problems"
+            exit 1
+          fi
+          echo "✓ Prism Slides 설치 파일과 latest-slides.json 검사 통과"
 
       # Latest only moves forward: finishing an older tag late must not put the old version back.
       - name: Publish

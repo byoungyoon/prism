@@ -1,0 +1,47 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Prism Slides",
+  "identifier": "dev.byoungyoon.prism.slides",
+  "app": {
+    "windows": [
+      {
+        "title": "Prism Slides",
+        "url": "slides.html",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 900,
+        "minHeight": 600,
+        "transparent": true,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "trafficLightPosition": {
+          "x": 18,
+          "y": 22
+        },
+        "windowEffects": {
+          "effects": [
+            "underWindowBackground",
+            "mica"
+          ],
+          "state": "followsWindowActiveState"
+        }
+      }
+    ]
+  },
+  "bundle": {
+    "icon": [
+      "icons-slides/32x32.png",
+      "icons-slides/128x128.png",
+      "icons-slides/128x128@2x.png",
+      "icons-slides/icon.icns",
+      "icons-slides/icon.ico"
+    ]
+  },
+  "plugins": {
+    "updater": {
+      "endpoints": [
+        "https://github.com/byoungyoon/prism/releases/latest/download/latest-slides.json"
+      ]
+    }
+  }
+}

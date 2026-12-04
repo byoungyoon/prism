@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content" />
+    <title>Prism Slides</title>
+  </head>
+
+  <body>
+    <div id="root"></div>
+    <!-- inline (not module) so it runs before the modules below: src/lib/variant.ts reads it on first import -->
+    <script>
+      window.__PRISM_SLIDES__ = true;
+    </script>
+    <script type="module" src="/src/slides-main.tsx"></script>
+  </body>
+</html>
