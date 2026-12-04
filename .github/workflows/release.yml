@@ -393,6 +393,11 @@ jobs:
             exit 1
           fi
           name=$(basename "$file" | tr ' ' '.')
+          # tauri-action uploads the macOS updater as <name>_<arch>.app.tar.gz (aarch64 / x64)
+          case "$key" in
+            darwin-aarch64) name="${name%.app.tar.gz}_aarch64.app.tar.gz" ;;
+            darwin-x86_64) name="${name%.app.tar.gz}_x64.app.tar.gz" ;;
+          esac
           jq -n --arg key "$key" \
             --arg signature "$(cat "$file.sig")" \
             --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/$name" \
