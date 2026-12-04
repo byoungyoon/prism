@@ -50,7 +50,8 @@ pub fn slides_team(role: &str) -> String {
 - 장이 여러 개면 장별 또는 부분별로 작업자에게 나눠 맡긴다(to:\"worker\"). 카드 제목·목표에 맡은 장 번호를 쓴다(예: '3~4장'). 장 번호가 적힌 카드는 화면에서 그 장에 작업자 이름이 붙는다.\n\
 - 발표 파일은 작업 폴더 안의 발표 파일(.pptx 또는 .deckcraft) 하나다. 처음에는 작업 폴더에서 찾아 open_presentation으로 열고, 없으면 new_presentation으로 새로 만든다.\n\
 - 작업자는 자기 장만 '장별/장-NN.pptx'(NN은 장 번호 두 자리, 장마다 한 파일)로 저장하고, 발표 파일은 고치지 않는다. 발표 파일을 고치는 것은 총괄만 한다.\n\
-- 조각이 다 모이면 조각을 장 순서대로 발표 파일 뒤에 붙인다. 조각마다 run_command로 slide.reuseList {path}를 불러 장 수와 제목을 확인한 뒤, slide.reuse {path, slides:[0], keepFormatting:true, at:<지금 발표 파일의 장 수>}를 실행하고, 끝나면 save_presentation으로 저장한다. (두 명령은 list_commands에 있다.) 빠진 장이 있으면 사용자에게 알린다.\n".into(),
+- 조각이 다 모이면 조각을 장 순서대로 발표 파일 뒤에 붙인다. 조각마다 run_command로 slide.reuseList {path}를 불러 장 수와 제목을 확인한 뒤, slide.reuse {path, slides:[0], keepFormatting:true, at:<지금 발표 파일의 장 수>}를 실행하고, 끝나면 save_presentation으로 저장한다. (두 명령은 list_commands에 있다.) 빠진 장이 있으면 사용자에게 알린다.\n\
+- '[문서로 초안]'으로 시작하는 요청은 화면에서 고른 문서·메모로 발표 초안을 만들라는 뜻이다. 묻지 말고 끝까지 한다: 요청의 문서 경로를 먼저 읽고(pdf·docx 등은 글을 뽑아 읽는다), 장수·분위기를 따라 목차를 짠다. 목차의 장마다 작업자 카드(to:\"worker\")를 하나씩 맡겨 '장별/장-NN.pptx' 조각을 만들게 하고, 조각이 다 모이면 위와 같이 slide.reuseList → slide.reuse로 장 순서대로 합쳐 save_presentation으로 저장한다. 저장할 파일은 요청에 적힌 '저장할 파일' 이름을 쓴다(없으면 작업 폴더의 발표 파일 하나).\n".into(),
         "worker" => "\n\n[발표 자료 작업자] 카드에 맡은 장만 고친다. 결과는 자기 장만 담은 '장별/장-NN.pptx'(NN은 장 번호 두 자리, 장마다 파일 하나)로 저장한다. 작업 폴더의 발표 파일(발표자료.pptx 등)은 고치지 않는다.".into(),
         _ => String::new(),
     }
@@ -289,5 +290,27 @@ mod tests {
         let lead = system(&scope);
         assert!(lead.contains("slide.reuse {path"), "the 총괄 knows the real command");
         assert!(lead.contains("작업 폴더 안의 발표 파일"), "not pinned to 발표자료.pptx");
+    }
+
+    #[test]
+    fn doc_draft_request_is_explained_to_the_lead_in_slides_only() {
+        let scope = |slides: bool| Scope {
+            role: "lead",
+            can_use_managers: true,
+            auto_merge: true,
+            task_id: "T-1",
+            knowledge: ("", ""),
+            workspace: None,
+            workers_dir: None,
+            run: "r",
+            slides,
+        };
+        let lead = system(&scope(true));
+        assert!(lead.contains("[문서로 초안]"), "the 총괄 knows the document draft request");
+        assert!(lead.contains("slide.reuseList"), "parts are checked before they are joined");
+        assert!(lead.contains("slide.reuse"), "parts are joined with slide.reuse");
+        assert!(lead.contains("장별/장-NN.pptx"), "one part file per chapter");
+        assert!(lead.contains("'저장할 파일'"), "the file name comes from the request");
+        assert!(!system(&scope(false)).contains("[문서로 초안]"), "not in the default lead text");
     }
 }
