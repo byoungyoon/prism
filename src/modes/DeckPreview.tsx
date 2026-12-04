@@ -2,11 +2,13 @@
 // Outside changes (the AI's edits) come in through the file watch (lead-file://changed), or by polling
 // the stamp when the watch can't run. Edits made here are saved back after a short pause. The watch and
 // the polling stop while the tab is not on screen. Agent cursors (AgentCursors) show over the board.
+// While the AI works, its unsaved deck comes in live (src/slides/liveDeck.ts): shown right away, merged
+// under the person's edits, never saved from here on its own.
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { save as pickSavePath } from "@tauri-apps/plugin-dialog";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { invoke } from "@tauri-apps/api/core";
-import { api, type DeckHistory, type EngineCall } from "../lib/api";
+import { api, type DeckHistory, type DeckLiveEvent, type EngineCall } from "../lib/api";
 import { isRemote } from "../lib/transport";
 import { useApp } from "../store";
 import { Deck, type Box, type Shape, type Slide } from "../engines/pptx/model";
@@ -14,7 +16,11 @@ import { DeckEditor } from "../engines/pptx/DeckEditor";
 import { placeOf } from "../engines/pptx/canvasMath";
 import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
-import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
+import { type Box as ScreenBox } from "../engines/locate";
+import { colorOf } from "../components/critters/state";
+import { boxOnFrame, callTarget, liveFocus } from "../slides/liveDeck";
+import { useLiveDeck } from "../slides/useLiveDeck";
+import { LIVE_MARK_MS, LiveMarks, type LiveMark } from "../slides/LiveMarks";
 import { fromBase64, toBase64 } from "../engines/bytes";
 import { assignedOwners } from "../engines/pptx/owners";
 import { DeckDrafting, DeckStarter } from "./DeckStarter";
@@ -29,6 +35,8 @@ const NOTICE_MS = 6000;
 const SAVE_MS = 1000;
 const DRAFT_MS = 300;
 const FLASH_MS = 2000;
+/** the person touched the board this recently: the view does not jump to the AI's slide */
+const FOLLOW_QUIET_MS = 4000;
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -224,6 +232,8 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
   // ── refs: what the timers and the watch read, without re-running the effects ──
   const pidRef = useRef<string | null>(pid);
   pidRef.current = pid;
+  const teamAgentsRef = useRef(teamAgents);
+  teamAgentsRef.current = teamAgents;
   const deckRef = useRef<Deck | null>(null);
   const seenStamp = useRef(""); // stamp of the copy the board shows (or of our last save)
   /** the file as both sides last agreed on (the base of a 3-way merge); null before the first load */
@@ -246,6 +256,17 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
   const pendingLoad = useRef(false); // an outside change came in while busy: load it after
   const loadingRef = useRef(false);
   const flashTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  /** the AI's last live copy as it came (the base when the next copy or the file comes in); null: none since the file */
+  const liveBase = useRef<Snap | null>(null);
+  /** a live copy that came while the board was busy: applied on release */
+  const pendingLive = useRef<{ bytes: Uint8Array; ev: DeckLiveEvent } | null>(null);
+  /** the slide each AI was last seen on (live copies), for the cursors */
+  const aiSlide = useRef(new Map<string, number>());
+  const lastTouch = useRef(0); // the person's last edit on the board
+  const [mark, setMark] = useState<LiveMark | null>(null);
+  const [follow, setFollow] = useState<{ slide: number; seq: number } | undefined>(undefined);
+  const liveSeq = useRef(0);
+  const markTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // on screen: the tab is shown, the element is visible, and the window is in front
   useEffect(() => {
@@ -321,19 +342,25 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
         const next = Deck.open(fromBase64(got.b64));
         seenStamp.current = got.stamp;
         const remote = snapshot(next.slides());
-        const base = baseSnap.current;
+        // the board showed the AI's live copy: what the person changed is measured against that copy
+        const live = liveBase.current;
+        liveBase.current = null;
+        const base = live ?? baseSnap.current;
         const prev = deckRef.current;
-        if (prev && dirty.current && base) {
+        if (prev && (dirty.current || live) && base) {
           // unsaved edits here: the file's change is merged under them, element by element
-          if (sameSnap(base, remote)) return true; // the file still says what we last agreed on
+          if (!live && sameSnap(base, remote)) return true; // the file still says what we last agreed on
           const plan = planMerge(base, snapshot(prev.slides()), remote);
           applyOps(next, plan.ops);
           baseSnap.current = remote;
           applyDeck(next);
           if (plan.conflicts) say(`${plan.conflicts}개 요소를 함께 고쳐서 내 쪽 변경을 남겼어요`);
-          clearTimeout(saveTimer.current);
-          setSaveState("pending");
-          saveTimer.current = setTimeout(() => void flushRef.current?.(), SAVE_MS);
+          if (dirty.current || plan.ops.length) {
+            dirty.current = true;
+            clearTimeout(saveTimer.current);
+            setSaveState("pending");
+            saveTimer.current = setTimeout(() => void flushRef.current?.(), SAVE_MS);
+          }
         } else {
           baseSnap.current = remote;
           applyDeck(next);
@@ -472,6 +499,11 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
     (b: boolean) => {
       busyRef.current = b;
       if (!b && dirty.current) scheduleDraft();
+      if (!b && pendingLive.current) {
+        const { bytes, ev } = pendingLive.current;
+        pendingLive.current = null;
+        applyLiveRef.current?.(bytes, ev);
+      }
       const p = pidRef.current;
       if (!b && pendingLoad.current && p && !dirty.current && !savingRef.current) {
         pendingLoad.current = false;
@@ -562,8 +594,56 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
     };
   }, [pid, active, loadFromFile, flushSave]);
 
+  /** the AI's live copy: shown now, the person's edits since the last copy (or the file) kept over it */
+  const applyLive = useCallback(
+    (bytes: Uint8Array, ev: DeckLiveEvent) => {
+      if (pidRef.current !== ev.projectId) return;
+      // a deck not saved anywhere yet only stands in while this file is not there (e.g. the first draft)
+      if (ev.doc == null && seenStamp.current) return;
+      if (busyRef.current || loadingRef.current) {
+        pendingLive.current = { bytes, ev };
+        return;
+      }
+      let next: Deck;
+      try {
+        next = Deck.open(bytes);
+      } catch {
+        return; // a half-made copy: the next one comes soon
+      }
+      const liveSnap = snapshot(next.slides());
+      const prev = deckRef.current;
+      const prevSlides = prev ? prev.slides() : null;
+      const base = liveBase.current ?? baseSnap.current;
+      if (prev && base) {
+        const plan = planMerge(base, snapshot(prevSlides!), liveSnap);
+        applyOps(next, plan.ops);
+        if (plan.conflicts) say(`${plan.conflicts}개 요소를 함께 고쳐서 내 쪽 변경을 남겼어요`);
+      }
+      liveBase.current = liveSnap;
+      applyDeck(next);
+      if (ev.slide != null) aiSlide.current.set(ev.agentId, ev.slide);
+      const spot = liveFocus(prevSlides, next.slides(), ev);
+      if (!spot) return;
+      const agent = teamAgentsRef.current?.find((a) => a.id === ev.agentId);
+      const name = agent?.name ?? "AI";
+      liveSeq.current += 1;
+      setMark({ slide: spot.slide, ids: spot.ids, seq: liveSeq.current, color: colorOf(name, agent?.role ?? "worker")[0], name });
+      clearTimeout(markTimer.current);
+      markTimer.current = setTimeout(() => setMark(null), LIVE_MARK_MS);
+      if (Date.now() - lastTouch.current > FOLLOW_QUIET_MS) setFollow({ slide: spot.slide, seq: liveSeq.current });
+    },
+    [applyDeck, say],
+  );
+  const applyLiveRef = useRef(applyLive);
+  applyLiveRef.current = applyLive;
+  useLiveDeck(pid, MAIN_FILE, active, applyLive);
+
   // a new project: the old deck is not shown for it
   useEffect(() => {
+    liveBase.current = null;
+    pendingLive.current = null;
+    aiSlide.current.clear();
+    setMark(null);
     deckRef.current = null;
     seenStamp.current = "";
     baseSnap.current = null;
@@ -682,6 +762,7 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
       setHistory(h);
       seenStamp.current = ""; // the file went back: read it again
       baseSnap.current = null; // and it is the file's version now, not a merge
+      liveBase.current = null;
       await loadFromFile(p);
     } catch (e) {
       setError(messageOf(e));
@@ -698,6 +779,7 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
       seenStamp.current = await api.leadFileSave(p, MAIN_FILE, toBase64(bytes));
       const next = Deck.open(bytes);
       baseSnap.current = snapshot(next.slides());
+      liveBase.current = null;
       applyDeck(next);
       void api.deckDraftClear(p).catch(() => undefined);
       setSaveState("saved");
@@ -736,19 +818,19 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
   };
 
   /** the cursors: where a call's slide and shape are on the board right now */
-  const resolveCall = (canvas: CanvasApi, call: EngineCall): ScreenBox | null => {
+  const resolveCall = (canvas: CanvasApi, call: EngineCall, agentId: string): ScreenBox | null => {
     const d = deckRef.current;
     if (!d) return null;
-    const args = call.input ?? {};
     const slides = d.slides();
-    const id = idsOf(args)[0] ?? null;
-    let slide = slideOf(args);
-    if (slide == null && id != null) {
-      const found = slides.findIndex((s) => s.shapes.some((sh) => sh.id === id));
-      slide = found >= 0 ? found : undefined;
-    }
+    const t = callTarget(call, slides, aiSlide.current.get(agentId));
     // boxToScreen falls back to the slide frame when the shape isn't there
-    const r = canvas.boxToScreen(slide ?? 0, id);
+    if (t.box && slides[t.slide]) {
+      const f = canvas.boxToScreen(t.slide, null);
+      if (!f) return null;
+      const b = boxOnFrame(f, { width: slides[t.slide].width, height: slides[t.slide].height }, t.box);
+      return { x: b.x, y: b.y, w: b.w, h: b.h };
+    }
+    const r = canvas.boxToScreen(t.slide, t.id);
     return r ? { x: r.left, y: r.top, w: r.width, h: r.height } : null;
   };
 
@@ -819,16 +901,21 @@ export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveSt
       <>
         <DeckEditor
           deck={deck}
-          onChange={scheduleSave}
+          onChange={() => {
+            lastTouch.current = Date.now();
+            scheduleSave();
+          }}
+          follow={follow}
           owners={shownOwners}
           onPolishSend={(text) => api.sendToDeck(pid, text)}
           overlay={(canvas) => (
             <>
               <RegionMarks canvas={canvas} picks={picks} onRemove={removePick} />
+              <LiveMarks canvas={canvas} mark={mark} />
               <AgentCursors
                 projectId={pid}
                 version={viewKey(canvas.viewport)}
-                resolve={(call) => resolveCall(canvas, call)}
+                resolve={(call, agentId) => resolveCall(canvas, call, agentId)}
                 onTouch={(name, slide) => setOwners((o) => (o[slide] === name ? o : { ...o, [slide]: name }))}
               />
               {/* the name tag on each slide someone is working on (Prism Slides) */}

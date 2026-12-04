@@ -98,6 +98,7 @@ const SCREENS = {
   "slides-keys": "Prism Slides 단축키 검사: 파일 탭·총괄 채팅·슬라이드 목록·오른쪽 패널을 누른 뒤와 한글 자판에서 단축키를 눌러 확인 (-s pptx; 실패하면 오류로 끝남)",
   "slides-home": "Prism Slides 첫 화면: 작업 폴더 고르기 (최근 폴더 목록 — 옮겨진 폴더는 흐리게, 폴더 열기·새 폴더 만들기)",
   "slides-team": "Prism Slides 팀 작업 화면 (-s slides-team): 총괄 대화(작업 카드 칩·보고) + 발표 미리보기에서 J1·J2가 각자 다른 장을 맡아 이름표 표시",
+  "slides-live": "Prism Slides: AI(J1)가 저장하기 전에 새 장과 도형을 만드는 모습이 바로 보임 — 그 장으로 가서 바뀐 도형을 강조 (-s slides-team, --frames 로 여러 장)",
   "slides-ai": "Prism Slides 설정의 'AI 고르기' 카드: 총괄·작업자 AI 고르기 (-s slides-team)",
   "slides-versions": "Prism Slides 이전 버전 보기: 슬라이드를 지워 자동 저장 → AI가 파일을 바꿈 → 탭 오른쪽 클릭 '이전 버전 보기'에서 'AI가 바꾸기 전'을 골라 되돌린 뒤 다시 연 모습 (-s pptx; 중간 모습은 shots/slides-versions-pick.png)",
   "slides-tabs": "Prism Slides 작업 화면: '+' 메뉴에서 폴더의 자료(사진)를 열어 위쪽 탭이 늘어난 모습 (-s demo)",
@@ -301,6 +302,9 @@ function fakeApi(cmd, args, data) {
       if (args.path && args.path !== "발표자료.pptx") return { b64: fs.readFileSync(path.join(ROOT, "src-tauri/icons/prism-1024.png")).toString("base64"), stamp: "1" }; // 참고 자료(사진) 탭용 그림
       if (data.leadB64) return { b64: data.leadB64, stamp: data.leadStamp };
       return { b64: fs.readFileSync(path.join(ROOT, data.leadFile)).toString("base64"), stamp: "1" };
+    // AI의 저장 전 복사본 (slides-live: playLive가 차례로 바꾼다)
+    case "deck_live_read":
+      return data.liveB64 ?? "";
     // 저장은 메모리에만 (stamp가 하나씩 오른다). 이전 버전 화면(slides-versions)이 쓴다
     case "lead_file_save":
       data.leadB64 = args.b64;
@@ -720,6 +724,50 @@ async function openShotWindow(page) {
 }
 
 /** 화면마다 앱을 여는 동작. 새로 열 때마다 호출된다 (이전 화면의 탭 선택 등이 남지 않게). */
+/**
+ * slides-live: J1(AI)이 저장하기 전에 4장을 새로 만들고 글상자·도형을 하나씩 더한다. 매번 복사본을
+ * deck_live_read에 두고 deck-live://update를 이벤트 소켓으로 보낸다 (src-tauri/src/live_deck.rs 흉내).
+ */
+async function playLive(page, wsOf, data) {
+  await page.getByRole("region", { name: "발표 자료 편집" }).waitFor({ timeout: 5000 });
+  await page.getByRole("button", { name: /레이어/ }).first().waitFor({ timeout: 5000 }).catch(() => undefined);
+  const { JSDOM } = await import("jsdom");
+  const win = new JSDOM("").window;
+  globalThis.DOMParser ??= win.DOMParser;
+  globalThis.XMLSerializer ??= win.XMLSerializer;
+  const { Deck, EMU_PT } = await import("../src/engines/pptx/model.ts");
+  const d = Deck.open(new Uint8Array(fs.readFileSync(path.join(ROOT, data.leadFile))));
+  const pt = (x, y, w, h) => ({ x: x * EMU_PT, y: y * EMU_PT, w: w * EMU_PT, h: h * EMU_PT });
+  const at = d.duplicateSlide(d.slides().length - 1, true);
+  const steps = [
+    () => {
+      const id = d.addShape(at, "rect", pt(60, 40, 840, 90), "앞으로의 계획");
+      d.setFill(at, id, "#EEF0FF");
+      return id;
+    },
+    () => {
+      const id = d.addShape(at, "roundRect", pt(60, 170, 260, 300), "1분기 출시");
+      d.setFill(at, id, "#F5B301");
+      return id;
+    },
+    () => {
+      const id = d.addShape(at, "roundRect", pt(350, 170, 260, 300), "2분기 해외 진출");
+      d.setFill(at, id, "#7FB2E5");
+      return id;
+    },
+  ];
+  const projectId = await page.evaluate(() => window.__app.getState().projectId);
+  for (const step of steps) {
+    const id = step();
+    data.liveB64 = Buffer.from(d.save()).toString("base64");
+    const ws = wsOf();
+    if (!ws) throw new Error("앱이 이벤트 소켓을 열지 않았어요");
+    const payload = { projectId, agentId: "j1", lead: true, doc: "발표자료.pptx", slide: at, shapes: [id], slides: d.slides().length, at: Date.now() };
+    ws.send(JSON.stringify({ event: "deck-live://update", payload }));
+    await page.waitForTimeout(700);
+  }
+}
+
 async function openScreen(page, screen, o, data) {
   const narrow = o.width <= 820;
   const phoneTab = (label) => page.getByRole("tablist", { name: "화면" }).getByRole("tab", { name: new RegExp(`^${label}(\\s*\\d+)?$`) }); // "사무실 1": a badge may follow
@@ -1116,12 +1164,15 @@ async function capture(browser, base, o, data, log) {
     if (o.perf) {
       await page.addInitScript(PERF_INIT);
       await page.routeWebSocket(/\/api\/events/, (w) => (ws = w));
+    } else if (screen === "slides-live") {
+      await page.routeWebSocket(/\/api\/events/, (w) => (ws = w));
     }
     await page.goto(screen.startsWith("slides") ? `${base}slides.html` : base, { waitUntil: "domcontentloaded" });
     // 팀 목록이 가짜 데이터로 채워질 때까지 기다린다 (앱이 시작하면서 불러온다)
     await page.waitForFunction((n) => !!window.__app && Object.keys(window.__app.getState().teams).length >= n, Object.keys(data.teams).length, { timeout: 30000 });
     // 새 창을 여는 화면은 그 창을 돌려준다: 그 창을 찍는다
     const shown = (await openScreen(page, screen, o, data)) ?? page;
+    if (screen === "slides-live") await playLive(page, () => ws, data);
     shown.on("pageerror", (e) => shown !== page && errors.push(`[${screen}] ${e.message}`));
     await shown.waitForTimeout(o.wait);
     if (o.perf) {

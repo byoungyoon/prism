@@ -364,13 +364,22 @@ impl Engines {
                 return Some(reply(v));
             }
         }
+        let mut used: Option<Arc<Proc>> = None;
         let answer = self.proc_for(key).and_then(|(p, woke)| {
             if method == "initialize" {
                 return Ok((self.recall(key, method, &params).unwrap_or(json!({ "result": {} })), false));
             }
             let v = p.request(method, params.clone(), CALL_TIMEOUT)?;
+            used = Some(p);
             Ok((v, woke))
         });
+        // a deckcraft call that changed the deck: the editing screen gets a live copy (live_deck.rs)
+        if let (Ok((v, _)), Some(p)) = (&answer, used) {
+            let failed = v.pointer("/result/isError").and_then(Value::as_bool) == Some(true) || v.get("error").is_some();
+            if method == "tools/call" && !failed && crate::live_deck::changes_deck(&key.engine, &params) {
+                crate::live_deck::after_call(key, move |m, prm| p.request(m, prm, crate::live_deck::CALL_TIMEOUT));
+            }
+        }
         Some(match answer {
             Ok((mut v, woke)) => {
                 if STATIC.contains(&method) && v.get("result").is_some() {
