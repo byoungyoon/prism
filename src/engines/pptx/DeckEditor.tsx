@@ -55,6 +55,8 @@ export interface DeckEditorProps {
   savePdf?: (bytes: Uint8Array, name: string) => Promise<void>;
   /** a PDF could not be made or written */
   onError?: (message: string) => void;
+  /** go to this slide (each new `seq`): the view follows the AI while it works */
+  follow?: { slide: number; seq: number };
 }
 
 /** the browser's own download, for when no saver is given */
@@ -119,7 +121,7 @@ function isField(t: EventTarget | null, key = "", mod = false): boolean {
   return false;
 }
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners, onPolishSend }: DeckEditorProps) {
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners, onPolishSend, follow }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -174,6 +176,11 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     bump();
     onChange();
   };
+  useEffect(() => {
+    if (!follow || follow.slide >= deck.slides().length) return;
+    setCur(follow.slide);
+    canvas.current?.focusSlide(follow.slide);
+  }, [follow?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickSlide = (i: number) => {
     setCur(i);
     setSel([]);

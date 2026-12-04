@@ -15,6 +15,21 @@ export type LeadFileChanged = {
   exists: boolean;
 };
 
+/** `deck-live://update` payload: a member's deckcraft engine changed its open deck (src-tauri/src/live_deck.rs) */
+export type DeckLiveEvent = {
+  projectId: string;
+  agentId: string;
+  /** the member works in the 총괄's own folder */
+  lead: boolean;
+  /** the engine's open file, relative to the 총괄 folder (null: not saved yet, or elsewhere) */
+  doc: string | null;
+  /** the slide the engine is on (0-based) and its selected shapes (a new shape is selected) */
+  slide: number | null;
+  shapes: number[];
+  slides: number | null;
+  at: number;
+};
+
 export type Role = "lead" | "mgr" | "worker";
 export type AgentStatus = "work" | "wait" | "block" | "done" | "off";
 export type Stage = "queued" | "running" | "review" | "done" | "failed";
@@ -696,6 +711,10 @@ export const api = {
   leadFileUnwatch: (projectId: string, path: string) => call<void>("lead_file_unwatch", { projectId, path }),
   /** a 총괄 folder file settled after a change; `stamp` is the same format as `leadFileStamp` ("missing" when gone) */
   onLeadFileChanged: (fn: (e: LeadFileChanged) => void): Promise<UnlistenFn> => on<LeadFileChanged>("lead-file://changed", fn),
+  /** the AI changed its open deck (before saving): a live copy is ready (src/slides/liveDeck.ts) */
+  onDeckLive: (fn: (e: DeckLiveEvent) => void): Promise<UnlistenFn> => on<DeckLiveEvent>("deck-live://update", fn),
+  /** that member's last live copy, base64 */
+  deckLiveRead: (projectId: string, agentId: string) => call<string>("deck_live_read", { projectId, agentId }),
   /** one order to several teams: the batch keeps track of them and makes a summary when all are done */
   batchCreate: (projectIds: string[], text: string) => call<Batch>("batch_create", { projectIds, text }),
   batchList: () => call<Batch[]>("batch_list"),

@@ -7437,6 +7437,11 @@ impl TeamManager {
         Some(PathBuf::from(&team.cwd)).filter(|p| p.is_dir()).ok_or_else(|| "총괄 폴더를 찾을 수 없어요".to_string())
     }
 
+    /// The 총괄's work folder, for the live deck view (live_deck.rs).
+    pub(crate) fn lead_folder(&self, pid: &str) -> Option<PathBuf> {
+        self.lead_dir(pid).ok()
+    }
+
     /// Every running team's 총괄 folder.
     fn lead_dirs(&self) -> Vec<PathBuf> {
         let mut dirs: Vec<PathBuf> = self.teams.lock().unwrap().values().map(|t| PathBuf::from(&t.cwd)).collect();
