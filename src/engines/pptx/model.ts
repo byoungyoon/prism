@@ -1044,6 +1044,152 @@ export class Deck {
     });
   }
 
+  // ── speaker notes ──
+  // A slide's notes live in its own notesSlide part (linked from the slide), in the body
+  // placeholder. Writing them makes that part — and, for a deck that has none, a notes master with
+  // its theme — so PowerPoint shows them in its notes pane.
+
+  /** the slide's speaker notes as plain lines ("" when it has none) */
+  notes(index: number): string {
+    const p = this.slidePaths()[index];
+    const np = p && this.relOfType(p, "notesSlide");
+    if (!np || typeof this.parts.get(np) !== "string") return "";
+    const body = notesBody(this.xml(np));
+    if (!body) return "";
+    return kids(kid(body, "txBody"), "p")
+      .map((para) =>
+        kids(para)
+          .map((r) => (r.localName === "br" ? "\n" : r.localName === "r" || r.localName === "fld" ? kid(r, "t")?.textContent ?? "" : ""))
+          .join(""),
+      )
+      .join("\n")
+      .replace(/\s+$/, "");
+  }
+
+  /** replaces the slide's speaker notes (one undo step) */
+  setNotes(index: number, text: string) {
+    const p = this.slidePaths()[index];
+    if (!p) throw new Error(`슬라이드 ${index + 1}이(가) 없어요`);
+    const clean = text.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+    if (clean === this.notes(index)) return;
+    this.edit(() => {
+      let np = this.relOfType(p, "notesSlide");
+      if (!np || typeof this.parts.get(np) !== "string") np = this.makeNotesSlide(p);
+      const doc = this.xml(np);
+      let body = notesBody(doc);
+      if (!body) {
+        const tree = path(doc.documentElement, "cSld", "spTree");
+        if (!tree) throw new Error("노트 구조가 이상해요");
+        const id = nextId(tree);
+        body = doc.importNode(parseEl(notesBodyXml(id)), true) as Element;
+        tree.appendChild(body);
+      }
+      let tx = kid(body, "txBody");
+      if (!tx) {
+        tx = doc.importNode(parseEl(`<p:txBody xmlns:p="${NS.p}" xmlns:a="${NS.a}"><a:bodyPr/><a:lstStyle/></p:txBody>`), true) as Element;
+        body.appendChild(tx);
+      }
+      for (const para of kids(tx, "p")) para.remove();
+      const lines = clean ? clean.split("\n") : [""];
+      for (const line of lines) {
+        const xml = line
+          ? `<a:p xmlns:a="${NS.a}"><a:r><a:rPr lang="ko-KR" dirty="0"/><a:t>${esc(line)}</a:t></a:r></a:p>`
+          : `<a:p xmlns:a="${NS.a}"><a:endParaRPr lang="ko-KR" dirty="0"/></a:p>`;
+        tx.appendChild(doc.importNode(parseEl(xml), true));
+      }
+      this.put(np, doc);
+    });
+  }
+
+  /** a part's new relationship to another part; returns its id */
+  private addRel(from: string, type: string, to: string): string {
+    const rp = relsPathOf(from);
+    if (!this.parts.has(rp)) {
+      this.parts.set(rp, `${XML_HEAD}<Relationships xmlns="${NS.rel}"></Relationships>`);
+      if (!this.order.includes(rp)) this.order.push(rp);
+    }
+    const rd = this.xml(rp);
+    const used = new Set(kids(rd.documentElement, "Relationship").map((r) => r.getAttribute("Id")));
+    let k = 1;
+    while (used.has(`rId${k}`)) k++;
+    const rel = rd.createElementNS(NS.rel, "Relationship");
+    rel.setAttribute("Id", `rId${k}`);
+    rel.setAttribute("Type", REL + type);
+    rel.setAttribute("Target", relativePart(from, to));
+    rd.documentElement.appendChild(rel);
+    this.put(rp, rd);
+    return `rId${k}`;
+  }
+
+  /** a new XML part with its content type */
+  private addPart(p: string, xml: string, contentType: string) {
+    this.parts.set(p, xml);
+    if (!this.order.includes(p)) this.order.push(p);
+    const ct = this.xml("[Content_Types].xml");
+    for (const o of kids(ct.documentElement, "Override")) if (o.getAttribute("PartName") === `/${p}`) o.remove();
+    const o = ct.createElementNS(NS.ct, "Override");
+    o.setAttribute("PartName", `/${p}`);
+    o.setAttribute("ContentType", contentType);
+    ct.documentElement.appendChild(o);
+    this.put("[Content_Types].xml", ct);
+  }
+
+  private freePart(pattern: (n: number) => string): string {
+    let n = 1;
+    while (this.parts.has(pattern(n))) n++;
+    return pattern(n);
+  }
+
+  /** the deck's notes master, made (with a theme) when there is none */
+  private notesMaster(): string {
+    const prp = "ppt/presentation.xml";
+    const have = this.relOfType(prp, "notesMaster");
+    if (have && this.parts.has(have)) return have;
+    const nm = this.freePart((n) => `ppt/notesMasters/notesMaster${n}.xml`);
+    this.addPart(nm, NOTES_MASTER_XML, CT + "notesMaster+xml");
+    // its own theme: a copy of the slides' theme when there is one, else a plain one
+    const sm = this.relOfType(prp, "slideMaster");
+    const st = sm ? this.relOfType(sm, "theme") : undefined;
+    const src = st ? this.parts.get(st) : undefined;
+    const th = this.freePart((n) => `ppt/theme/theme${n}.xml`);
+    this.addPart(th, typeof src === "string" ? src : PLAIN_THEME_XML, "application/vnd.openxmlformats-officedocument.theme+xml");
+    this.addRel(nm, "theme", th);
+    const rid = this.addRel(prp, "notesMaster", nm);
+    const pres = this.xml(prp);
+    const root = pres.documentElement;
+    let lst = kid(root, "notesMasterIdLst");
+    if (!lst) {
+      lst = pres.createElementNS(NS.p, "p:notesMasterIdLst");
+      const after = kid(root, "sldMasterIdLst");
+      if (after) after.after(lst);
+      else root.insertBefore(lst, kids(root).find((e) => ["handoutMasterIdLst", "sldIdLst", "sldSz"].includes(e.localName)) ?? root.firstChild);
+    }
+    for (const e of kids(lst)) e.remove();
+    const id = pres.createElementNS(NS.p, "p:notesMasterId");
+    id.setAttributeNS(NS.r, "r:id", rid);
+    lst.appendChild(id);
+    this.put(prp, pres);
+    return nm;
+  }
+
+  /** a new, empty notesSlide for a slide; returns its path */
+  private makeNotesSlide(slide: string): string {
+    const nm = this.notesMaster();
+    const np = this.freePart((n) => `ppt/notesSlides/notesSlide${n}.xml`);
+    this.addPart(np, NOTES_SLIDE_XML, CT + "notesSlide+xml");
+    this.addRel(np, "notesMaster", nm);
+    this.addRel(np, "slide", slide);
+    // a stale link (to a part that's gone) is replaced
+    const rp = relsPathOf(slide);
+    if (this.parts.has(rp)) {
+      const rd = this.xml(rp);
+      for (const r of kids(rd.documentElement, "Relationship")) if (r.getAttribute("Type") === REL + "notesSlide") r.remove();
+      this.put(rp, rd);
+    }
+    this.addRel(slide, "notesSlide", np);
+    return np;
+  }
+
   deleteSlide(index: number) {
     this.edit(() => {
       const paths = this.slidePaths();
@@ -1143,6 +1289,56 @@ function cloneAs(doc: XMLDocument, el: Element, qname: string): Element {
   return out;
 }
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+// ── speaker notes parts ─────────────────────────────
+
+const CT = "application/vnd.openxmlformats-officedocument.presentationml.";
+const parseEl = (xml: string) => new DOMParser().parseFromString(xml, "application/xml").documentElement;
+
+/** the notes text placeholder (ph type="body") of a notesSlide */
+function notesBody(doc: XMLDocument): Element | null {
+  const tree = path(doc.documentElement, "cSld", "spTree");
+  return kids(tree, "sp").find((sp) => path(sp, "nvSpPr", "nvPr", "ph")?.getAttribute("type") === "body") ?? null;
+}
+const notesBodyXml = (id: number) =>
+  `<p:sp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvSpPr><p:cNvPr id="${id}" name="Notes Placeholder ${id - 1}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="ko-KR" dirty="0"/></a:p></p:txBody></p:sp>`;
+const GRP = `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`;
+const NSDECL = `xmlns:a="${NS.a}" xmlns:r="${NS.r}" xmlns:p="${NS.p}"`;
+const NOTES_SLIDE_XML =
+  `${XML_HEAD}<p:notes ${NSDECL}><p:cSld><p:spTree>${GRP}` +
+  `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>` +
+  notesBodyXml(3).replace(/ xmlns:[ap]="[^"]+"/g, "") +
+  `</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`;
+const NOTES_MASTER_XML =
+  `${XML_HEAD}<p:notesMaster ${NSDECL}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>${GRP}` +
+  `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr>` +
+  `<p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln></p:spPr></p:sp>` +
+  `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" sz="quarter" idx="3"/></p:nvPr></p:nvSpPr>` +
+  `<p:spPr><a:xfrm><a:off x="685800" y="4400550"/><a:ext cx="5486400" cy="3600450"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
+  `<p:txBody><a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0"/><a:lstStyle/><a:p><a:pPr lvl="0"/><a:r><a:rPr lang="ko-KR"/><a:t>마스터 텍스트 스타일 편집</a:t></a:r></a:p></p:txBody></p:sp>` +
+  `</p:spTree></p:cSld>` +
+  `<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>` +
+  `<p:notesStyle>` +
+  [0, 1, 2, 3, 4]
+    .map(
+      (l) =>
+        `<a:lvl${l + 1}pPr marL="${l * 457200}" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl${l + 1}pPr>`,
+    )
+    .join("") +
+  `</p:notesStyle></p:notesMaster>`;
+const themeFill = (c: string) => `<a:solidFill><a:schemeClr val="${c}"/></a:solidFill>`;
+const PLAIN_THEME_XML =
+  `${XML_HEAD}<a:theme xmlns:a="${NS.a}" name="Office Theme"><a:themeElements>` +
+  `<a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>` +
+  `<a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>` +
+  `<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>` +
+  `<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme>` +
+  `<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>` +
+  `<a:fmtScheme name="Office"><a:fillStyleLst>${themeFill("phClr")}${themeFill("phClr")}${themeFill("phClr")}</a:fillStyleLst>` +
+  `<a:lnStyleLst>${[6350, 12700, 19050].map((w) => `<a:ln w="${w}">${themeFill("phClr")}</a:ln>`).join("")}</a:lnStyleLst>` +
+  `<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>` +
+  `<a:bgFillStyleLst>${themeFill("phClr")}${themeFill("phClr")}${themeFill("phClr")}</a:bgFillStyleLst></a:fmtScheme>` +
+  `</a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>`;
 
 function boxOfXfrm(xf: Element | null): (Box & { rot: number; flipH: boolean; flipV: boolean }) | null {
   const off = kid(xf, "off");
