@@ -9,7 +9,6 @@ import { useShallow } from "zustand/react/shallow";
 import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
-import { SLIDES } from "../lib/variant";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
