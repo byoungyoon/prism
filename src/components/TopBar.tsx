@@ -9,7 +9,6 @@ import { Book, Moon, PanelLeft, PanelRight, Phone, Plus, Sun } from "./icons";
 import { KnowledgeSheet } from "./KnowledgeSheet";
 import { ShopSheet } from "./ShopSheet";
 import { RemoteCard } from "./RemoteCard";
-import { useWorkMode } from "../modes/store";
 import { SLIDES } from "../lib/variant";
 import { useShallow } from "zustand/react/shallow";
 
@@ -337,8 +336,9 @@ export function TopBar() {
   const account = topAccount(accounts);
   const hasProject = useApp((s) => !!s.projectId);
   const onHome = view.name === "home";
-  // PPTX 탭은 팀 없이 AI 하나와 일하니 팀 버튼·작업 보드 칸도, 츄르·지식도 두지 않는다
-  const pptx = useWorkMode((s) => s.mode) === "pptx";
+  // Prism Slides(PPTX 모드 고정)는 팀 버튼도, 츄르·지식도 두지 않는다. SLIDES는 빌드마다 정해진 값이라
+  // Prism Slides 빌드에는 츄르 상점·지식 창 코드가 들어가지 않는다
+  const pptx = SLIDES;
 
   // team things (preset, settings, clock-out, alerts) live in each 총괄's header now
   return (

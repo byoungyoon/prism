@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { api, type CliStatus } from "../lib/api";
 import { useApp } from "../store";
-import { TerminalView } from "./TerminalView";
+import { TerminalView } from "./LazyTerminal";
 import { InstallFailed } from "./FailureDetail";
 import { useInstall } from "./useInstall";
 

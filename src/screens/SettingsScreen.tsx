@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { isLive, useApp, useCurrent } from "../store";
 import { api, type AiPick, type ModelInfo, type PresetName, type Provider, type RoleConfig, type SlidesAi, type StorageInfo, type TeamConfig } from "../lib/api";
@@ -10,7 +10,6 @@ import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
 import { IS_MAC, usePermSheet } from "../components/PermissionSetup";
-import { KeyStylePicker } from "../engines/pptx/ShortcutHelp";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -34,6 +33,9 @@ const PERMISSIONS: { id: TeamConfig["permissionMode"]; label: string; note: stri
 ];
 
 const same = (a: TeamConfig, b: TeamConfig) => JSON.stringify(a) === JSON.stringify(b);
+
+// PPTX 화면의 단축키 고르기: Prism Slides에만 있다 (Prism 빌드에는 PPTX 편집기 코드가 없다)
+const KeyStylePicker = __PRISM_SLIDES__ ? lazy(() => import("../engines/pptx/ShortcutHelp").then((m) => ({ default: m.KeyStylePicker }))) : () => null;
 
 const AGENTS: { id: Provider; label: string; sub: string }[] = [
   { id: "claude", label: "Claude", sub: "Claude Code" },
@@ -550,12 +552,16 @@ export function SettingsScreen() {
           </span>
         </Card>
 
-        <Card title="발표 자료 단축키">
-          <span className="text-[12px] leading-relaxed text-ink-2">
-            PPTX 화면에서 쓸 단축키 방식을 골라요. 이 기기에 저장되고, PPTX 화면 도구줄의 &lsquo;?&rsquo; 버튼이나 <kbd>?</kbd> 키로 목록을 볼 수 있어요.
-          </span>
-          <KeyStylePicker />
-        </Card>
+        {SLIDES && (
+          <Card title="발표 자료 단축키">
+            <span className="text-[12px] leading-relaxed text-ink-2">
+              PPTX 화면에서 쓸 단축키 방식을 골라요. 이 기기에 저장되고, PPTX 화면 도구줄의 &lsquo;?&rsquo; 버튼이나 <kbd>?</kbd> 키로 목록을 볼 수 있어요.
+            </span>
+            <Suspense fallback={null}>
+              <KeyStylePicker />
+            </Suspense>
+          </Card>
+        )}
 
         <Card title="허락 방식">
           <div role="radiogroup" aria-label="허락 방식" className="grid gap-2" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))" }}>

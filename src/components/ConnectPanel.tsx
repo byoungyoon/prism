@@ -7,7 +7,7 @@ import { loginFailureReason, loginPhase, reopenUrl } from "../lib/login";
 import { blockedReason, plainOutput } from "../lib/setupFailure";
 import { PROVIDER_NAME } from "../lib/topAccount";
 import { FailureDetail } from "./FailureDetail";
-import { TerminalView } from "./TerminalView";
+import { TerminalView } from "./LazyTerminal";
 import { AuthCodeBox } from "./AuthCodeBox";
 import { hideCodes } from "../lib/authCode";
 

@@ -3,7 +3,7 @@ import { api, type GitChange } from "../lib/api";
 import { ModelPicker } from "../components/ModelPicker";
 import { useApp, useCurrent } from "../store";
 import { ROLE_NAME, STATUS, elapsed, usd } from "../data/types";
-import { TerminalView } from "../components/TerminalView";
+import { TerminalView } from "../components/LazyTerminal";
 import { Transcript } from "../components/Transcript";
 import { ChevronLeft } from "../components/icons";
 import { MemberUsage } from "../components/TokenUse";

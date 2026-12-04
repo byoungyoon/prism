@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react";
 import { useApp } from "../store";
 import { api, type Account, type CliStatus, type Provider } from "../lib/api";
-import { TerminalView } from "./TerminalView";
+import { TerminalView } from "./LazyTerminal";
 import { ConnectPanel } from "./ConnectPanel";
 import { InstallFailed } from "./FailureDetail";
 import { useInstall } from "./useInstall";

@@ -1,7 +1,6 @@
 // "Use from other devices": turn on remote access, see the Tailscale state, scan the QR.
 import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import QRCode from "qrcode";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, type RemoteStatus } from "../lib/api";
 import { useApp } from "../store";
@@ -20,8 +19,10 @@ export function RemoteCard({ bare = false }: { bare?: boolean } = {}) {
   }, [setError]);
 
   useEffect(() => {
-    if (!st?.url) return setQr(null);
-    void QRCode.toDataURL(st.url, { margin: 1, width: 220, color: { dark: "#2b2520", light: "#ffffff" } }).then(setQr);
+    const url = st?.url;
+    if (!url) return setQr(null);
+    // the QR maker loads only when this card shows (kept out of the first screen's bundle)
+    void import("qrcode").then(({ default: QRCode }) => QRCode.toDataURL(url, { margin: 1, width: 220, color: { dark: "#2b2520", light: "#ffffff" } })).then(setQr);
   }, [st?.url]);
 
   const run = async (fn: () => Promise<RemoteStatus>) => {

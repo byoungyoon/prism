@@ -1,9 +1,9 @@
 // Every work mode the 관제탑 can show in its main area. A new mode is one more entry in MODES
 // (its screen goes in its own file under src/modes/). The picker, the saved choice and the
 // screen all read from here.
-import type { ComponentType } from "react";
-import { DefaultMode } from "./DefaultMode";
-import { PptxMode } from "./PptxMode";
+// Each app lists only its own fixed mode (appMode.ts), loaded when first shown: Prism's build has no
+// PPTX screen and Prism Slides' has no 사무실·작업 보드.
+import { lazy, type ComponentType } from "react";
 
 export interface WorkMode {
   id: string;
@@ -16,10 +16,9 @@ export interface WorkMode {
   Screen: ComponentType;
 }
 
-export const MODES: WorkMode[] = [
-  { id: "default", name: "기본", emoji: "🏢", desc: "총괄 채팅 · 사무실 · 작업 보드", Screen: DefaultMode },
-  { id: "pptx", name: "PPTX", emoji: "📊", desc: "총괄 채팅 옆에서 발표 자료를 미리 보기", Screen: PptxMode },
-];
+export const MODES: WorkMode[] = __PRISM_SLIDES__
+  ? [{ id: "pptx", name: "PPTX", emoji: "📊", desc: "총괄 채팅 옆에서 발표 자료를 미리 보기", Screen: lazy(() => import("./PptxMode").then((m) => ({ default: m.PptxMode }))) }]
+  : [{ id: "default", name: "기본", emoji: "🏢", desc: "총괄 채팅 · 사무실 · 작업 보드", Screen: lazy(() => import("./DefaultMode").then((m) => ({ default: m.DefaultMode }))) }];
 
 export const DEFAULT_MODE = "default";
 
