@@ -150,6 +150,8 @@ export interface Task {
   id: string;
   title: string;
   goal: string;
+  /** slide numbers (1-based) the card names, e.g. [3, 4] for "3~4장" */
+  slides?: number[];
   files: string[];
   doneWhen: string[];
   requestedBy: string;

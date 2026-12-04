@@ -125,6 +125,9 @@ pub struct Task {
     pub base: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+    /// the slide numbers (1-based) the card names ("3~4장" → [3, 4]): what the deck shows as its owner
+    #[serde(default)]
+    pub slides: Vec<u32>,
     /// a follow-up: the card this one continues (same member, same context)
     #[serde(default)]
     pub follow_of: Option<String>,
@@ -4549,6 +4552,7 @@ impl TeamManager {
         let now = now_ms();
         let who = team.agent(&aid).map(|a| a.name.clone());
         team.tasks.push(Task {
+            slides: slides_of(&format!("{text} {body}")),
             id: fid.clone(),
             title: short(text, 30),
             goal: body.clone(),
@@ -5958,6 +5962,7 @@ impl TeamManager {
                 let id = format!("T-{}", team.next_task);
                 let now = now_ms();
                 team.tasks.push(Task {
+                    slides: slides_of(&format!("{} {}", s("title").unwrap_or_default(), s("goal").unwrap_or_default())),
                     id: id.clone(),
                     title: s("title").unwrap_or_else(|| "작업".into()),
                     goal: s("goal").unwrap_or_default(),
@@ -8062,6 +8067,140 @@ fn wants_design_tools(
     }
 }
 
+/// One piece of a card's text, for finding the slide numbers it names.
+#[derive(Debug, PartialEq, Clone)]
+enum SlideTok {
+    Num(u32),
+    /// "~", "-", "–": a range between two numbers
+    Dash,
+    /// ",", "·", "과", "와", "및": a list of numbers
+    Sep,
+    Word(String),
+}
+
+fn slide_tokens(text: &str) -> Vec<SlideTok> {
+    fn flush(word: &mut String, out: &mut Vec<SlideTok>) {
+        if word.is_empty() {
+            return;
+        }
+        let w = std::mem::take(word);
+        match w.as_str() {
+            "과" | "와" | "및" | "그리고" => out.push(SlideTok::Sep),
+            // "3번 슬라이드", "3번째 장": the 번 is noise
+            _ if w.starts_with('번') && w.chars().count() <= 2 => {}
+            _ => out.push(SlideTok::Word(w)),
+        }
+    }
+    let mut out = vec![];
+    let mut word = String::new();
+    let mut num: Option<u32> = None;
+    for c in text.chars() {
+        if let Some(d) = c.to_digit(10) {
+            flush(&mut word, &mut out);
+            num = Some(num.unwrap_or(0).saturating_mul(10).saturating_add(d));
+            continue;
+        }
+        if let Some(n) = num.take() {
+            out.push(SlideTok::Num(n));
+        }
+        match c {
+            '~' | '-' | '–' | '—' | '∼' => {
+                flush(&mut word, &mut out);
+                out.push(SlideTok::Dash);
+            }
+            ',' | '·' | '/' | '、' => {
+                flush(&mut word, &mut out);
+                out.push(SlideTok::Sep);
+            }
+            c if c.is_whitespace() => flush(&mut word, &mut out),
+            c => word.push(c),
+        }
+    }
+    if let Some(n) = num.take() {
+        out.push(SlideTok::Num(n));
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
+/// Is this word the keyword ("장" or "슬라이드"), with at most a particle after it ("장을", "슬라이드에")?
+fn slide_keyword(w: &str, kw: &str) -> bool {
+    let Some(rest) = w.strip_prefix(kw) else { return false };
+    ["", "을", "를", "은", "는", "이", "가", "에", "의", "도", "만", "부터", "까지", "에서", "로", "들"].contains(&rest)
+}
+
+/// Numbers and their separators next to a keyword, from `toks` in order.
+fn slide_group<'a>(toks: impl Iterator<Item = &'a SlideTok>) -> Vec<SlideTok> {
+    let mut g = vec![];
+    for t in toks {
+        match t {
+            SlideTok::Num(_) | SlideTok::Dash | SlideTok::Sep => g.push(t.clone()),
+            SlideTok::Word(w) if w.is_empty() => break,
+            _ => break,
+        }
+    }
+    // a group counts only when it names a number
+    while matches!(g.last(), Some(SlideTok::Dash | SlideTok::Sep)) {
+        g.pop();
+    }
+    if matches!(g.first(), Some(SlideTok::Num(_))) {
+        g
+    } else {
+        vec![]
+    }
+}
+
+fn expand_slides(g: &[SlideTok]) -> Vec<u32> {
+    let mut out = vec![];
+    let mut k = 0;
+    while k < g.len() {
+        match (&g[k], g.get(k + 1), g.get(k + 2)) {
+            // "3~5": every slide from 3 to 5 (a longer span than 60 is not a real range; take the ends)
+            (SlideTok::Num(a), Some(SlideTok::Dash), Some(SlideTok::Num(b))) if b >= a => {
+                if b - a <= 60 {
+                    out.extend(*a..=*b);
+                } else {
+                    out.extend([*a, *b]);
+                }
+                k += 3;
+            }
+            (SlideTok::Num(a), _, _) => {
+                out.push(*a);
+                k += 1;
+            }
+            _ => k += 1,
+        }
+    }
+    out
+}
+
+/// The slide numbers (1-based) a card's text names: "3장" → [3], "3~4장" → [3, 4], "3, 5장" → [3, 5],
+/// "슬라이드 2" → [2], "장 6~7" → [6, 7], "3번 슬라이드" → [3]. Nothing named → empty.
+pub fn slides_of(text: &str) -> Vec<u32> {
+    let toks = slide_tokens(text);
+    let mut out: Vec<u32> = vec![];
+    for i in 0..toks.len() {
+        let SlideTok::Word(w) = &toks[i] else { continue };
+        let kw = if slide_keyword(w, "장") {
+            "장"
+        } else if slide_keyword(w, "슬라이드") {
+            "슬라이드"
+        } else {
+            continue;
+        };
+        let after = slide_group(toks[i + 1..].iter());
+        let mut before = slide_group(toks[..i].iter().rev());
+        before.reverse();
+        // "3~4장" (number before) is the usual form for 장; "슬라이드 3" (number after) for 슬라이드
+        let group = if kw == "장" { if before.is_empty() { after } else { before } } else if after.is_empty() { before } else { after };
+        out.extend(expand_slides(&group));
+    }
+    out.retain(|n| (1..=500).contains(n));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
 /// Whether a card is design or slide work (see `launch::is_design_work`).
 fn card_is_design(t: &Task) -> bool {
     crate::launch::is_design_work(&format!("{} {} {} {}", t.title, t.goal, t.files.join(" "), t.done_when.join(" ")))
@@ -8421,6 +8560,7 @@ mod restart_tests {
 
     fn task(id: &str, stage: &str) -> Task {
         Task {
+            slides: vec![],
             id: id.into(),
             title: String::new(),
             goal: String::new(),
@@ -9027,6 +9167,7 @@ mod handover_tests {
             children: 0,
         };
         let task = Task {
+            slides: vec![],
             id: "t-1".into(),
             title: "카드".into(),
             goal: "목표".into(),
@@ -9300,6 +9441,41 @@ mod history_tests {
 
 
 #[cfg(test)]
+mod slides_tests {
+    use super::{deck_blocks_tool, slides_of, TeamManager, DECK_ID};
+
+    #[test]
+    fn a_card_names_its_slides() {
+        assert_eq!(slides_of("3장 제목 만들기"), [3]);
+        assert_eq!(slides_of("3~4장을 맡아 줘"), [3, 4]);
+        assert_eq!(slides_of("3-4장 글씨 크게"), [3, 4]);
+        assert_eq!(slides_of("3, 5장 차트"), [3, 5]);
+        assert_eq!(slides_of("2과 3장 정리"), [2, 3]);
+        assert_eq!(slides_of("슬라이드 2, 5 수정"), [2, 5]);
+        assert_eq!(slides_of("장 6~7 정리"), [6, 7]);
+        assert_eq!(slides_of("3번 슬라이드 글씨"), [3]);
+        assert_eq!(slides_of("3~4장 그리고 6장"), [3, 4, 6]);
+    }
+
+    #[test]
+    fn a_card_with_no_slide_numbers_names_none() {
+        assert!(slides_of("").is_empty());
+        assert!(slides_of("발표 전체를 정리해 줘").is_empty());
+        assert!(slides_of("장점 개선, 버전 2 배포").is_empty(), "장점 is not 장, and 2 has no 장 after it");
+        assert!(slides_of("0장").is_empty());
+    }
+
+    #[test]
+    fn slides_team_keeps_the_team_tools_for_the_lead_and_the_deck_ai_gets_none() {
+        let names: Vec<String> = TeamManager::prism_tools("lead", true).iter().map(|t| t["name"].as_str().unwrap().to_string()).collect();
+        for tool in ["delegate", "list_tasks", "message_agent", "complete_task"] {
+            assert!(names.iter().any(|n| n == tool), "lead has {tool}");
+        }
+        assert!(!deck_blocks_tool("lead", "delegate"));
+        assert!(deck_blocks_tool(DECK_ID, "delegate"), "the PPTX tab's own AI keeps working alone without the team");
+    }
+}
+
 mod work_mode_tests {
     use super::{deck_blocks_tool, wants_design_tools, TeamManager, DECK_ID, PPTX_NO_TEAM};
 

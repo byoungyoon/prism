@@ -15,6 +15,7 @@ import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
 import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
 import { fromBase64, toBase64 } from "../engines/bytes";
+import { assignedOwners } from "../engines/pptx/owners";
 import { DeckDrafting, DeckStarter } from "./DeckStarter";
 import { addKind, planMerge, retryDelay, sameSnap, snapshot, type MergeOp, type Snap } from "../engines/pptx/sync";
 
@@ -123,6 +124,8 @@ interface Pick {
 
 export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
   const pid = useApp((s) => s.projectId);
+  const teamAgents = useApp((s) => (s.projectId ? s.teams[s.projectId]?.agents : undefined));
+  const teamTasks = useApp((s) => (s.projectId ? s.teams[s.projectId]?.tasks : undefined));
   const setError = useApp((s) => s.setError);
   const [deck, setDeck] = useState<Deck | null>(null);
   const [status, setStatus] = useState<"loading" | "empty" | "ready">("loading");
@@ -745,6 +748,9 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     </>
   );
 
+  // who works on which slide: the running cards' slide numbers, and the cursors the people see live
+  const shownOwners = { ...assignedOwners(teamAgents, teamTasks), ...owners };
+
   const body = (() => {
     if (!pid) return <Center text="팀이 있으면 여기에 발표 자료가 보여요" />;
     // no file yet: the 시작 도우미, or the progress of the draft it asked for
@@ -758,14 +764,30 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         <DeckEditor
           deck={deck}
           onChange={scheduleSave}
-          owners={owners}
+          owners={shownOwners}
           overlay={(canvas) => (
-            <AgentCursors
-              projectId={pid}
-              version={viewKey(canvas.viewport)}
-              resolve={(call) => resolveCall(canvas, call)}
-              onTouch={(name, slide) => setOwners((o) => (o[slide] === name ? o : { ...o, [slide]: name }))}
-            />
+            <>
+              <AgentCursors
+                projectId={pid}
+                version={viewKey(canvas.viewport)}
+                resolve={(call) => resolveCall(canvas, call)}
+                onTouch={(name, slide) => setOwners((o) => (o[slide] === name ? o : { ...o, [slide]: name }))}
+              />
+              {/* the name tag on each slide someone is working on (Prism Slides) */}
+              {Object.entries(shownOwners).map(([i, name]) => {
+                const r = canvas.boxToScreen(Number(i), null);
+                if (!r) return null;
+                return (
+                  <span
+                    key={i}
+                    className="absolute whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-[#2B2520]"
+                    style={{ left: r.left + 8, top: r.top + 8, background: "var(--amber)" }}
+                  >
+                    {name} 작업 중 · {Number(i) + 1}장
+                  </span>
+                );
+              })}
+            </>
           )}
           onRegionSelect={onRegionSelect}
           regionMode={region}
