@@ -29,6 +29,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{Emitter, Manager};
 
+/// The identifier of Prism Slides (src-tauri/tauri.slides.conf.json). Prism itself is `dev.byoungyoon.prism`.
+pub const SLIDES_ID: &str = "dev.byoungyoon.prism.slides";
+
+/// Is this the Prism Slides app (the PPTX-only build), judged by the identifier it runs with?
+pub fn is_slides(identifier: &str) -> bool {
+    identifier == SLIDES_ID
+}
+
 /// Set once the app starts closing, so the shutdown (everyone clocking out) isn't recorded as "last teams".
 static QUITTING: AtomicBool = AtomicBool::new(false);
 
@@ -118,7 +126,11 @@ fn app_prepare_restart(app: tauri::AppHandle, reason: Option<String>) {
 
 /// Is an old version showing up (or about to)? See `install`. None when all is well.
 #[tauri::command]
-async fn install_check() -> Option<install::Issue> {
+async fn install_check(app: tauri::AppHandle) -> Option<install::Issue> {
+    // "is an old Prism showing up" is about Prism only: Prism Slides is its own app
+    if is_slides(&app.config().identifier) {
+        return None;
+    }
     tauri::async_runtime::spawn_blocking(install::check).await.ok().flatten()
 }
 

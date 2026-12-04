@@ -11,6 +11,7 @@ import { ShopSheet } from "./ShopSheet";
 import { RemoteCard } from "./RemoteCard";
 import { ModeTabs } from "../modes/ModeTabs";
 import { useWorkMode } from "../modes/store";
+import { SLIDES } from "../lib/variant";
 import { useShallow } from "zustand/react/shallow";
 
 
@@ -335,7 +336,8 @@ export function TopBar() {
           <PanelLeft />
         </button>
       )}
-      <ModeTabs />
+      {/* Prism Slides has one mode: no tabs to switch */}
+      {!SLIDES && <ModeTabs />}
       {hasProject && !onHome && !pptx && <AddTeam />}
       {!onHome && !pptx && <ClockInAll />}
 

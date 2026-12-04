@@ -92,6 +92,8 @@ pub struct Projects {
     root: Mutex<PathBuf>,
     settings: Option<PathBuf>,
     prefs: Mutex<Settings>,
+    /// Prism Slides: the work mode is always "pptx" (see `work_mode`)
+    slides: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -180,6 +182,9 @@ fn default_owned() -> Vec<String> {
 fn default_work_mode() -> String {
     "default".into()
 }
+
+/// The one mode Prism Slides always runs in.
+pub const SLIDES_MODE: &str = "pptx";
 
 /// The work modes: "default" | "pptx". Any other text counts as "default".
 pub fn normalize_work_mode(mode: &str) -> &'static str {
@@ -571,12 +576,18 @@ impl Projects {
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let prefs = saved.clone();
+        // Prism Slides: its own mode, and its own default folder beside Prism's ("~/Prism" stays Prism's)
+        let slides = crate::is_slides(&app.config().identifier);
+        let mut prefs = saved.clone();
+        if slides {
+            prefs.work_mode = SLIDES_MODE.into();
+        }
+        let folder = if slides { "Prism Slides" } else { "Prism" };
         let root = saved
             .root
             .map(PathBuf::from)
-            .or_else(|| app.path().home_dir().ok().map(|h| h.join("Prism")))
-            .unwrap_or_else(|| PathBuf::from("Prism"));
+            .or_else(|| app.path().home_dir().ok().map(|h| h.join(folder)))
+            .unwrap_or_else(|| PathBuf::from(folder));
         let _ = std::fs::create_dir_all(&root);
         let mut list: Vec<Project> = list;
         // Windows: folders imported earlier were saved as `\\?\C:\…`, which can't take work copies
@@ -592,7 +603,7 @@ impl Projects {
                 }
             }
         }
-        Self { list: Mutex::new(list), file: Mutex::new(file), root: Mutex::new(root), settings, prefs: Mutex::new(prefs) }
+        Self { list: Mutex::new(list), file: Mutex::new(file), root: Mutex::new(root), settings, prefs: Mutex::new(prefs), slides }
     }
 
     /// Ask before closing or quitting while members are at work (the "정말 끌까요?" question).
@@ -638,12 +649,15 @@ impl Projects {
 
     /// The work mode now: "default" or "pptx".
     pub fn work_mode(&self) -> String {
+        if self.slides {
+            return SLIDES_MODE.into();
+        }
         normalize_work_mode(&self.prefs.lock().unwrap().work_mode).to_string()
     }
 
-    /// Save the work mode. Returns whether it changed.
+    /// Save the work mode. Returns whether it changed. Prism Slides stays on "pptx" (nothing changes).
     pub fn set_work_mode(&self, mode: &str) -> bool {
-        let new = normalize_work_mode(mode);
+        let new = if self.slides { SLIDES_MODE } else { normalize_work_mode(mode) };
         let changed = {
             let mut p = self.prefs.lock().unwrap();
             let changed = p.work_mode != new;
@@ -1540,7 +1554,7 @@ mod reward_tests {
         // 예전 버전이 저장한 설정(선물 기록 없음)으로 업데이트한 경우. 임시 dev.prism.* 폴더만 쓴다
         let dir = std::env::temp_dir().join(format!("dev.prism.t126-{}", uuid::Uuid::new_v4()));
         let file = dir.join("settings.json");
-        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved) };
+        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved), slides: false };
         let old: Settings = serde_json::from_str(r#"{"root":null,"providers":["claude"],"onboarded":true,"churu":30,"rewards":{"attendDay":739999,"streak":2}}"#).unwrap();
         let first = open(old);
         assert!(first.reward(|s| gift_reward(s, UPDATE_GIFT)).is_some());
@@ -1556,7 +1570,7 @@ mod reward_tests {
         // 저장한 파일을 다시 읽어도(앱 재시작) 같은 보상을 또 받지 않는다. 정식 데이터가 아닌 임시 dev.prism.* 폴더를 쓴다
         let dir = std::env::temp_dir().join(format!("dev.prism.t123-{}", uuid::Uuid::new_v4()));
         let file = dir.join("settings.json");
-        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved) };
+        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved), slides: false };
         let first = open(Settings::default());
         assert!(first.reward(|s| attend_reward(s, DAY)).is_some());
         assert!(first.reward(|s| card_reward(s, "p:T-1:1", DAY)).is_some());
@@ -1577,7 +1591,7 @@ mod create_tests {
         // 정식 데이터는 건드리지 않는다: 임시 폴더 안의 dev.prism.* 전용 폴더만 쓴다
         let root = std::env::temp_dir().join(format!("dev.prism.t117-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("ws")).unwrap();
-        let ps = Projects { list: Mutex::new(vec![]), file: Mutex::new(Some(root.join("data/projects.json"))), root: Mutex::new(root.join("ws")), settings: None, prefs: Mutex::new(Settings::default()) };
+        let ps = Projects { list: Mutex::new(vec![]), file: Mutex::new(Some(root.join("data/projects.json"))), root: Mutex::new(root.join("ws")), settings: None, prefs: Mutex::new(Settings::default()), slides: false };
         (root, ps)
     }
 

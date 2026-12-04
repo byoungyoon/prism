@@ -4,10 +4,13 @@
 import { useEffect, useState } from "react";
 import { modeById, MODES } from "./registry";
 import { useWorkMode } from "./store";
+import { SLIDES } from "../lib/variant";
 
 export function ModeScreen() {
   const mode = useWorkMode((s) => s.mode);
-  const current = (modeById(mode) ?? MODES[0]).id;
+  // Prism Slides shows only its PPTX screen (no other tab exists there)
+  const modes = SLIDES ? MODES.filter((m) => m.id === "pptx") : MODES;
+  const current = (modeById(mode) ?? modes[0]).id;
   const [opened, setOpened] = useState<string[]>([current]);
   useEffect(() => {
     setOpened((o) => (o.includes(current) ? o : [...o, current]));
@@ -15,7 +18,7 @@ export function ModeScreen() {
 
   return (
     <>
-      {MODES.filter((m) => m.id === current || opened.includes(m.id)).map(({ id, name, Screen }) => (
+      {modes.filter((m) => m.id === current || opened.includes(m.id)).map(({ id, name, Screen }) => (
         <div
           key={id}
           role="tabpanel"
