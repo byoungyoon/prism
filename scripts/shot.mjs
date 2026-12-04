@@ -646,11 +646,21 @@ async function openScreen(page, screen, o, data) {
       await page.waitForTimeout(400);
       await page.evaluate(() => {
         const projectId = window.__app.getState().projectId;
-        const ev = (agentId, name, input, tool) => ({ projectId, agentId, name, phase: "start", call: { engine: "deckcraft", tool, input } });
-        window.__demoCursorEvent(ev("w1", "W1", { index: 0, id: 4, fill: "#F5B301" }, "shape.set"));
-        window.__demoCursorEvent(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
+        const ev = (agentId, name, input, tool, phase = "start") => ({ projectId, agentId, name, phase, call: { engine: "deckcraft", tool, input } });
+        const send = (e) => window.__demoCursorEvent(e);
+        // W1: 클릭(색 바꾸기) → 끌어 옮기기 → 크기 조절이 한꺼번에 몰려 온다 (줄 세워 차례로 보여야 한다)
+        const fill = ev("w1", "W1", { index: 0, id: 4, fill: "#F5B301" }, "shape.set");
+        const move = ev("w1", "W1", { index: 0, id: 4, x: 120, y: 80 }, "shape.move");
+        const size = ev("w1", "W1", { index: 0, id: 4, w: 300, h: 120 }, "shape.resize");
+        send(fill);
+        send({ ...fill, phase: "end" });
+        send(move);
+        send({ ...move, phase: "end" });
+        send(size);
+        // W2: 글자 입력 (글상자 안에 깜빡이는 커서)
+        send(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
       });
-      await page.waitForTimeout(900);
+      await page.waitForTimeout(o.frames > 1 ? 200 : 2600);
     }
     if (screen === "pptx-present") {
       await page.getByRole("button", { name: /발표하기/ }).click({ timeout: 20000 });
