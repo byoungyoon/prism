@@ -8,6 +8,8 @@ import { PptxMode } from "../modes/PptxMode";
 import { DEFAULT_DECK_FILE, type SaveState } from "../modes/DeckPreview";
 import { setViewedFile, takeRequestedFile } from "./viewed";
 import { MaterialView, extOf } from "./MaterialView";
+import { blankDeckBytes } from "./blankDeck";
+import { toBase64 } from "../engines/bytes";
 
 type Kind = "deck" | "material";
 /** 탭 한 개. stamp·changed·gone은 화면에서만 쓰고 저장하지 않는다 */
@@ -59,6 +61,8 @@ export function SlidesWorkArea() {
   const [queued, setQueued] = useState<Queued>(null);
   const [confirmClose, setConfirmClose] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
+  const [creating, setCreating] = useState(false);
+  const setError = useApp((s) => s.setError);
   /** the deck the side preview shows while a file tab is active */
 
   // the latest tabs and active tab for the timer (it must not restart on every change)
@@ -176,6 +180,28 @@ export function SlidesWorkArea() {
     activate(name);
   };
 
+  /** '새 발표 만들기': 작업 폴더에 빈 발표 파일을 만들고 그 탭을 연다. 같은 이름이 있으면 번호를 붙인다 */
+  const newDeck = async () => {
+    if (!pid || creating) return;
+    setCreating(true);
+    try {
+      let name = "새 발표.pptx";
+      for (let n = 2; n < 100; n++) {
+        // 목록에 없고, 총괄 쪽에도 없을 때만 쓴다 (에러는 없는 것으로 본다: 저장할 때 다시 알려 준다)
+        const taken = docs.some((d) => d.name === name) || (await api.leadFileStamp(pid, name).catch(() => "missing")) !== "missing";
+        if (!taken) break;
+        name = `새 발표 ${n}.pptx`;
+      }
+      // 발표 탭은 총괄 쪽 작업 복사본에서 읽으므로 같은 곳에 쓴다 (작업 폴더와 같은 파일이 된다)
+      await api.leadFileSave(pid, name, toBase64(blankDeckBytes()));
+      openFile(name);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setCreating(false);
+    }
+  };
+
   function closeNow(path: string) {
     const i = tabs.findIndex((t) => t.path === path);
     const next = tabs.filter((t) => t.path !== path);
@@ -211,7 +237,9 @@ export function SlidesWorkArea() {
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-auto flex-col">
-      {/* '+'는 가로 스크롤 줄 밖에 둔다: 안에 있으면 열리는 메뉴가 잘려서 아무 반응 없어 보인다 */}
+      {/* 탭이 하나도 없으면 탭 줄과 '+'를 감춘다 (가운데 시작 영역이 대신한다) */}
+      {tabs.length > 0 && (
+      /* '+'는 가로 스크롤 줄 밖에 둔다: 안에 있으면 열리는 메뉴가 잘려서 아무 반응 없어 보인다 */
       <div className="relative flex min-w-0 items-end gap-1 px-3 pt-2 max-[820px]:px-2">
       <div className="flex min-w-0 flex-auto items-end gap-1 overflow-x-auto" role="tablist" aria-label="열린 파일">
         {tabs.map((t) => {
@@ -272,6 +300,7 @@ export function SlidesWorkArea() {
           )}
         </div>
       </div>
+      )}
 
       {queued && <p className="m-0 px-4 py-1 text-[12.5px] text-ink-2">저장하는 중이에요. 저장이 끝나면 바로 바뀌어요.</p>}
       {confirmClose && (
@@ -298,8 +327,35 @@ export function SlidesWorkArea() {
           />
         </div>
       ) : (
-        <div className="m-auto flex flex-col items-center gap-3 p-6 text-center">
-          <p className="m-0 text-[14px] text-ink-2">열린 파일이 없어요. ‘+’를 눌러 폴더의 파일을 열어 보세요.</p>
+        <div className="m-auto flex w-full max-w-[460px] flex-col items-center gap-5 p-6 text-center">
+          <p className="m-0 text-[13px] text-ink-2">
+            작업 폴더 · <span className="font-mono">{folder.split(/[\\/]/).filter(Boolean).pop() ?? folder}</span>
+          </p>
+          <button
+            type="button"
+            onClick={() => void newDeck()}
+            disabled={creating || !pid}
+            className="flex w-full flex-col items-center gap-1 rounded-2xl border-0 px-6 py-5 disabled:opacity-60"
+            style={{ background: "var(--amber)", color: "#2b2520", boxShadow: "var(--plane-shadow)" }}
+          >
+            <span className="text-[18px] font-bold">{creating ? "만드는 중이에요…" : "새 발표 만들기"}</span>
+            <span className="text-[12.5px] opacity-80">작업 폴더에 빈 발표 파일(.pptx)을 만들고 바로 열어요</span>
+          </button>
+          <div className="glass w-full rounded-xl p-3 text-left">
+            <p className="m-0 px-1 pb-2 text-[13px] font-semibold">폴더 파일 열기</p>
+            {docs.length === 0 && <p className="m-0 px-1 py-2 text-[12.5px] text-ink-2">이 폴더에 열 파일이 없어요.</p>}
+            <div className="flex flex-col gap-0.5">
+              {docs.slice(0, 6).map((d) => (
+                <button key={d.path} type="button" onClick={() => openFile(d.name)} className="flex items-center gap-2 rounded-lg border-0 bg-transparent px-2 py-2 text-left text-[13px] hover:bg-[var(--chip)]">
+                  <span className="shrink-0 rounded px-1.5 text-[10.5px] font-semibold" style={{ background: d.kind === "deck" ? "var(--amber)" : "var(--chip)", color: d.kind === "deck" ? "#2b2520" : "var(--text)" }}>
+                    {d.kind === "deck" ? "발표" : "자료"}
+                  </span>
+                  <span className="min-w-0 truncate">{d.name}</span>
+                </button>
+              ))}
+            </div>
+            {docs.length > 6 && <p className="m-0 px-1 pt-2 text-[12px] text-ink-2">나머지 {docs.length - 6}개는 탭을 연 뒤 ‘+’에서 골라요.</p>}
+          </div>
         </div>
       )}
     </div>
