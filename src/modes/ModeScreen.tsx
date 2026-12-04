@@ -1,18 +1,20 @@
 // The main area of the 관제탑: each work mode is a tab with its own screen. A tab once opened stays
 // mounted (only hidden) while another tab shows, so each keeps its own state (chat draft, phone
 // tab, loaded deck…) and nothing from one tab leaks into the other.
-import { useEffect, useState } from "react";
+import { lazy, useEffect, useState } from "react";
 import { modeById, MODES } from "./registry";
 import { useWorkMode } from "./store";
 import { SLIDES } from "../lib/variant";
-import { SlidesWorkArea } from "../slides/SlidesWorkArea";
 import { useApp } from "../store";
+
+// Prism Slides only: Prism's build leaves it (and the PPTX editor under it) out
+const SlidesWorkArea = __PRISM_SLIDES__ ? lazy(() => import("../slides/SlidesWorkArea").then((m) => ({ default: m.SlidesWorkArea }))) : () => null;
 
 export function ModeScreen() {
   const mode = useWorkMode((s) => s.mode);
   const projectId = useApp((s) => s.projectId);
-  // Prism Slides shows only its PPTX screen (no other tab exists there)
-  const modes = SLIDES ? MODES.filter((m) => m.id === "pptx") : MODES;
+  // each app lists only its own mode (registry.ts)
+  const modes = MODES;
   const current = (modeById(mode) ?? modes[0]).id;
   const [opened, setOpened] = useState<string[]>([current]);
   useEffect(() => {

@@ -2,6 +2,10 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Prism Slides",
   "identifier": "dev.byoungyoon.prism.slides",
+  "build": {
+    "beforeBuildCommand": "pnpm build:web-slides",
+    "frontendDist": "../dist-slides"
+  },
   "app": {
     "windows": [
       {

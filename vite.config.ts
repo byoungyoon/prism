@@ -7,16 +7,35 @@ import process from "node:process";
 const host = process.env.TAURI_DEV_HOST;
 
 // https://vite.dev/config/
-export default defineConfig(() => ({
+// Two apps, two builds: `vite build` → dist/ (Prism, index.html) and `vite build --mode slides` →
+// dist-slides/ (Prism Slides, slides.html). SLIDES (src/lib/variant.ts) is fixed per build, so each
+// build drops the other app's screens.
+export default defineConfig(({ command, mode }) => {
+  const slides = mode === "slides";
+  return {
   plugins: [react(), tailwindcss()],
-  // two pages in one build: Prism (index.html) and Prism Slides (slides.html)
   build: {
+    outDir: slides ? "dist-slides" : "dist",
     rollupOptions: {
-      input: { main: "index.html", slides: "slides.html" },
+      input: slides ? { slides: "slides.html" } : { main: "index.html" },
+      output: {
+        // the libraries every screen needs, in their own files (each stays under vite's 500 kB warning)
+        codeSplitting: {
+          groups: [
+            { name: "react", test: /node_modules[\\/].*[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: "motion", test: /node_modules[\\/].*[\\/](motion|motion-dom|motion-utils|framer-motion)[\\/]/ },
+          ],
+        },
+      },
     },
   },
-  // shown in the account sheet; bump-version keeps it the same as the app's own version
-  define: { __APP_VERSION__: JSON.stringify(pkg.version) },
+  define: {
+    // shown in the account sheet; bump-version keeps it the same as the app's own version
+    __APP_VERSION__: JSON.stringify(pkg.version),
+    // src/lib/variant.ts's SLIDES: a plain true/false in a build (so the bundler can drop the other app's
+    // code), slides.html's inline flag on the dev server (it serves both pages at once)
+    __PRISM_SLIDES__: command === "serve" ? "(globalThis.__PRISM_SLIDES__ === true)" : JSON.stringify(slides),
+  },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
   //
@@ -41,4 +60,5 @@ export default defineConfig(() => ({
       ignored: ["**/src-tauri/**"],
     },
   },
-}));
+  };
+});
