@@ -9,7 +9,6 @@ import { Book, Moon, PanelLeft, PanelRight, Phone, Plus, Sun } from "./icons";
 import { KnowledgeSheet } from "./KnowledgeSheet";
 import { ShopSheet } from "./ShopSheet";
 import { RemoteCard } from "./RemoteCard";
-import { ModeTabs } from "../modes/ModeTabs";
 import { useWorkMode } from "../modes/store";
 import { SLIDES } from "../lib/variant";
 import { useShallow } from "zustand/react/shallow";
@@ -354,8 +353,7 @@ export function TopBar() {
           <PanelLeft />
         </button>
       )}
-      {/* Prism Slides has one mode: no tabs to switch */}
-      {!SLIDES && <ModeTabs />}
+      {/* no mode tabs: each app has one fixed mode (Prism → 기본, Prism Slides → PPTX; see modes/appMode.ts) */}
       {SLIDES && !onHome && <ChangeFolder />}
       {hasProject && !onHome && !pptx && <AddTeam />}
       {!onHome && !pptx && <ClockInAll />}
