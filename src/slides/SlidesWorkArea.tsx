@@ -1,6 +1,9 @@
 // Prism Slides 작업 화면: 위쪽에 파일 탭 줄, 아래에 고른 파일. 발표 파일은 PptxMode(총괄 채팅 + 발표 미리보기)로,
 // 사진·PDF·글 파일은 MaterialView로 연다. 탭 상태는 작업 폴더별로 기억한다(localStorage).
 // DeckPreview 안쪽은 건드리지 않는다: 파일 경로 prop과 저장 상태 보고만 쓴다.
+// 발표 파일은 DeckPreview가 고친 뒤 잠깐 쉬면 자동 저장한다. 여기서는 저장될 때마다, 그리고 AI(바깥)가 파일을
+// 바꾼 것을 알아챌 때 작업 폴더의 `.prism-history/`에 사본을 남긴다(versions.ts). 탭 오른쪽 클릭·파일 메뉴의
+// '이전 버전 보기'에서 골라 되돌린다.
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, type FolderDoc } from "../lib/api";
 import { useApp } from "../store";
@@ -10,6 +13,8 @@ import { setViewedFile, takeRequestedFile } from "./viewed";
 import { MaterialView, extOf } from "./MaterialView";
 import { blankDeckBytes } from "./blankDeck";
 import { toBase64 } from "../engines/bytes";
+import { history, setHistoryOpener, type FileVersion } from "./versions";
+import { VersionsDialog } from "./VersionsDialog";
 
 type Kind = "deck" | "material";
 /** 탭 한 개. stamp·changed·gone은 화면에서만 쓰고 저장하지 않는다 */
@@ -24,6 +29,10 @@ interface Tab {
   gone?: boolean;
 }
 type Queued = { type: "switch" | "close"; path: string } | null;
+/** 탭 오른쪽 클릭 메뉴 */
+type TabMenu = { path: string; x: number; y: number } | null;
+/** 내 저장 직후 이만큼은 바뀐 파일을 AI 변경으로 보지 않는다 (저장한 사본이 먼저 남도록) */
+const OWN_SAVE_QUIET_MS = 6000;
 
 const POLL_MS = 3000;
 const keyFor = (folder: string) => `prism-slides-tabs:${folder}`;
@@ -59,7 +68,9 @@ export function SlidesWorkArea() {
   const [menu, setMenu] = useState(false);
   const [deckSave, setDeckSave] = useState<SaveState>("idle");
   const [queued, setQueued] = useState<Queued>(null);
-  const [confirmClose, setConfirmClose] = useState<string | null>(null);
+  const [tabMenu, setTabMenu] = useState<TabMenu>(null);
+  /** '이전 버전 보기' 창을 연 파일 */
+  const [versionsFor, setVersionsFor] = useState<string | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const setError = useApp((s) => s.setError);
@@ -70,6 +81,42 @@ export function SlidesWorkArea() {
   tabsRef.current = tabs;
   const activeRef = useRef(active);
   activeRef.current = active;
+
+  // ── 이전 버전 사본 ──
+  /** 파일별로 마지막으로 사본을 남긴(또는 확인한) 내용의 stamp */
+  const histStamp = useRef(new Map<string, string>());
+  /** 사본 일은 한 줄로 (저장 사본과 AI 변경 사본이 엇갈리지 않게) */
+  const histQueue = useRef<Promise<unknown>>(Promise.resolve());
+  /** 지금 탭의 내 저장이 마지막으로 움직인 때 */
+  const ownSaveAt = useRef(0);
+  const busyRef = useRef(false);
+  const ctx = useRef({ pid, folder });
+  ctx.current = { pid, folder };
+  const enqueue = <T,>(job: () => Promise<T>): Promise<T> => {
+    const next = histQueue.current.then(job, job);
+    histQueue.current = next.catch(() => undefined);
+    return next;
+  };
+  /** 지금 파일 내용을 사본으로 남긴다 (이미 남긴 내용이면 건너뛴다). "outside"는 AI(바깥)가 바꾼 것 */
+  const keepNow = (path: string, tag: "save" | "outside") =>
+    enqueue(async () => {
+      const { pid: p, folder: f } = ctx.current;
+      if (!p || !f) return;
+      const got = await api.leadFileBytes(p, path).catch(() => null);
+      if (!got || histStamp.current.get(path) === got.stamp) return;
+      await history.keep(f, path, got.b64, tag).catch(() => undefined);
+      histStamp.current.set(path, got.stamp);
+    });
+  // 파일 메뉴(DeckEditor)의 '이전 버전 보기'는 지금 보는 발표 탭의 창을 연다
+  setHistoryOpener(() => {
+    const a = activeRef.current;
+    if (a && kindOf(a) === "deck") setVersionsFor(a);
+  });
+  useEffect(() => () => setHistoryOpener(null), []);
+  // 다른 폴더·프로젝트로 가면 처음부터
+  useEffect(() => {
+    histStamp.current = new Map();
+  }, [pid, folder]);
 
   // '+' 메뉴는 '+'의 오른쪽 끝에 맞춰 왼쪽으로 펼친다. 그래도 창(앱 화면) 밖으로 넘치면 창 안으로 밀어 넣는다.
   // 앱 최상위(App.tsx)가 overflow-hidden이라 창 밖은 잘리므로 창 너비 기준으로 맞춘다.
@@ -90,6 +137,21 @@ export function SlidesWorkArea() {
   const activeTab = tabs.find((t) => t.path === active) ?? null;
   /** a deck tab with edits still being saved: switching now would lose them */
   const busySave = activeTab?.kind === "deck" && isSaving(deckSave);
+  busyRef.current = busySave;
+
+  // 내 저장: 움직이는 동안은 AI 변경으로 보지 않고, 저장이 끝나면 그 내용을 사본으로 남긴다
+  useEffect(() => {
+    if (activeTab?.kind !== "deck" || deckSave === "idle") return;
+    ownSaveAt.current = Date.now();
+    if (deckSave === "saved" && active) void keepNow(active, "save");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deckSave]);
+
+  // 발표 탭을 처음 볼 때: 지금 내용을 사본으로 (지난 사본과 다르면 앱이 꺼진 사이 AI가 바꾼 것이다)
+  useEffect(() => {
+    for (const t of tabs) if (t.kind === "deck" && !histStamp.current.has(t.path) && !t.gone) void keepNow(t.path, "outside");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tabs.map((t) => t.path).join("\n"), pid, folder]);
 
   // 처음 열 때: 지난번 탭을 되살리고, 첫 화면이 고른 파일이 있으면 그 탭을 맨 앞에 연다
   useEffect(() => {
@@ -131,6 +193,15 @@ export function SlidesWorkArea() {
       const act = activeRef.current;
       const stamps = await Promise.all(cur.map((t) => api.leadFileStamp(pid, t.path).catch(() => null)));
       if (!alive) return;
+      // 발표 파일이 내 저장 말고 바뀌었으면(AI가 고침): 바뀌기 전 사본에 'AI가 바꾸기 전' 표시를 하고 새 내용도 남긴다
+      const quiet = busyRef.current || Date.now() - ownSaveAt.current < OWN_SAVE_QUIET_MS;
+      cur.forEach((t, i) => {
+        const s = stamps[i];
+        const seen = histStamp.current.get(t.path);
+        if (t.kind !== "deck" || !s || s === "missing" || seen === undefined || s === seen) return;
+        if (t.path === act && quiet) return;
+        void keepNow(t.path, "outside");
+      });
       setTabs((prev) =>
         prev.map((t) => {
           const i = cur.findIndex((c) => c.path === t.path);
@@ -209,14 +280,43 @@ export function SlidesWorkArea() {
     if (path === active) setActive(next[Math.max(0, i - 1)]?.path ?? null);
   }
 
+  /** 탭 닫기: 저장할 게 남아 있으면 저장이 끝난 뒤에 닫는다 */
   const askClose = (path: string) => {
-    setConfirmClose(null);
+    setTabMenu(null);
     if (path === active && busySave) {
-      setConfirmClose(path);
+      setQueued({ type: "close", path });
       return;
     }
     closeNow(path);
   };
+
+  /** '이 버전으로 되돌리기': 지금 상태를 먼저 사본으로 남기고, 고른 버전을 파일에 쓴다 (열린 화면은 바뀐 파일을 다시 읽는다) */
+  const restoreVersion = (path: string, v: FileVersion) =>
+    enqueue(async () => {
+      const { pid: p, folder: f } = ctx.current;
+      if (!p || !f) throw new Error("작업 폴더가 없어요");
+      const b64 = await history.read(f, path, v.id);
+      const cur = await api.leadFileBytes(p, path).catch(() => null);
+      if (cur) await history.keep(f, path, cur.b64, "restore");
+      const stamp = await api.leadFileSave(p, path, b64);
+      await history.keep(f, path, b64, "restored").catch(() => undefined);
+      histStamp.current.set(path, stamp);
+    });
+
+  // 탭 메뉴: 바깥을 누르거나 Esc면 닫는다
+  useEffect(() => {
+    if (!tabMenu) return;
+    const off = () => setTabMenu(null);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && off();
+    window.addEventListener("pointerdown", off);
+    window.addEventListener("keydown", key);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("pointerdown", off);
+      window.removeEventListener("keydown", key);
+      window.removeEventListener("blur", off);
+    };
+  }, [tabMenu]);
 
   const move = (from: string, to: string) => {
     setTabs((prev) => {
@@ -256,6 +356,10 @@ export function SlidesWorkArea() {
                 setDragging(null);
               }}
               onDragEnd={() => setDragging(null)}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setTabMenu({ path: t.path, x: e.clientX, y: e.clientY });
+              }}
               className="flex max-w-[220px] min-w-0 shrink-0 items-center gap-1 rounded-t-lg px-2.5 py-1.5 text-[13px]"
               style={{ background: on ? "var(--glass2)" : "transparent", opacity: t.gone ? 0.5 : 1, fontWeight: on ? 600 : 400 }}
             >
@@ -270,7 +374,7 @@ export function SlidesWorkArea() {
                 <span className="truncate" style={{ textDecoration: t.gone ? "line-through" : "none" }}>
                   {t.path}
                 </span>
-                {dirty && <span aria-label="저장 안 된 변경 있음" className="text-[10px]" style={{ color: "var(--amber)" }}>●</span>}
+                {dirty && <span aria-label="저장 안 된 변경 있음 (곧 자동 저장돼요)" title="곧 자동 저장돼요" className="text-[10px]" style={{ color: "var(--amber)" }}>●</span>}
                 {t.changed && !on && <span className="shrink-0 rounded px-1 text-[10.5px]" style={{ background: "var(--amber)", color: "#2b2520" }}>바뀜</span>}
                 {t.gone && <span className="shrink-0 text-[10.5px] text-ink-2">없어짐</span>}
               </button>
@@ -303,19 +407,40 @@ export function SlidesWorkArea() {
       )}
 
       {queued && <p className="m-0 px-4 py-1 text-[12.5px] text-ink-2">저장하는 중이에요. 저장이 끝나면 바로 바뀌어요.</p>}
-      {confirmClose && (
-        <div role="alertdialog" aria-label="닫기 확인" className="glass mx-3 mt-1 flex flex-wrap items-center gap-2 rounded-xl p-3 text-[13px]">
-          <span className="flex-auto">저장하지 않은 변경이 있어요. 어떻게 할까요?</span>
-          <button type="button" onClick={() => { setQueued({ type: "close", path: confirmClose }); setConfirmClose(null); }} className="min-h-9 rounded-lg border-0 px-3 font-semibold" style={{ background: "var(--amber)", color: "#2b2520" }}>
-            저장하고 닫기
+      {tabMenu && (
+        <div
+          role="menu"
+          aria-label={`${tabMenu.path} 탭 메뉴`}
+          onPointerDown={(e) => e.stopPropagation()}
+          className="glass fixed z-40 flex w-[200px] flex-col gap-0.5 rounded-xl p-1.5 text-[13px]"
+          style={{ left: Math.min(tabMenu.x, window.innerWidth - 208), top: tabMenu.y + 4 }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            disabled={kindOf(tabMenu.path) !== "deck"}
+            title={kindOf(tabMenu.path) !== "deck" ? "발표 파일만 이전 버전이 남아요" : "자동 저장된 지난 버전을 보고 되돌려요"}
+            onClick={() => {
+              setVersionsFor(tabMenu.path);
+              setTabMenu(null);
+            }}
+            className="rounded-lg border-0 bg-transparent px-2 py-1.5 text-left hover:bg-[var(--chip)] disabled:opacity-50"
+          >
+            이전 버전 보기…
           </button>
-          <button type="button" onClick={() => { const p = confirmClose; setConfirmClose(null); closeNow(p); }} className="min-h-9 rounded-lg border-0 px-3" style={{ background: "var(--glass2)" }}>
-            그래도 닫기
-          </button>
-          <button type="button" onClick={() => setConfirmClose(null)} className="min-h-9 rounded-lg border-0 bg-transparent px-3">
-            취소
+          <button type="button" role="menuitem" onClick={() => askClose(tabMenu.path)} className="rounded-lg border-0 bg-transparent px-2 py-1.5 text-left hover:bg-[var(--chip)]">
+            탭 닫기
           </button>
         </div>
+      )}
+      {versionsFor && (
+        <VersionsDialog
+          folder={folder}
+          name={versionsFor}
+          busy={versionsFor === active && busySave}
+          onRestore={(v) => restoreVersion(versionsFor, v)}
+          onClose={() => setVersionsFor(null)}
+        />
       )}
 
       {activeTab ? (
