@@ -43,16 +43,16 @@ jobs:
   engines:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: byoungyoon/figcraft
           ref: ${{ env.FIGCRAFT_REF }}
           path: engine-src/figcraft
           persist-credentials: false
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           repository: storytold/deckcraft
           ref: ${{ env.DECKCRAFT_REF }}
@@ -72,7 +72,7 @@ jobs:
 
       # trunk is cached as one binary. Its version is fixed by the key (bump "v1" to update it).
       - id: trunk-cache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cargo/bin/trunk
           key: trunk-${{ runner.os }}-v1
@@ -87,23 +87,24 @@ jobs:
 
       # Cargo registry and dependency builds. Keyed by Cargo.lock (the default), so a new engine
       # commit that keeps the same dependencies reuses them.
+      # ONE step for both engines: rust-cache keeps its key in fixed-name job state, so two steps in
+      # one job overwrite each other's key and the save goes wrong (checked: one of the two saved
+      # engine caches was 1.4 KB, i.e. empty).
       - uses: swatinem/rust-cache@v2
         with:
-          workspaces: engine-src/figcraft
-          cache-directories: ${{ runner.temp }}/figcraft-target
-          cache-on-failure: true
-          save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: engine-src/deckcraft
-          cache-directories: ${{ runner.temp }}/deckcraft-target
+          key: engines
+          workspaces: |
+            engine-src/figcraft
+            engine-src/deckcraft
+          cache-directories: |
+            ${{ runner.temp }}/figcraft-target
+            ${{ runner.temp }}/deckcraft-target
           cache-on-failure: true
           save-if: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
       # Finished engine output. A hit skips the build; the key holds the commit and the script.
       - id: figcraft-out
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: public/engines/figcraft
           key: engine-figcraft-${{ steps.sha.outputs.figcraft }}-${{ hashFiles('scripts/build-engine-figcraft.sh') }}
@@ -116,7 +117,7 @@ jobs:
         run: scripts/build-engine-figcraft.sh
 
       - id: deckcraft-out
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: public/engines/deckcraft
           key: engine-deckcraft-${{ steps.sha.outputs.deckcraft }}-${{ hashFiles('scripts/build-engine-deckcraft.sh') }}
@@ -128,7 +129,7 @@ jobs:
           CARGO_TARGET_DIR: ${{ runner.temp }}/deckcraft-target
         run: scripts/build-engine-deckcraft.sh
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: engines
           path: public/engines
@@ -151,25 +152,33 @@ jobs:
             target: x86_64-pc-windows-msvc
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
         with:
           version: 11
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      # key: tauri-build must match the build job below. (A new key also makes rust-cache save again:
+      # it skips saving when the exact key already exists.)
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           shared-key: app-${{ matrix.target }}
+          key: tauri-build
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - run: cargo build --release --target ${{ matrix.target }}
-        working-directory: src-tauri
+      # The same command tauri-action runs, minus installers. A plain `cargo build` compiles the
+      # dependencies differently (tauri build adds the tauri/custom-protocol feature and sets
+      # MACOSX_DEPLOYMENT_TARGET), so the release build recompiled ~40 crates (tauri, wry, aws-lc…)
+      # even on a full cache hit. pnpm build runs inside, as beforeBuildCommand.
+      - run: pnpm tauri build --target ${{ matrix.target }} --no-bundle
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
 
   # The one place the release is created. Three builds creating drafts side by side could each make
   # their own (GitHub allows several drafts for one tag).
@@ -180,7 +189,7 @@ jobs:
     outputs:
       release_id: ${{ steps.release.outputs.id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # a tag pushed without a version bump would ship an app that still calls itself the old version
       - name: Check the tag matches the app version
@@ -209,28 +218,61 @@ jobs:
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
 
+  # Prism and Prism Slides (PPTX-only app: its own identifier, icon and updater channel), for three
+  # platforms, into the same draft release.
+  # Why five jobs and not six: GitHub runs at most 5 macOS jobs at a time per account, and pushing a
+  # release also starts the main-branch run (warm-app takes 2 macOS runners). With 4 macOS release
+  # jobs one always waited for a free runner (v0.6.0: +2.5 min, v0.5.2: +10 min on the slowest path).
+  # So the Intel Mac builds Prism and then Prism Slides in one job: they share the Rust dependency
+  # build, and two Intel builds (~5 min each) still finish around the time the Apple Silicon build
+  # (~11 min, the app's fat-LTO link alone takes ~8) does. Apple Silicon and Windows stay split.
+  # The installers and update files are exactly the ones the separate jobs made.
+  #
+  # Prism Slides' updater file must not be called latest.json: that name belongs to Prism. So
+  # tauri-action does not write the manifest for Slides (includeUpdaterJson: false); each Slides
+  # build leaves one platform entry and the slides-manifest job assembles latest-slides.json.
   build:
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
     needs: [engines, draft]
+    name: build (${{ matrix.target }}, ${{ matrix.apps }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: macos-latest
             target: aarch64-apple-darwin
+            apps: Prism
+            prism: true
+            slides: false
+          - platform: macos-latest
+            target: aarch64-apple-darwin
+            apps: Slides
+            prism: false
+            slides: true
           - platform: macos-latest
             target: x86_64-apple-darwin
+            apps: Prism + Slides
+            prism: true
+            slides: true
           - platform: windows-latest
             target: x86_64-pc-windows-msvc
+            apps: Prism
+            prism: true
+            slides: false
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+            apps: Slides
+            prism: false
+            slides: true
     runs-on: ${{ matrix.platform }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 11
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -239,24 +281,27 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # Restores what warm-app saved on main (same shared-key and key, same build command).
       - uses: swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
           shared-key: app-${{ matrix.target }}
+          key: tauri-build
           save-if: false
 
       - run: pnpm install --frozen-lockfile
 
       # Engine web builds go into public/engines; vite copies public/ into dist, so the app ships them.
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           name: engines
           path: public/engines
 
-      # macOS: sign every release with the SAME certificate, so macOS keeps the permissions people
-      # gave (folders, screen recording, keychain) across updates. Without it the app has only an
-      # ad-hoc signature that changes every build, and macOS asks again after each update.
-      # A self-signed certificate is enough for this (no Apple Developer account). Secrets:
+      # macOS: sign every release of BOTH apps with the SAME certificate, so macOS keeps the
+      # permissions people gave (folders, screen recording, keychain) across updates. Without it the
+      # app has only an ad-hoc signature that changes every build, and macOS asks again after each
+      # update. A self-signed certificate is enough for this (no Apple Developer account).
+      # scripts/setup-mac-signing.sh makes one and stores these secrets:
       #   MACOS_CERTIFICATE          base64 of the .p12 (certificate + private key)
       #   MACOS_CERTIFICATE_PASSWORD the .p12 password
       #   MACOS_SIGNING_IDENTITY     the certificate's name, e.g. "Prism Self Signed"
@@ -272,7 +317,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$CERT_B64" ] || [ -z "$IDENTITY" ]; then
-            echo "::warning::No MACOS_CERTIFICATE / MACOS_SIGNING_IDENTITY secret: this build is not signed with a fixed certificate, so macOS will ask for permissions again after updating."
+            echo "::warning::No MACOS_CERTIFICATE / MACOS_SIGNING_IDENTITY secret: this build is not signed with a fixed certificate, so macOS will ask for permissions again after updating. Run scripts/setup-mac-signing.sh once."
             exit 0
           fi
           keychain="$RUNNER_TEMP/prism-signing.keychain-db"
@@ -290,7 +335,9 @@ jobs:
           security find-identity -p codesigning "$keychain"
           echo "APPLE_SIGNING_IDENTITY=$IDENTITY" >> "$GITHUB_ENV"
 
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build Prism
+        if: ${{ matrix.prism }}
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -306,55 +353,9 @@ jobs:
           includeUpdaterJson: true
           args: --target ${{ matrix.target }}
 
-  # Prism Slides (PPTX-only app, its own identifier, icon and updater channel). Same three platforms,
-  # same draft release, but its own installers and its own update manifest latest-slides.json.
-  # Its updater file must not be called latest.json: that name belongs to Prism. So tauri-action does
-  # not write the manifest here (includeUpdaterJson: false); each build leaves one platform entry
-  # and the slides-manifest job below assembles latest-slides.json.
-  build-slides:
-    if: ${{ startsWith(github.ref, 'refs/tags/') }}
-    needs: [engines, draft]
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            target: aarch64-apple-darwin
-          - platform: macos-latest
-            target: x86_64-apple-darwin
-          - platform: windows-latest
-            target: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.platform }}
-    steps:
-      - uses: actions/checkout@v4
-
-      - uses: pnpm/action-setup@v4
-        with:
-          version: 11
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: pnpm
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: src-tauri -> target
-          shared-key: app-${{ matrix.target }}
-          save-if: false
-
-      - run: pnpm install --frozen-lockfile
-
-      - uses: actions/download-artifact@v4
-        with:
-          name: engines
-          path: public/engines
-
-      - uses: tauri-apps/tauri-action@v0
+      - name: Build Prism Slides
+        if: ${{ matrix.slides }}
+        uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
@@ -370,7 +371,8 @@ jobs:
       # This platform's entry for latest-slides.json. macOS updates from the .app.tar.gz, Windows from
       # the .msi (the same file tauri-action's latest.json points to for Prism). GitHub turns spaces
       # in uploaded file names into dots, so the URL uses the dotted name.
-      - name: Write this platform's update entry
+      - name: Write this platform's Prism Slides update entry
+        if: ${{ matrix.slides }}
         # Windows runners default to PowerShell; this script is bash (case … ;;, $(…), find, jq).
         shell: bash
         env:
@@ -404,7 +406,8 @@ jobs:
             '{key: $key, value: {signature: $signature, url: $url}}' > "$RUNNER_TEMP/slides-entry-$TARGET.json"
 
       # one file per platform: the three artifacts are merged into one folder later
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
+        if: ${{ matrix.slides }}
         with:
           name: slides-entry-${{ matrix.target }}
           path: ${{ runner.temp }}/slides-entry-${{ matrix.target }}.json
@@ -415,13 +418,13 @@ jobs:
   # attaches it to the same draft. Prism's latest.json is untouched.
   slides-manifest:
     if: ${{ startsWith(github.ref, 'refs/tags/') }}
-    needs: [draft, build-slides]
+    needs: [draft, build]
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
       RELEASE_ID: ${{ needs.draft.outputs.release_id }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: slides-entry-*
           merge-multiple: true
@@ -453,7 +456,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       RELEASE_ID: ${{ needs.draft.outputs.release_id }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # The three builds each add their platform to the same latest.json, so check none got lost.
       - name: Check the installers and latest.json

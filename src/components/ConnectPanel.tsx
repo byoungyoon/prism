@@ -7,7 +7,9 @@ import { loginFailureReason, loginPhase, reopenUrl } from "../lib/login";
 import { blockedReason, plainOutput } from "../lib/setupFailure";
 import { PROVIDER_NAME } from "../lib/topAccount";
 import { FailureDetail } from "./FailureDetail";
-import { TerminalView } from "./TerminalView";
+import { TerminalView } from "./LazyTerminal";
+import { AuthCodeBox } from "./AuthCodeBox";
+import { hideCodes } from "../lib/authCode";
 
 const LIMIT_MS = 10 * 60 * 1000;
 const amber = { background: "var(--amber)", color: "#2B2520" };
@@ -32,6 +34,8 @@ function Attempt({ acct, onRetry, onClose }: { acct: Account; onRetry: () => voi
   const [ptyId, setPtyId] = useState<number | null>(null);
   const [url, setUrl] = useState<string | null>(null);
   const running = useRef<number | null>(null);
+  /** codes pasted for this sign-in: hidden from whatever the screen shows of the program's output */
+  const sent = useRef<string[]>([]);
   const stop = () => {
     if (running.current != null) void pty.kill(running.current);
     running.current = null;
@@ -60,7 +64,7 @@ function Attempt({ acct, onRetry, onClose }: { acct: Account; onRetry: () => voi
       const phase = loginPhase({ switching, loggedIn, exit });
       if (phase === "success") return finish({ kind: "success" });
       if (phase === "failed") {
-        const said = ran?.tail || output;
+        const said = hideCodes(ran?.tail || output, sent.current);
         return finish({ kind: "failed", reason: loginFailureReason(said), detail: `login ${provider} · exit ${exit}\n${plainOutput(said)}` });
       }
       if (Date.now() - began > LIMIT_MS) {
@@ -139,7 +143,7 @@ function Attempt({ acct, onRetry, onClose }: { acct: Account; onRetry: () => voi
           </span>
           <span className="text-[12.5px] leading-relaxed text-ink-2">
             {provider === "antigravity"
-              ? "아래 화면의 안내에 따라 Google 계정으로 로그인해 주세요."
+              ? "열린 브라우저에서 Google 계정으로 로그인해 주세요. 브라우저에 코드가 나오면 아래 칸에 붙여넣으면 돼요."
               : `열린 브라우저에서 ${name} 로그인만 하면 돼요. 끝나면 여기가 알아서 바뀌어요.`}
             {switching && " 브라우저에 지금 계정이 이미 들어가 있으면, 그 화면에서 다른 계정으로 바꿔 주세요."}
           </span>
@@ -178,6 +182,9 @@ function Attempt({ acct, onRetry, onClose }: { acct: Account; onRetry: () => voi
       )}
 
       {/* Antigravity signs in from inside its own screen, so that one stays visible */}
+      {provider === "antigravity" && state.kind === "waiting" && ptyId != null && (
+        <AuthCodeBox ptyId={ptyId} onSent={(code) => void (sent.current = [...sent.current, code])} />
+      )}
       {provider === "antigravity" && state.kind === "waiting" && ptyId != null && (
         <div className="h-[160px] rounded-xl p-3" style={{ background: "var(--term-bg)" }}>
           <TerminalView ptyId={ptyId} fontSize={11.5} className="h-full w-full" />

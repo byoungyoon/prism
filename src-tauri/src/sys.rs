@@ -77,6 +77,8 @@ fn extra_dirs() -> Vec<PathBuf> {
             env("ProgramFiles").join("Git").join("cmd"),
             env("ProgramFiles").join("nodejs"),
             env("APPDATA").join("npm"),
+            // Antigravity (Gemini) puts agy.exe here
+            env("LOCALAPPDATA").join("agy").join("bin"),
             env("LOCALAPPDATA").join("Microsoft").join("WinGet").join("Links"),
             // winget itself, Git installed for this user only, and PowerShell
             env("LOCALAPPDATA").join("Microsoft").join("WindowsApps"),

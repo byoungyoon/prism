@@ -1,12 +1,13 @@
 {
   "name": "prism",
   "private": true,
-  "version": "0.6.0",
+  "version": "0.6.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "dev:slides": "vite --open /slides.html",
     "build": "tsc && vite build",
+    "build:web-slides": "tsc && vite build --mode slides",
     "build:slides": "tauri build --config src-tauri/tauri.slides.conf.json",
     "preview": "vite preview",
     "tauri": "tauri",

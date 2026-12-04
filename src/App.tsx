@@ -1,9 +1,8 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { isRemote, onConnection } from "./lib/transport";
 import { AnimatePresence, motion } from "motion/react";
 import { useApp, type View } from "./store";
 import { TopBar } from "./components/TopBar";
-import { ModeScreen } from "./modes/ModeScreen";
 import { syncWorkMode } from "./modes/store";
 import { AccountSheet } from "./components/AccountSheet";
 import { Onboarding } from "./components/Onboarding";
@@ -12,15 +11,20 @@ import { UpdateBanner } from "./components/UpdateBanner";
 import { QuitConfirm } from "./components/QuitConfirm";
 import { CoatMenu } from "./components/CoatMenu";
 import { InstallNotice } from "./components/InstallNotice";
-import { EngineStage } from "./engines/EngineStage";
 import { useEngineEdit } from "./engines/editing";
 import { HomeScreen } from "./screens/HomeScreen";
 import { SlidesHome } from "./screens/SlidesHome";
 import { SLIDES } from "./lib/variant";
-import { AgentScreen } from "./screens/AgentScreen";
-import { SettingsScreen } from "./screens/SettingsScreen";
-import { Dashboard } from "./components/dashboard/Dashboard";
 import { useShallow } from "zustand/react/shallow";
+
+// The first screen (home) is in the entry bundle; the rest loads when first shown, so the window
+// paints sooner. SLIDES is fixed per build (lib/variant.ts): each app's bundle has only its own home.
+const ModeScreen = lazy(() => import("./modes/ModeScreen").then((m) => ({ default: m.ModeScreen })));
+const AgentScreen = lazy(() => import("./screens/AgentScreen").then((m) => ({ default: m.AgentScreen })));
+const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
+const EngineStage = lazy(() => import("./engines/EngineStage").then((m) => ({ default: m.EngineStage })));
+// 대시보드 is Prism's only (Prism Slides never opens it)
+const Dashboard = __PRISM_SLIDES__ ? () => null : lazy(() => import("./components/dashboard/Dashboard").then((m) => ({ default: m.Dashboard })));
 
 const page = {
   initial: { opacity: 0, scale: 0.985 },
@@ -187,17 +191,25 @@ export default function App() {
       <AnimatePresence mode="wait">
         {/* hidden, not unmounted, while editing or on the 대시보드: 사무실(고양이·휴게실), chat drafts and open panels keep their state */}
         <motion.div key={viewKey(view)} {...page} hidden={editing || dash} className="relative flex min-h-0 flex-auto flex-col">
-          <Screen view={view} />
+          <Suspense fallback={null}>
+            <Screen view={view} />
+          </Suspense>
         </motion.div>
       </AnimatePresence>
       {/* 대시보드는 열 때만 붙여서 웹 칸이 사무실 위에 남지 않게 한다 */}
       {dash && (
         <div className="relative flex min-h-0 min-w-0 flex-auto flex-col p-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] max-[820px]:p-2">
-          <Dashboard />
+          <Suspense fallback={null}>
+            <Dashboard />
+          </Suspense>
         </div>
       )}
       {/* kept mounted while a file is open, so the editor's unsaved edits survive a trip to another screen */}
-      {editTarget && <EngineStage target={editTarget} hidden={!editing} />}
+      {editTarget && (
+        <Suspense fallback={null}>
+          <EngineStage target={editTarget} hidden={!editing} />
+        </Suspense>
+      )}
 
       {editTarget && tucked && view.name === "main" && !dash && (
         <button onClick={() => useEngineEdit.setState({ tucked: false })} className="glass mx-auto mb-2 min-h-8 max-w-[calc(100%-24px)] shrink-0 truncate rounded-full px-4 text-[12.5px] font-semibold" style={{ border: "1.5px solid var(--amber)" }}>
