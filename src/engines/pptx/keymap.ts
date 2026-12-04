@@ -75,8 +75,8 @@ const TOOL_KEYS: Record<string, Tool> = { KeyV: "select", KeyT: "text", KeyR: "r
 const IS_MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 
 /** the action a key press asks for in this style, or null (the key is left alone) */
-export function actionFor(e: KeyboardEvent, style: KeyStyle): Action | null {
-  if (e.isComposing) return null;
+export function actionFor(e: KeyboardEvent, style: KeyStyle, notTyping = false): Action | null {
+  if (e.isComposing && !notTyping) return null;
   const mod = IS_MAC ? e.metaKey : e.ctrlKey;
   const shift = e.shiftKey;
   const alt = e.altKey;
