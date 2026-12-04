@@ -90,26 +90,63 @@
    (spectrum violet #6c68e8, hue ≈242°). Only the accent tokens change; Prism keeps its amber/navy.
    Fills keep the dark ink (#2B2520) used on --amber across the app: ≥4.9:1 on both violets below. */
 [data-app="slides"].t-light {
+  /* cool near-white base (the warm beige muddied the violet glow into a "mould" look) */
+  --bg1: #f1f0f7;
+  --bg2: #f7f6fb;
+  --glass: rgba(255, 255, 255, 0.62);
+  --glass2: rgba(255, 255, 255, 0.8);
+  --glass-border: rgba(76, 70, 140, 0.12);
+  --shadow: 0 20px 40px rgba(40, 36, 90, 0.08);
+  --shadow-sm: 0 3px 10px rgba(40, 36, 90, 0.06);
+  --hi: inset 0 1px 0 rgba(255, 255, 255, 0.7);
+  --text: #1e1c29;
+  --text2: #605d73;
+  --line: rgba(30, 28, 70, 0.1);
+  --plane: rgba(255, 255, 255, 0.5);
+  --plane-hi: rgba(255, 255, 255, 0.78);
+  --plane-border: rgba(76, 70, 140, 0.12);
+  --tile: rgba(255, 255, 255, 0.88);
+  --term-bg: #1a1924;
   --amber: #8b87ee;
   --amber-rgb: 108, 104, 232;
   --navy: #4b44c6;
   --navy-rgb: 75, 68, 198;
-  --sky: #cfcdf6;
-  --blob1: rgba(139, 135, 238, 0.3);
-  --blob2: rgba(207, 205, 246, 0.7);
+  --sky: #dcdaf3;
+  /* only the top glow (blob1) stays, very faint and wide; the corner blob is gone */
+  --blob1: rgba(139, 135, 238, 0.1);
+  --blob2: transparent;
   --chip: rgba(75, 68, 198, 0.09);
   --me-bg: #4b44c6;
   --plane-shadow: 0 30px 50px rgba(75, 68, 198, 0.14);
 }
 
 [data-app="slides"].t-dark {
+  /* cool blue-violet charcoal, no brown/olive cast */
+  --bg1: #121119;
+  --bg2: #17161f;
+  --glass: rgba(236, 234, 255, 0.05);
+  --glass2: rgba(236, 234, 255, 0.08);
+  --glass-border: rgba(220, 216, 255, 0.12);
+  --shadow: 0 20px 40px rgba(0, 0, 0, 0.5);
+  --shadow-sm: 0 3px 10px rgba(0, 0, 0, 0.3);
+  --hi: inset 0 1px 0 rgba(230, 228, 255, 0.06);
+  --text: #ecebf5;
+  --text2: #a19fb5;
+  --line: rgba(220, 216, 255, 0.1);
+  --done: #8e8c9c;
+  --plane: rgba(236, 234, 255, 0.05);
+  --plane-hi: rgba(236, 234, 255, 0.1);
+  --plane-border: rgba(220, 216, 255, 0.2);
+  --tile: rgba(236, 234, 255, 0.09);
+  --me-fg: #15141c;
+  --term-bg: #0f0e15;
   --amber: #8f8af2;
   --amber-rgb: 143, 138, 242;
   --navy: #b4b1f8;
   --navy-rgb: 180, 177, 248;
   --sky: #5d58a8;
-  --blob1: rgba(143, 138, 242, 0.16);
-  --blob2: rgba(93, 88, 168, 0.24);
+  --blob1: rgba(143, 138, 242, 0.08);
+  --blob2: transparent;
   --chip: rgba(180, 177, 248, 0.14);
   --me-bg: #b4b1f8;
   --plane-shadow: 0 0 40px rgba(143, 138, 242, 0.16);

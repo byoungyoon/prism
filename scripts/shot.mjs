@@ -84,6 +84,7 @@ const SCREENS = {
   "pptx-region-chat": "PPTX 탭 채팅: 영역 지시를 보낸 말풍선 (지시 글 + '📍영역 2개 (1장)' 칩, 칩을 눌러 펼친 모습; -s pptx)",
   "pptx-region": "PPTX 탭 미리보기에서 '영역 지정'을 켜고 드래그해 영역 두 개(①②)를 고르고 지시 한 줄을 적은 모습 (영역 칩은 한 묶음) (-s pptx, 폭 820 초과)",
   slides: "Prism Slides 앱(slides.html): 모드 탭 없이 PPTX 화면만 (-s pptx)",
+  "slides-home": "Prism Slides 앱(slides.html)의 홈 (프로젝트 목록·팀 출근)",
   "pptx-mode": "PPTX 탭: 맨 위 PPTX 탭을 누른 뒤의 화면 (총괄 채팅 왼쪽, 발표 자료 편집 오른쪽; -s pptx)",
   "pptx-present": "PPTX 탭에서 '▶ 발표하기'를 눌러 전체 화면 발표를 연 뒤 → 로 한 장 넘긴 모습 (-s pptx)",
   "pptx-keys": "PPTX 탭 단축키 검사: 레이어 목록에서 고른 뒤 ⌘D·Delete·한글 자판 R·? 를 눌러 확인하고 도움말을 띄운 모습 (-s pptx; 실패하면 오류로 끝남)",
@@ -618,7 +619,7 @@ async function openScreen(page, screen, o, data) {
     ({ screen, focus, dark, edit }) => {
       const app = window.__app;
       const set = { dark, critters: true, error: null, dashboardOpen: screen === "dashboard" || screen === "draft" };
-      if (screen === "home") set.view = { name: "home" };
+      if (screen === "home" || screen === "slides-home") set.view = { name: "home" };
       else if (screen === "agent") {
         const agents = window.__app.getState().teams?.[focus]?.agents ?? [];
         const a = agents.find((x) => x.stuck) ?? agents.find((x) => x.role === "worker");
@@ -878,7 +879,7 @@ async function capture(browser, base, o, data, log) {
       await page.addInitScript(PERF_INIT);
       await page.routeWebSocket(/\/api\/events/, (w) => (ws = w));
     }
-    await page.goto(screen === "slides" ? `${base}slides.html` : base, { waitUntil: "domcontentloaded" });
+    await page.goto(screen === "slides" || screen === "slides-home" ? `${base}slides.html` : base, { waitUntil: "domcontentloaded" });
     // 팀 목록이 가짜 데이터로 채워질 때까지 기다린다 (앱이 시작하면서 불러온다)
     await page.waitForFunction((n) => !!window.__app && Object.keys(window.__app.getState().teams).length >= n, Object.keys(data.teams).length, { timeout: 30000 });
     // 새 창을 여는 화면은 그 창을 돌려준다: 그 창을 찍는다
