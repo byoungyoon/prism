@@ -408,6 +408,8 @@ export interface Usage {
   /** why there's nothing to show (not signed in …) */
   note: string | null;
   updatedAt: number;
+  /** a passing failure: `windows` are the last ones fetched, as of `updatedAt` */
+  stale?: boolean;
 }
 
 export interface ModelInfo {
