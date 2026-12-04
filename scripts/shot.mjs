@@ -116,6 +116,7 @@ const SCREENS = {
   "pptx-zoom-50": "위와 같은 장면을 '보기 ▾ → 50%'로 (-s pptx)",
   "pptx-zoom-100": "위와 같은 장면을 '보기 ▾ → 100%'로 (-s pptx)",
   "pptx-zoom-200": "위와 같은 장면을 '보기 ▾ → 200%'로 (-s pptx)",
+  "pptx-slides": "PPTX 왼쪽 슬라이드 목록: 위/아래/복제/새 장/지우기 버튼·Delete·⌘Z·오른쪽 클릭 메뉴를 차례로 눌러 장 수를 콘솔에 찍고, 메뉴를 연 모습 (-s pptx)",
   "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -716,6 +717,36 @@ async function openScreen(page, screen, o, data) {
         send(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
       });
       await page.waitForTimeout(o.frames > 1 ? 200 : 2600);
+    }
+    if (screen === "pptx-slides") {
+      // 슬라이드 목록 기본 동작 점검: 버튼 다섯 개, Delete, ⌘Z, ⇧클릭 여러 장, 오른쪽 클릭 메뉴
+      await page.getByRole("button", { name: "영역 지정" }).waitFor({ timeout: 20000 });
+      const list = page.locator("[data-slide-thumb]");
+      const titles = async () => (await list.evaluateAll((els) => els.map((e) => e.getAttribute("data-slide-thumb") + ":" + (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 12)))).join(" | ");
+      const step = async (name, fn) => {
+        try { await fn(); await page.waitForTimeout(150); console.log(`${name} → ${await list.count()}장 · ${await titles()}`); }
+        catch (e) { console.log(`${name} → 실패: ${String(e).split("\n")[0]}`); }
+      };
+      const btn = (n) => page.locator("aside").getByRole("button", { name: n, exact: true });
+      await step("처음", async () => {});
+      await step("1장 고르고 아래로", async () => { await list.nth(0).click(); await btn("아래로").click(); });
+      await step("위로", async () => { await btn("위로").click(); });
+      await step("복제", async () => { await btn("복제").click(); });
+      await step("빈 슬라이드", async () => { await btn("빈 슬라이드").click(); });
+      await step("삭제 버튼", async () => { await btn("삭제").click(); });
+      await step("⌘Z", async () => { await page.keyboard.press("Meta+z"); });
+      await step("2장 고르고 Delete", async () => { await list.nth(1).click(); await page.keyboard.press("Delete"); });
+      await step("⌘Z", async () => { await page.keyboard.press("Meta+z"); });
+      await step("1장+⇧3장 고르고 Backspace", async () => { await list.nth(0).click(); await list.nth(2).click({ modifiers: ["Shift"] }); await page.keyboard.press("Backspace"); });
+      await step("⌘Z", async () => { await page.keyboard.press("Meta+z"); });
+      await step("1장 ⌘2장 고르고 ⌘D", async () => { await list.nth(0).click(); await list.nth(1).click({ modifiers: ["Meta"] }); await page.keyboard.press("Meta+d"); });
+      await step("⌘Z", async () => { await page.keyboard.press("Meta+z"); });
+      await step("1장을 3장 뒤로 끌기", async () => { await list.nth(0).dragTo(list.nth(2), { targetPosition: { x: 20, y: 60 } }); });
+      await step("⌘Z", async () => { await page.keyboard.press("Meta+z"); });
+      await step("2장 오른쪽 클릭 → 지우기", async () => { await list.nth(1).click({ button: "right" }); await page.getByRole("menuitem", { name: /지우기/ }).click(); });
+      await step("⌘Z", async () => { await page.keyboard.press("Meta+z"); });
+      await list.nth(1).click({ button: "right" });
+      await page.waitForTimeout(200);
     }
     if (screen.startsWith("pptx-zoom-")) {
       // 배율이 달라도 손잡이·테두리·번호·이름표가 같은 화면 크기로 보이는지 비교하는 장면
