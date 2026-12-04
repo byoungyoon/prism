@@ -5,9 +5,12 @@ import { useEffect, useState } from "react";
 import { modeById, MODES } from "./registry";
 import { useWorkMode } from "./store";
 import { SLIDES } from "../lib/variant";
+import { SlidesWorkArea } from "../slides/SlidesWorkArea";
+import { useApp } from "../store";
 
 export function ModeScreen() {
   const mode = useWorkMode((s) => s.mode);
+  const projectId = useApp((s) => s.projectId);
   // Prism Slides shows only its PPTX screen (no other tab exists there)
   const modes = SLIDES ? MODES.filter((m) => m.id === "pptx") : MODES;
   const current = (modeById(mode) ?? modes[0]).id;
@@ -15,6 +18,9 @@ export function ModeScreen() {
   useEffect(() => {
     setOpened((o) => (o.includes(current) ? o : [...o, current]));
   }, [current]);
+
+  // Prism Slides: the work folder's file tabs (발표 파일 · 자료), keyed by project so each folder keeps its own tabs
+  if (SLIDES) return <SlidesWorkArea key={projectId ?? "none"} />;
 
   return (
     <>
