@@ -21,6 +21,8 @@ import {
   boxFromPoints,
   boxToScreenRect,
   centerView,
+  MAX_ZOOM,
+  MIN_ZOOM,
   fitView,
   frameAt,
   handlePoint,
@@ -66,6 +68,8 @@ export interface CanvasHandle {
   focusSlide(index: number): void;
   /** zooms by a factor around the middle of the canvas */
   zoomBy(factor: number): void;
+  /** sets the zoom (1 = 100%) and centres the current slide */
+  zoomTo(zoom: number): void;
   /** puts pictures in the middle of the current slide (the 사진 button) */
   insertPictures(files: File[]): Promise<void>;
 }
@@ -167,6 +171,11 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
         if (f) setView((v) => centerView(v, f, size.w, size.h));
       },
       zoomBy: (factor: number) => setView((v) => zoomAt(v, size.w / 2, size.h / 2, factor)),
+      zoomTo: (zoom: number) => {
+        const f = frames[selectionRef.current.slide] ?? frames[0];
+        const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+        setView((v) => (f ? centerView({ ...v, zoom: z }, f, size.w, size.h) : { ...v, zoom: z }));
+      },
       insertPictures: (files: File[]) => insertRef.current(files, selectionRef.current.slide),
     }),
     // frames are rebuilt each render; the size is what matters
@@ -647,12 +656,16 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
               style={{ boxShadow: active ? "0 0 0 2px var(--navy)" : "0 1px 4px rgba(0,0,0,0.12)" }}
             >
               {onScreen && (
-                <SlideView
-                  slide={slides[f.index]}
-                  scale={k}
-                  ghost={g}
-                  editing={editing?.slide === f.index ? editing.id : null}
-                />
+                // laid out once at 100% and scaled as a picture: every zoom shows the same line breaks
+                // and proportions (only the size changes), and zooming doesn't re-lay the text out
+                <div className="absolute top-0 left-0 origin-top-left" style={{ width: f.w / EMU_PX, height: f.h / EMU_PX, transform: `scale(${view.zoom})` }}>
+                  <SlideView
+                    slide={slides[f.index]}
+                    scale={1 / EMU_PX}
+                    ghost={g}
+                    editing={editing?.slide === f.index ? editing.id : null}
+                  />
+                </div>
               )}
             </div>
           </div>
@@ -726,7 +739,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
           key={`${editing.slide}:${editing.id}`}
           initial={editTarget.text}
           rect={boxToScreenRect(view, { x: frames[editing.slide].x + editTarget.x, y: frames[editing.slide].y + editTarget.y, w: editTarget.w, h: editTarget.h })}
-          fontPx={Math.max(8, (editTarget.paras[0]?.runs[0]?.size ?? 18) * 12700 * k)}
+          fontPx={Math.max(1, (editTarget.paras[0]?.runs[0]?.size ?? 18) * 12700 * k)}
+          inset={editTarget.inset.map((n) => n * k) as [number, number, number, number]}
           align={editTarget.paras[0]?.align ?? "l"}
           color={editTarget.paras[0]?.runs[0]?.color ?? "#2b2520"}
           onDone={(text) => {
@@ -806,6 +820,7 @@ function TextEditor({
   initial,
   rect,
   fontPx,
+  inset,
   align,
   color,
   onDone,
@@ -813,6 +828,8 @@ function TextEditor({
   initial: string;
   rect: Box;
   fontPx: number;
+  /** the box's text insets (l, t, r, b) in screen px, so the text stays where the slide drew it */
+  inset: [number, number, number, number];
   align: "l" | "ctr" | "r" | "just";
   color: string;
   onDone(text: string): void;
@@ -840,12 +857,15 @@ function TextEditor({
         }
       }}
       onBlur={() => finish(v)}
-      className="pointer-events-auto absolute resize-none border border-[var(--navy)] bg-white/95 p-0 outline-none"
+      className="pointer-events-auto absolute box-border resize-none border-0 bg-white/95 outline-none"
       style={{
         left: rect.x,
         top: rect.y,
+        // the frame is a screen-px outline (same at every zoom); the text sits at the box's insets
+        boxShadow: "0 0 0 1px var(--navy)",
+        padding: `${inset[1]}px ${inset[2]}px ${inset[3]}px ${inset[0]}px`,
         width: Math.max(rect.w, 40),
-        height: Math.max(rect.h, fontPx * 1.4),
+        height: Math.max(rect.h, fontPx * 1.2 + inset[1] + inset[3]),
         fontSize: fontPx,
         lineHeight: 1.2,
         fontFamily: FALLBACK_FONTS,

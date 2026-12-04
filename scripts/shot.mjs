@@ -92,6 +92,10 @@ const SCREENS = {
   "pptx-drafting": "PPTX 탭 시작 도우미에서 '만들기'를 누른 뒤 진행 표시 (-s history)",
   "pptx-menu": "PPTX 탭 도구줄에서 '파일 ▾' 메뉴를 연 모습 (저장·pptx로 저장·불러오기·PDF로 저장; -s pptx)",
   "pptx-undo": "PPTX 탭 도구줄에서 되돌리기 옆 ▾ 메뉴(다시 하기·파일 한 단계 전으로)를 연 모습 (-s pptx)",
+  "pptx-zoom-fit": "PPTX 캔버스 '맞춤 보기': 도형 선택(손잡이) + 영역① + 팀원 커서 이름표 (배율 비교용; -s pptx)",
+  "pptx-zoom-50": "위와 같은 장면을 '보기 ▾ → 50%'로 (-s pptx)",
+  "pptx-zoom-100": "위와 같은 장면을 '보기 ▾ → 100%'로 (-s pptx)",
+  "pptx-zoom-200": "위와 같은 장면을 '보기 ▾ → 200%'로 (-s pptx)",
   "pptx-cursor": "PPTX 탭 캔버스에서 팀원 둘의 커서(이름표)가 편집 중인 요소를 가리키고 강조한 모습 (-s pptx)",
   dashboard: "대시보드 화면 (-s dash-empty · dash-multi · dash-ai 로 상태를 고른다)",
   account: "계정 화면 (맨 아래에 지금 버전 표시)",
@@ -664,6 +668,45 @@ async function openScreen(page, screen, o, data) {
         send(ev("w2", "W2", { index: 2, id: 3, text: "향후 계획" }, "shape.setText"));
       });
       await page.waitForTimeout(o.frames > 1 ? 200 : 2600);
+    }
+    if (screen.startsWith("pptx-zoom-")) {
+      // 배율이 달라도 손잡이·테두리·번호·이름표가 같은 화면 크기로 보이는지 비교하는 장면
+      await page.getByRole("button", { name: "영역 지정" }).waitFor({ timeout: 20000 });
+      const label = await page.getByText("슬라이드 1", { exact: true }).first().boundingBox();
+      const sx = label.x;
+      const sy = label.y + label.height + 6;
+      await page.getByRole("button", { name: "영역 지정" }).click();
+      await page.mouse.move(sx + 20, sy + 70);
+      await page.mouse.down();
+      await page.mouse.move(sx + 150, sy + 110, { steps: 6 });
+      await page.mouse.up();
+      // 슬라이드 1의 제목 글상자를 고른다 (영역을 잡으면 선택이 풀리니 그 뒤에) (왼쪽 요소 목록에서)
+      await page.locator("aside").getByText("회사 소개 발표", { exact: true }).last().click();
+      await page.waitForFunction(() => typeof window.__demoCursorEvent === "function");
+      await page.evaluate(() => {
+        const projectId = window.__app.getState().projectId;
+        window.__demoCursorEvent({ projectId, agentId: "w1", name: "W1", phase: "start", call: { engine: "deckcraft", tool: "shape.set", input: { index: 0, id: 3, fill: "#F5B301" } } });
+      });
+      const z = screen.slice("pptx-zoom-".length);
+      await page.getByRole("button", { name: "보기", exact: true }).click();
+      await page.getByRole("menuitem", { name: z === "fit" ? /맞춤 보기/ : `${z}%` }).click();
+      // 영역 ①이 캔버스 왼쪽 위에 오도록 휠로 옮긴다 (배율만 다르고 같은 자리를 비교)
+      await page.waitForTimeout(300);
+      const cv = await page.locator("[data-region]").first().evaluate((el) => {
+        const c = el.closest(".relative.size-full").getBoundingClientRect();
+        const r = el.getBoundingClientRect();
+        return { cx: c.x + c.width / 2, cy: c.y + c.height / 2, dx: r.x - (c.x + 60), dy: r.y - (c.y + 80) };
+      });
+      await page.locator("[data-region]").first().evaluate((el, d) => {
+        el.closest(".relative.size-full").dispatchEvent(new WheelEvent("wheel", { deltaX: d.dx, deltaY: d.dy, bubbles: true, cancelable: true }));
+      }, cv);
+      await page.mouse.move(5, 5);
+      await page.waitForTimeout(1200);
+      const m = await page.evaluate(() => {
+        const pick = (sel) => { const el = document.querySelector(sel); if (!el) return null; const r = el.getBoundingClientRect(); return `${Math.round(r.width * 10) / 10}x${Math.round(r.height * 10) / 10}`; };
+        return { handle: pick("[data-handle]"), nametag: [...document.querySelectorAll("span,div")].filter((e) => e.textContent === "W1" && !e.children.length).map((e) => { const r = e.getBoundingClientRect(); return `${Math.round(r.width)}x${Math.round(r.height)}`; })[0], badge: pick("[data-region] > span"), remove: pick("[data-region] > button") };
+      });
+      console.log(`배율 ${z}: 손잡이 ${m.handle} · 이름표 ${m.nametag} · 번호 ${m.badge} · × ${m.remove}`);
     }
     if (screen === "pptx-present") {
       await page.getByRole("button", { name: /발표하기/ }).click({ timeout: 20000 });

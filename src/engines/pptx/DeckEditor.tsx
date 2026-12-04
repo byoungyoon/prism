@@ -242,6 +242,9 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             { label: "확대", run: () => canvas.current?.zoomBy(1.25) },
             { label: "축소", run: () => canvas.current?.zoomBy(1 / 1.25) },
             { label: "맞춤 보기", hint: "⇧1", title: "모든 슬라이드 보기", run: () => canvas.current?.fit() },
+            { label: "50%", sep: true, run: () => canvas.current?.zoomTo(0.5) },
+            { label: "100%", run: () => canvas.current?.zoomTo(1) },
+            { label: "200%", run: () => canvas.current?.zoomTo(2) },
           ]}
         />
         {toolbar}
@@ -268,11 +271,12 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       </div>
 
       <div className="flex min-h-0 flex-1">
-        <aside className="w-56 shrink-0 overflow-y-auto border-r border-[var(--line)]">
+        {/* side panels give way before the canvas does (narrow window or ⌘+ app zoom) */}
+        <aside className="w-56 min-w-32 shrink overflow-y-auto border-r border-[var(--line)]">
           <LayersPanel deck={deck} cur={slide} sel={ids} onPickSlide={pickSlide} onSelect={(next) => setSel(next)} onChange={changed} flash={flash} />
         </aside>
 
-        <div className="relative min-w-0 flex-1">
+        <div className="relative min-w-48 flex-1">
           <DeckCanvas
             ref={canvas}
             deck={deck}
@@ -290,7 +294,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           />
         </div>
 
-        <aside className="w-60 shrink-0 overflow-y-auto border-l border-[var(--line)]">
+        <aside className="w-60 min-w-52 shrink overflow-y-auto border-l border-[var(--line)]">
           <PropsPanel deck={deck} cur={slide} sel={ids} onChange={changed} />
         </aside>
       </div>
