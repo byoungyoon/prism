@@ -3,8 +3,12 @@
 import { create } from "zustand";
 import { api } from "../lib/api";
 import { DEFAULT_MODE, modeById } from "./registry";
+import { SLIDES } from "../lib/variant";
 
+// Prism Slides is always the PPTX mode. It never reads or writes this key, so its (fixed) mode
+// does not mix with the mode remembered by the Prism app in the same browser storage.
 const KEY = "prism.workMode";
+const SLIDES_MODE = "pptx";
 
 function remembered(): string | null {
   try {
@@ -29,9 +33,9 @@ interface WorkModeState {
 }
 
 export const useWorkMode = create<WorkModeState>()((set) => ({
-  mode: remembered() ?? DEFAULT_MODE,
+  mode: SLIDES ? SLIDES_MODE : (remembered() ?? DEFAULT_MODE),
   setMode: (id) => {
-    if (!modeById(id)) return;
+    if (SLIDES || !modeById(id)) return;
     persist(id);
     set({ mode: id });
     void api.setWorkMode(id).catch(() => {});
@@ -41,6 +45,10 @@ export const useWorkMode = create<WorkModeState>()((set) => ({
 /** On start: a choice this browser remembers goes to the backend; a browser that never chose
  * takes the backend's choice (if it has one). */
 export async function syncWorkMode(): Promise<void> {
+  if (SLIDES) {
+    await api.setWorkMode(SLIDES_MODE).catch(() => {});
+    return;
+  }
   const saved = remembered();
   if (saved) {
     await api.setWorkMode(saved).catch(() => {});

@@ -9,26 +9,27 @@ import { invoke } from "@tauri-apps/api/core";
 import { api, type DeckHistory, type EngineCall } from "../lib/api";
 import { isRemote } from "../lib/transport";
 import { useApp } from "../store";
-import { Deck, shapeLabel, type Box, type Shape, type Slide } from "../engines/pptx/model";
+import { Deck, type Box, type Shape, type Slide } from "../engines/pptx/model";
 import { DeckEditor } from "../engines/pptx/DeckEditor";
+import { placeOf } from "../engines/pptx/canvasMath";
 import type { CanvasApi } from "../engines/pptx/DeckCanvas";
 import { AgentCursors } from "../engines/AgentCursors";
 import { idsOf, slideOf, type Box as ScreenBox } from "../engines/locate";
 import { fromBase64, toBase64 } from "../engines/bytes";
+import { assignedOwners } from "../engines/pptx/owners";
+import { DeckDrafting, DeckStarter } from "./DeckStarter";
+import { regionNote } from "./deckRegionNote";
 import { addKind, planMerge, retryDelay, sameSnap, snapshot, type MergeOp, type Snap } from "../engines/pptx/sync";
 
-const MAIN_FILE = "발표자료.pptx";
+/** the deck a work folder opens first (Prism Slides tabs can open others) */
+export const DEFAULT_DECK_FILE = "발표자료.pptx";
 const TICK_MS = 1500;
 const RETRY_MS = 1500;
 const NOTICE_MS = 6000;
 const SAVE_MS = 1000;
 const DRAFT_MS = 300;
 const FLASH_MS = 2000;
-const EMPTY_TEXT = "아직 발표 자료가 없어요. 아래 버튼으로 바로 시작하거나, 직접 만든 pptx를 불러오세요";
 const PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
-
-/** quick starts for the empty deck: each one is sent to the PPTX tab's own conversation */
-const STARTS = ["회사 소개 발표 자료 5장 만들어줘", "신제품 제안서 만들어줘", "이번 분기 보고서 요약 슬라이드 만들어줘", "발표 자료 한 장짜리 요약 만들어줘"];
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -44,13 +45,8 @@ const viewKey = (v: { panX: number; panY: number; zoom: number }) => {
 };
 
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
-const oneLine = (t: string, max = 120) => {
-  const s = t.replace(/\s+/g, " ").trim();
-  return s.length > max ? `${s.slice(0, max)}…` : s;
-};
-const r3 = (v: number) => Math.round(v * 1000) / 1000;
 
-type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
+export type SaveState = "idle" | "pending" | "saving" | "retrying" | "saved";
 
 /** the file's ops applied to a deck (the merge of the person's edits over the file's version) */
 function applyOps(deck: Deck, ops: MergeOp[]) {
@@ -95,15 +91,40 @@ function applyOps(deck: Deck, ops: MergeOp[]) {
   });
 }
 
+const PPTX_KIND = { label: "PowerPoint", ext: "pptx", mime: PPTX_MIME };
+const PDF_KIND = { label: "PDF", ext: "pdf", mime: "application/pdf" };
+
+/**
+ * the deck to hand out (pptx로 저장): what lies wholly on the work area (작업대, off the slide) is left
+ * out. 발표자료.pptx itself keeps it where it is — PowerPoint and Keynote treat off-slide shapes as
+ * their own pasteboard (kept, never shown in a show or PDF), so reopening brings them back.
+ */
+function withoutWorkArea(bytes: Uint8Array): Uint8Array {
+  const out = Deck.open(bytes);
+  try {
+    let cut = false;
+    for (const sl of out.slides()) {
+      const ids = sl.shapes.filter((s) => placeOf(s, sl) === "out").map((s) => s.id);
+      if (ids.length) {
+        out.deleteShapes(sl.index, ids);
+        cut = true;
+      }
+    }
+    return cut ? out.save() : bytes;
+  } finally {
+    out.dispose();
+  }
+}
+
 /** desktop and web both save through the browser's download when the native save dialog isn't there */
-async function saveDeck(name: string, bytes: Uint8Array): Promise<void> {
+async function saveDeck(name: string, bytes: Uint8Array, kind: { label: string; ext: string; mime: string } = PPTX_KIND): Promise<void> {
   if (!isRemote && "__TAURI_INTERNALS__" in window) {
-    const path = await pickSavePath({ defaultPath: name, filters: [{ name: "PowerPoint", extensions: ["pptx"] }] });
+    const path = await pickSavePath({ defaultPath: name, filters: [{ name: kind.label, extensions: [kind.ext] }] });
     if (!path) return;
     await api.writeFileBytes(path, toBase64(bytes));
     return;
   }
-  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: PPTX_MIME }));
+  const url = URL.createObjectURL(new Blob([bytes as BlobPart], { type: kind.mime }));
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
@@ -113,31 +134,89 @@ async function saveDeck(name: string, bytes: Uint8Array): Promise<void> {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-/** the region the person picked on the board, waiting for the order */
+/** a region the person picked on the board: it stays drawn (numbered) until they remove it */
 interface Pick {
+  key: number;
   slide: number;
   box: Box;
   slideInfo: Slide;
   hit: Shape[];
 }
 
-export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
+/** ① ② ③ … (past ⑳ plain digits) */
+const circled = (n: number) => (n >= 1 && n <= 20 ? String.fromCharCode(0x2460 + n - 1) : `(${n})`);
+
+/** the picked regions, drawn over the canvas with their numbers and a × to remove each */
+function RegionMarks({ canvas, picks, onRemove }: { canvas: CanvasApi; picks: Pick[]; onRemove(key: number): void }) {
+  return (
+    <>
+      {picks.map((p, i) => {
+        const f = canvas.boxToScreen(p.slide, null);
+        if (!f || !p.slideInfo.width) return null;
+        const k = f.width / p.slideInfo.width;
+        const left = f.left + p.box.x * k;
+        const top = f.top + p.box.y * k;
+        return (
+          <div
+            key={p.key}
+            data-region={i + 1}
+            className="absolute rounded-[3px]"
+            style={{ left, top, width: p.box.w * k, height: p.box.h * k, border: "2px solid var(--amber)", background: "color-mix(in srgb, var(--amber) 12%, transparent)" }}
+          >
+            <span
+              className="absolute -top-2.5 -left-2.5 grid size-5 place-items-center rounded-full text-[11px] font-bold"
+              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "var(--shadow)" }}
+            >
+              {i + 1}
+            </span>
+            <button
+              type="button"
+              aria-label={`${i + 1}번 영역 지우기`}
+              title={`${i + 1}번 영역 지우기`}
+              className="pointer-events-auto absolute -top-2.5 -right-2.5 grid size-5 place-items-center rounded-full border-0 text-[12px] leading-none"
+              style={{ background: "var(--bg2)", color: "var(--text)", boxShadow: "var(--shadow)" }}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove(p.key);
+              }}
+            >
+              ×
+            </button>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+export function DeckPreview({ hidden = false, file = DEFAULT_DECK_FILE, onSaveState }: { hidden?: boolean; file?: string; onSaveState?: (state: SaveState) => void }) {
+  const MAIN_FILE = file; // the file this preview edits (a Prism Slides tab; the main file by default)
   const pid = useApp((s) => s.projectId);
+  const teamAgents = useApp((s) => (s.projectId ? s.teams[s.projectId]?.agents : undefined));
+  const teamTasks = useApp((s) => (s.projectId ? s.teams[s.projectId]?.tasks : undefined));
   const setError = useApp((s) => s.setError);
   const [deck, setDeck] = useState<Deck | null>(null);
   const [status, setStatus] = useState<"loading" | "empty" | "ready">("loading");
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  useEffect(() => onSaveState?.(saveState), [saveState]);
   const [notice, setNotice] = useState("");
   /** a leftover draft from a save that never finished, waiting for the person's choice */
   const [draftOffer, setDraftOffer] = useState<string | null>(null);
   const [flash, setFlash] = useState<number[]>([]);
+  /** Prism Slides: the worker name working on each slide (0-based index) */
+  const [owners, setOwners] = useState<Record<number, string>>({});
   const [history, setHistory] = useState<DeckHistory | null>(null);
   const [region, setRegion] = useState(false);
-  const [pick, setPick] = useState<Pick | null>(null);
+  const [picks, setPicks] = useState<Pick[]>([]);
+  const pickKey = useRef(0);
+  /** one order for every picked region */
   const [order, setOrder] = useState("");
   const [sendingOrder, setSendingOrder] = useState(false);
   const [confirmBytes, setConfirmBytes] = useState<Uint8Array | null>(null);
   const [inView, setInView] = useState(true);
+  /** the 시작 도우미 sent a draft order at this time: a progress view until the file shows up */
+  const [drafting, setDrafting] = useState<number | null>(null);
   const [docVisible, setDocVisible] = useState(() => !document.hidden);
   const root = useRef<HTMLElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
@@ -494,13 +573,28 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     draftChecked.current = false;
     holdSave.current = false;
     setDraftOffer(null);
+    setOwners({});
     setSaveState("idle");
     setDeck(null);
     setHistory(null);
     setStatus("loading");
-    setPick(null);
+    setPicks([]);
+    setOrder("");
     setRegion(false);
+    setDrafting(null);
   }, [pid]);
+
+  // the draft landed (the file showed up): the progress view gives way to the canvas
+  useEffect(() => {
+    if (status === "ready") setDrafting(null);
+  }, [status]);
+
+  // while the draft is being made, also check for the new file now and then (in case the watch misses its creation)
+  useEffect(() => {
+    if (drafting == null || !pid || !active) return;
+    const t = setInterval(() => void loadFromFile(pid), 3000);
+    return () => clearInterval(t);
+  }, [drafting, pid, active, loadFromFile]);
 
   // leaving the PPTX tab for good: the waiting save goes now
   useEffect(() => () => void flushSave(), [flushSave]);
@@ -635,7 +729,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     const d = deckRef.current;
     if (!d) return;
     try {
-      await saveDeck(MAIN_FILE, d.save());
+      await saveDeck(MAIN_FILE, withoutWorkArea(d.save()));
     } catch (e) {
       setError(`저장하지 못했어요: ${messageOf(e)}`);
     }
@@ -662,45 +756,30 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
     const s = deckRef.current?.slides()[slide];
     if (!s) return;
     const hit = s.shapes.filter((sh) => overlaps(sh, box));
-    setPick({ slide, box, slideInfo: s, hit });
-    setOrder("");
+    setPicks((ps) => [...ps, { key: ++pickKey.current, slide, box, slideInfo: s, hit }]);
   };
+  const removePick = (key: number) => setPicks((ps) => ps.filter((p) => p.key !== key));
 
-  /** the order for the picked region: the same text the PPTX tab's own conversation gets */
+  /** one message: the single order, then one short line per region ("[영역1] 발표자료.pptx 4장 (x6% …) 도형 …") */
   const sendOrder = async () => {
-    const text = order.trim();
     const p = pidRef.current;
-    if (!text || !pick || !p) return;
-    const { box, slideInfo: s, hit } = pick;
+    const text = order.trim();
+    if (!text || !picks.length || !p) return;
     setSendingOrder(true);
     try {
-      const ratio = { x: r3(box.x / s.width), y: r3(box.y / s.height), w: r3(box.w / s.width), h: r3(box.h / s.height) };
-      const lines = [
+      const note = regionNote(
         text,
-        "",
-        `[선택 영역] 발표자료.pptx · 슬라이드 ${pick.slide + 1}`,
-        `- 영역(슬라이드 기준 비율 0~1): x ${ratio.x}, y ${ratio.y}, 너비 ${ratio.w}, 높이 ${ratio.h}`,
-        `- 영역(EMU): x ${Math.round(box.x)}, y ${Math.round(box.y)}, cx ${Math.round(box.w)}, cy ${Math.round(box.h)}`,
-        hit.length ? "- 걸친 도형:" : "- 걸친 도형: 없음 (빈 자리)",
-        ...hit.slice(0, 20).map((sh) => `  · #${sh.id} ${shapeLabel(sh)}${sh.text ? ` "${oneLine(sh.text)}"` : ""}`),
-      ];
-      await api.sendToDeck(p, lines.join("\n"));
-      setPick(null);
+        picks.map((pk) => ({ slide: pk.slide, box: pk.box, slideW: pk.slideInfo.width, slideH: pk.slideInfo.height, hit: pk.hit.map((sh) => ({ ...sh, place: placeOf(sh, pk.slideInfo) })) })),
+        MAIN_FILE,
+      );
+      await api.sendToDeck(p, note);
+      // the regions stay drawn (the person removes them); only the order is cleared
+      setOrder("");
       setRegion(false);
     } catch (e) {
       setError(`보내지 못했어요: ${messageOf(e)}`);
     } finally {
       setSendingOrder(false);
-    }
-  };
-
-  const startWith = async (text: string) => {
-    const p = pidRef.current;
-    if (!p) return;
-    try {
-      await api.sendToDeck(p, text);
-    } catch (e) {
-      setError(`보내지 못했어요: ${messageOf(e)}`);
     }
   };
 
@@ -717,81 +796,115 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
         onClick={() => setRegion((r) => !r)}
         aria-pressed={region}
         title="켜면 빈 곳을 드래그해 영역을 골라 발표 자료 대화에 시켜요"
-        className="rounded-md px-2 py-1 font-semibold hover:bg-[var(--chip)]"
+        className="rounded-md px-2 py-1 hover:bg-[var(--chip)]"
         style={region ? { background: "var(--navy)", color: "var(--me-fg)" } : undefined}
       >
-        영역 지정
-      </button>
-      <button type="button" title="파일 변경을 한 단계 되돌려요 (⌘Z)" disabled={!history?.back.length} onClick={() => void fileHistory(false)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-        한 단계 전으로
-      </button>
-      <button type="button" title="되돌린 것을 다시 앞으로 (⇧⌘Z)" disabled={!history?.forward.length} onClick={() => void fileHistory(true)} className="rounded-md px-2 py-1 hover:bg-[var(--chip)] disabled:opacity-35">
-        다시 앞으로
-      </button>
-      <button type="button" title="다른 pptx 파일로 발표 자료를 바꿔요" onClick={() => fileInput.current?.click()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-        pptx 불러오기
-      </button>
-      <button type="button" title="지금 발표 자료를 pptx 파일로 저장해요" onClick={() => void exportDeck()} className="rounded-md px-2 py-1 hover:bg-[var(--chip)]">
-        pptx 내보내기
+        영역 지정{picks.length ? ` ${picks.length}` : ""}
       </button>
     </>
   );
 
+  // who works on which slide: the running cards' slide numbers, and the cursors the people see live
+  const shownOwners = { ...assignedOwners(teamAgents, teamTasks), ...owners };
+
   const body = (() => {
     if (!pid) return <Center text="팀이 있으면 여기에 발표 자료가 보여요" />;
-    if (status === "loading" || !deck) return <Center text="발표 자료를 불러오는 중…" />;
-    if (status === "empty") {
-      return (
-        <Center>
-          <span className="max-w-[420px] text-[14px] leading-relaxed text-ink-2">{EMPTY_TEXT}</span>
-          <div className="flex max-w-[460px] flex-wrap justify-center gap-2">
-            {STARTS.map((t) => (
-              <button key={t} type="button" onClick={() => void startWith(t)} className="min-h-9 rounded-full px-3.5 text-[12.5px] font-semibold" style={{ background: "var(--chip)", color: "var(--text)", border: "1px solid var(--line)" }}>
-                {t}
-              </button>
-            ))}
-          </div>
-          <button type="button" onClick={() => fileInput.current?.click()} className="min-h-9 rounded-full border-0 px-4 text-[12.5px] font-semibold" style={{ background: "var(--amber)", color: "#2B2520" }}>
-            내 pptx 불러오기
-          </button>
-        </Center>
-      );
+    // no file yet: the 시작 도우미, or the progress of the draft it asked for
+    if (status === "empty" && !deck) {
+      if (drafting != null) return <DeckDrafting pid={pid} since={drafting} onBack={() => setDrafting(null)} />;
+      return <DeckStarter pid={pid} onStarted={() => setDrafting(Date.now())} onImport={() => fileInput.current?.click()} />;
     }
+    if (status === "loading" || !deck) return <Center text="발표 자료를 불러오는 중…" />;
     return (
       <>
         <DeckEditor
           deck={deck}
           onChange={scheduleSave}
+          owners={shownOwners}
+          onPolishSend={(text) => api.sendToDeck(pid, text)}
           overlay={(canvas) => (
-            <AgentCursors projectId={pid} version={viewKey(canvas.viewport)} resolve={(call) => resolveCall(canvas, call)} />
+            <>
+              <RegionMarks canvas={canvas} picks={picks} onRemove={removePick} />
+              <AgentCursors
+                projectId={pid}
+                version={viewKey(canvas.viewport)}
+                resolve={(call) => resolveCall(canvas, call)}
+                onTouch={(name, slide) => setOwners((o) => (o[slide] === name ? o : { ...o, [slide]: name }))}
+              />
+              {/* the name tag on each slide someone is working on (Prism Slides) */}
+              {Object.entries(shownOwners).map(([i, name]) => {
+                const r = canvas.boxToScreen(Number(i), null);
+                if (!r) return null;
+                return (
+                  <span
+                    key={i}
+                    className="absolute whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-[#2B2520]"
+                    style={{ left: r.left + 8, top: r.top + 8, background: "var(--amber)" }}
+                  >
+                    {name} 작업 중 · {Number(i) + 1}장
+                  </span>
+                );
+              })}
+            </>
           )}
           onRegionSelect={onRegionSelect}
           regionMode={region}
           onHistoryKey={(redo) => void fileHistory(redo)}
           toolbar={toolbar}
+          fileItems={[
+            { label: "지금 저장", title: "고친 내용은 저절로 저장돼요. 바로 저장하고 싶을 때 눌러요", run: () => void flushSave() },
+            { label: "pptx로 저장…", title: "지금 발표 자료를 다른 곳에 pptx 파일로 저장해요", run: () => void exportDeck() },
+            { label: "pptx 불러오기…", title: "다른 pptx 파일로 발표 자료를 바꿔요", sep: true, run: () => fileInput.current?.click() },
+          ]}
+          fileHistory={{ back: !!history?.back.length, forward: !!history?.forward.length, go: (redo) => void fileHistory(redo) }}
           flash={flash}
           onBusy={onBusy}
+          pdfName={MAIN_FILE.replace(/\.pptx$/i, ".pdf")}
+          savePdf={(bytes, name) => saveDeck(name, bytes, PDF_KIND)}
+          onError={setError}
         />
-        {pick && (
+        {region && picks.length > 0 && (
           <form
             aria-label="선택 영역에 시키기"
-            className="absolute bottom-3 left-1/2 z-20 flex w-[min(440px,calc(100%-24px))] -translate-x-1/2 flex-col gap-1.5 rounded-2xl p-2"
+            className="absolute bottom-3 left-1/2 z-20 flex max-h-[45%] w-[min(460px,calc(100%-24px))] -translate-x-1/2 flex-col gap-1.5 overflow-y-auto rounded-2xl p-2"
             style={{ background: "var(--bg2)", border: "1px solid var(--line)", boxShadow: "var(--shadow)" }}
             onSubmit={(e) => {
               e.preventDefault();
               void sendOrder();
             }}
           >
+            <div role="list" aria-label={`선택 영역 ${picks.length}개`} className="flex flex-wrap items-center gap-1.5 px-1">
+              <span className="text-[11.5px] font-semibold text-ink-2">선택 영역 {picks.length}개</span>
+              {picks.map((pk, i) => (
+                <span key={pk.key} role="listitem" className="flex items-center gap-1 rounded-full py-0.5 pr-0.5 pl-2 text-[12px]" style={{ background: "color-mix(in srgb, var(--amber) 22%, transparent)", color: "var(--text)" }}>
+                  <b>{circled(i + 1)}</b> {pk.slide + 1}장
+                  <button
+                    type="button"
+                    aria-label={`${i + 1}번 영역 지우기`}
+                    onClick={() => removePick(pk.key)}
+                    disabled={sendingOrder}
+                    className="grid size-5 place-items-center rounded-full border-0 text-[12px] leading-none hover:bg-[var(--chip)]"
+                    style={{ background: "transparent", color: "var(--text)" }}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+              <button type="button" onClick={() => setPicks([])} disabled={sendingOrder} className="ml-auto rounded-full border-0 px-2 py-0.5 text-[11.5px] text-ink-2 hover:bg-[var(--chip)]" style={{ background: "transparent" }}>
+                모두 지우기
+              </button>
+            </div>
             <div className="flex items-center gap-2">
               <input
                 autoFocus
                 value={order}
                 onChange={(e) => setOrder(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") setPick(null);
+                  // Esc folds the form away; the regions stay on the slides
+                  if (e.key === "Escape") setRegion(false);
                 }}
-                placeholder="여기 글씨 크게"
-                aria-label="이 영역에 시킬 일"
+                placeholder={picks.length > 1 ? "예: 1번은 글씨 크게, 2번은 사진으로" : "여기 글씨 크게"}
+                aria-label="선택 영역에 시킬 일"
                 disabled={sendingOrder}
                 className="min-h-9 min-w-0 flex-auto rounded-xl border-0 px-3 text-[13px] outline-none"
                 style={{ background: "var(--chip)", color: "var(--text)" }}
@@ -800,7 +913,7 @@ export function DeckPreview({ hidden = false }: { hidden?: boolean }) {
                 {sendingOrder ? "보내는 중…" : "보내기"}
               </button>
             </div>
-            <span className="px-1 text-[11.5px] text-ink-2">영역 위치와 걸친 도형이 발표 자료 대화로 같이 가요 · Esc 취소</span>
+            <span className="px-1 text-[11.5px] text-ink-2">영역을 더 잡으면 같이 묶여 한 번에 가요 · Esc 접기</span>
           </form>
         )}
       </>

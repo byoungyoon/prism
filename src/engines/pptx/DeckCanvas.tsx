@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type DragEvent as RDragEvent,
   type KeyboardEvent as RKeyboardEvent,
   type MouseEvent as RMouseEvent,
   type PointerEvent as RPointerEvent,
@@ -15,18 +16,23 @@ import {
 } from "react";
 import { FALLBACK_FONTS, findShape, EMU_PX, type Box, type Deck, type Slide } from "./model";
 import { SlideView } from "./SlideView";
+import { AdjustHandle } from "./ShapeGallery";
+import { TableCellEditor, tableCellAt } from "./TablePanel";
+import { hasStuff, imageBlob, inDesktopApp, isOutsideDrag, listenDesktopDrops, placeDrop, skippedNote, stuffFromDataTransfer, DROP_HINT, type DropStuff } from "./dropIn";
 import {
   boardToScreen,
   boxFromPoints,
   boxToScreenRect,
   centerView,
+  MAX_ZOOM,
+  MIN_ZOOM,
   fitView,
-  frameAt,
   handlePoint,
   hitTop,
   layoutFrames,
   mapInto,
   marqueeIds,
+  placeOf,
   pxPerEmu,
   resizeBox,
   roundBox,
@@ -34,6 +40,9 @@ import {
   snapMove,
   snapTol,
   unionBox,
+  workArea,
+  WORK,
+  zoneAt,
   zoomAt,
   type Frame,
   type Guide,
@@ -65,6 +74,12 @@ export interface CanvasHandle {
   focusSlide(index: number): void;
   /** zooms by a factor around the middle of the canvas */
   zoomBy(factor: number): void;
+  /** sets the zoom (1 = 100%) and centres the current slide */
+  zoomTo(zoom: number): void;
+  /** puts pictures in the middle of the current slide (the 사진 button) */
+  insertPictures(files: File[]): Promise<void>;
+  /** where the pointer is: a slide and a point on it or its work area (slide EMU), or null off the slides */
+  pointerSpot(): { slide: number; x: number; y: number } | null;
 }
 
 export interface DeckCanvasProps {
@@ -82,8 +97,6 @@ export interface DeckCanvasProps {
   onRegionSelect?: (slide: number, box: Box) => void;
   /** 영역 지정 mode: a drag on empty space is a region (onRegionSelect), not a selection */
   regionMode?: boolean;
-  /** ⌘Z / ⇧⌘Z with nothing left to undo in memory: the parent steps back the file's history */
-  onHistoryKey?(redo: boolean): void;
 }
 
 /** the operation in progress; the pointer handlers update it, release commits it */
@@ -96,23 +109,25 @@ type Op =
 
 const DRAG_PX = 3;
 const DEFAULT_SIZE = { w: 3000000, h: 1000000 };
-const TOOL_KIND = { text: "text", rect: "rect", ellipse: "ellipse" } as const;
+const TOOL_KIND = { text: "text", rect: "rect", ellipse: "ellipse", line: "line" } as const;
 const CURSOR: Record<Handle, string> = { n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize", ne: "nesw-resize", sw: "nesw-resize", nw: "nwse-resize", se: "nwse-resize" };
 const HANDLES: Handle[] = ["nw", "n", "ne", "e", "se", "s", "sw", "w"];
-/** the arrange order for ⌘] ⌘[ ⇧⌘] ⇧⌘[ */
-const ARRANGE = { forward: "forward", backward: "backward", front: "front", back: "back" } as const;
 
 export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function DeckCanvas(props, ref) {
-  const { deck, onChange, selection, onSelect, editing, onEditing, tool, onTool, overlay, onRegionSelect, regionMode, onHistoryKey } = props;
+  const { deck, onChange, selection, onSelect, editing, onEditing, tool, onTool, overlay, onRegionSelect, regionMode } = props;
   const box = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [view, setView] = useState<View>({ panX: 0, panY: 0, zoom: 1 });
   const viewRef = useRef(view);
   viewRef.current = view;
   const [op, setOp] = useState<Op | null>(null);
+  /** the table cell being typed in */
+  const [cell, setCell] = useState<{ slide: number; id: number; r: number; c: number } | null>(null);
   const spaceRef = useRef(false);
   const [spaceDown, setSpaceDown] = useState(false);
   const fitted = useRef(false);
+  const selectionRef = useRef(selection);
+  selectionRef.current = selection;
 
   const slides: Slide[] = deck.slides();
   const frames = layoutFrames(slides.map((s) => ({ width: s.width, height: s.height })));
@@ -162,10 +177,125 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
         if (f) setView((v) => centerView(v, f, size.w, size.h));
       },
       zoomBy: (factor: number) => setView((v) => zoomAt(v, size.w / 2, size.h / 2, factor)),
+      zoomTo: (zoom: number) => {
+        const f = frames[selectionRef.current.slide] ?? frames[0];
+        const z = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom));
+        setView((v) => (f ? centerView({ ...v, zoom: z }, f, size.w, size.h) : { ...v, zoom: z }));
+      },
+      insertPictures: (files: File[]) => {
+        // ⌘V with the pointer over a slide or its work area: there; else the current slide's middle
+        const at = pointerRef.current;
+        const f = at && zoneAt(framesRef.current, at.x, at.y);
+        return f ? insertRef.current(files, f.index, { x: at.x - f.x, y: at.y - f.y }) : insertRef.current(files, selectionRef.current.slide);
+      },
+      pointerSpot: () => {
+        const at = pointerRef.current;
+        const f = at && zoneAt(framesRef.current, at.x, at.y);
+        return f ? { slide: f.index, x: at.x - f.x, y: at.y - f.y } : null;
+      },
     }),
     // frames are rebuilt each render; the size is what matters
     [frames.length, size.w, size.h, slides.map((s) => `${s.width}x${s.height}`).join()],
   );
+
+  // ── pictures: drop, paste (⌘V) and the 사진 button all land here ──
+
+  /** adds pictures to a slide (centered on `at`, slide EMU, or the slide's middle), one undo step, and selects them */
+  const insertPictures = async (files: File[], slideIndex: number, at?: { x: number; y: number }) => {
+    const imgs = imageFiles(files);
+    const s = deck.slides()[slideIndex];
+    if (!imgs.length || !s) return;
+    const pics: Awaited<ReturnType<typeof readPicture>>[] = [];
+    for (const f of imgs) {
+      try {
+        pics.push(await readPicture(f));
+      } catch (err) {
+        console.warn(err);
+      }
+    }
+    if (!pics.length) return;
+    const ids: number[] = [];
+    deck.batch(() => {
+      pics.forEach((p, i) => {
+        // several at once: each a little lower-right of the last
+        const off = i * 190500;
+        const c = at ?? { x: s.width / 2, y: s.height / 2 };
+        ids.push(deck.addPicture(slideIndex, p.bytes, p.ext, pictureBox(p, s, { x: c.x + off, y: c.y + off })));
+      });
+    });
+    onChange();
+    onTool("select");
+    onSelect({ slide: slideIndex, ids });
+    box.current?.focus({ preventScroll: true });
+  };
+  const insertRef = useRef(insertPictures);
+  insertRef.current = insertPictures;
+
+  const [dropOver, setDropOver] = useState(false);
+  /** the last pointer position over the board (board units), for ⌘V */
+  const pointerRef = useRef<{ x: number; y: number } | null>(null);
+  const framesRef = useRef(frames);
+  framesRef.current = frames;
+  // ── drag and drop from outside (dropIn.ts): photos, text, .txt/.md, in the app and in a browser ──
+  const [dropNote, setDropNote] = useState("");
+  const dropStuffAt = async (p: { clientX: number; clientY: number }, read: () => Promise<DropStuff>) => {
+    try {
+      const stuff = await read();
+      setDropNote(skippedNote(stuff.skipped));
+      if (!hasStuff(stuff)) return;
+      const b = toBoard(p);
+      const f = zoneAt(framesRef.current, b.x, b.y);
+      // dropped on a slide or its work area: right there; far beside the slides: the current slide's middle
+      const slideIndex = f ? f.index : selectionRef.current.slide;
+      const pics: Awaited<ReturnType<typeof readPicture>>[] = [];
+      for (const img of stuff.images) pics.push(await readPicture(imageBlob(img)).catch(() => null as never));
+      const ids = placeDrop(deck, slideIndex, f ? toSlide(f, b) : undefined, pics.filter(Boolean), stuff.texts, pictureBox);
+      if (!ids.length) return;
+      onChange();
+      onTool("select");
+      onSelect({ slide: slideIndex, ids });
+      box.current?.focus({ preventScroll: true });
+    } catch (err) {
+      setDropNote(`끌어놓은 것을 넣지 못했어요: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+  const dropRef = useRef(dropStuffAt);
+  dropRef.current = dropStuffAt;
+  useEffect(() => {
+    if (!dropNote) return;
+    const t = setTimeout(() => setDropNote(""), 4000);
+    return () => clearTimeout(t);
+  }, [dropNote]);
+  const overCanvas = (p: { clientX: number; clientY: number } | null) => {
+    const r = box.current?.getBoundingClientRect();
+    return !!p && !!r && r.width > 0 && p.clientX >= r.left && p.clientX <= r.right && p.clientY >= r.top && p.clientY <= r.bottom;
+  };
+  // the desktop app: Tauri takes every drag from outside (HTML drop never comes), so listen to its events
+  useEffect(
+    () =>
+      listenDesktopDrops({
+        over: (p) => setDropOver(overCanvas(p)),
+        drop: (p, read) => {
+          setDropOver(false);
+          if (overCanvas(p)) void dropRef.current(p, read);
+        },
+      }),
+    [],
+  );
+  const onDragOver = (e: RDragEvent<HTMLDivElement>) => {
+    if (!isOutsideDrag(Array.from(e.dataTransfer.types))) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+    if (!dropOver) setDropOver(true);
+  };
+  const onDrop = (e: RDragEvent<HTMLDivElement>) => {
+    if (!isOutsideDrag(Array.from(e.dataTransfer.types))) return;
+    e.preventDefault();
+    setDropOver(false);
+    if (inDesktopApp()) return; // the window event above takes it
+    const stuff = stuffFromDataTransfer(e.dataTransfer);
+    void dropRef.current({ clientX: e.clientX, clientY: e.clientY }, () => stuff);
+  };
 
   // ── geometry helpers ──
 
@@ -260,7 +390,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     }
     if (e.button !== 0) return;
     const b = toBoard(e);
-    const f = frameAt(frames, b.x, b.y);
+    // a slide or the work area around it (작업대): both are drawn, selected and dropped on alike
+    const f = zoneAt(frames, b.x, b.y);
     const p = f ? toSlide(f, b) : null;
 
     if (tool !== "select") {
@@ -308,8 +439,16 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       },
       (last) => {
         if (last.kind !== "create") return;
-        const kind = TOOL_KIND[last.tool];
-        const r = last.moved ? roundBox(boxFromPoints(last.a, last.b)) : roundBox({ x: last.a.x, y: last.a.y, ...DEFAULT_SIZE });
+        const kind = last.tool.startsWith("shape:") ? last.tool.slice(6) : TOOL_KIND[last.tool as keyof typeof TOOL_KIND];
+        // a line keeps its direction (a negative size is a flip); a click makes a level one
+        const r =
+          last.tool === "line"
+            ? last.moved
+              ? { x: Math.round(last.a.x), y: Math.round(last.a.y), w: Math.round(last.b.x - last.a.x), h: Math.round(last.b.y - last.a.y) }
+              : { x: Math.round(last.a.x), y: Math.round(last.a.y), w: DEFAULT_SIZE.w, h: 0 }
+            : last.moved
+              ? roundBox(boxFromPoints(last.a, last.b))
+              : roundBox({ x: last.a.x, y: last.a.y, ...DEFAULT_SIZE });
         const id = deck.addShape(f.index, kind, r, "");
         onChange();
         onSelect({ slide: f.index, ids: [id] });
@@ -356,7 +495,7 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
           if (Math.abs(dx) >= Math.abs(dy)) dy = 0;
           else dx = 0;
         }
-        const moving = { x: union.x + dx - f.x, y: union.y + dy - f.y, w: union.w, h: union.h };
+        const moving = { x: union.x + dx, y: union.y + dy, w: union.w, h: union.h };
         const snap = snapMove(moving, others, slide, snapTol(viewRef.current));
         const moved = prev.moved || movedEnough(ev, e);
         return { ...prev, moved, delta: { x: dx + snap.dx, y: dy + snap.dy }, guides: moved ? snap.guides : [] };
@@ -401,124 +540,28 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
 
   const onDoubleClick = (e: RMouseEvent<HTMLDivElement>) => {
     const b = toBoard(e);
-    const f = frameAt(frames, b.x, b.y);
+    const f = zoneAt(frames, b.x, b.y);
     if (!f || tool !== "select") return;
     const hit = hitTop(slides[f.index], b.x - f.x, b.y - f.y);
     if (hit && hit.textable && (hit.kind === "text" || hit.kind === "shape")) {
       onSelect({ slide: f.index, ids: [hit.id] });
       onEditing({ slide: f.index, id: hit.id });
+    } else if (hit?.kind === "table") {
+      const at = tableCellAt(hit, b.x - f.x, b.y - f.y);
+      onSelect({ slide: f.index, ids: [hit.id] });
+      if (at) setCell({ slide: f.index, id: hit.id, ...at });
     }
   };
 
-  // ── keyboard: only while the canvas itself has focus (inputs elsewhere are never touched) ──
+  // ── keyboard: Space held = pan. Every other shortcut is read by DeckEditor (see keymap.ts), so it
+  // also works after a click on the tool bar or the layers list, not only while the board has focus ──
 
   const onKeyDown = (e: RKeyboardEvent<HTMLDivElement>) => {
-    const t = e.target as HTMLElement;
-    if (t !== box.current) return; // typing in the text editor or any field inside
-    if (e.code === "Space") {
-      spaceRef.current = true;
-      setSpaceDown(true);
-      e.preventDefault();
-      return;
-    }
-    const mod = e.metaKey || e.ctrlKey;
-    const sel = selection.slide;
-    const ids = selection.ids;
-    const key = e.key.toLowerCase();
-    const cur = slides[sel];
-    const run = (fn: () => void) => {
-      e.preventDefault();
-      try {
-        fn();
-      } catch (err) {
-        console.warn(err);
-      }
-    };
-
-    if (e.key === "Escape") {
-      run(() => {
-        if (tool !== "select") onTool("select");
-        else if (ids.length) onSelect({ slide: sel, ids: [] });
-      });
-      return;
-    }
-    if (mod && (key === "z" || key === "y")) {
-      const redo = key === "y" || e.shiftKey;
-      // in-memory steps first; with none left, the parent steps back the file's history
-      if (redo ? !deck.canRedo : !deck.canUndo) {
-        run(() => onHistoryKey?.(redo));
-        return;
-      }
-      run(() => {
-        if (redo) deck.redo();
-        else deck.undo();
-        onChange();
-        // the selection may name shapes that the step back removed
-        const left = deck.slides()[sel]?.shapes.map((s) => s.id) ?? [];
-        onSelect({ slide: sel, ids: ids.filter((id) => left.includes(id)) });
-      });
-      return;
-    }
-    if (mod && key === "a") {
-      if (cur) run(() => onSelect({ slide: sel, ids: cur.shapes.map((s) => s.id) }));
-      return;
-    }
-    if (mod && key === "d") {
-      if (!ids.length) return;
-      run(() => {
-        const copies = deck.duplicateShapes(sel, ids);
-        onChange();
-        onSelect({ slide: sel, ids: copies });
-      });
-      return;
-    }
-    if (mod && (e.code === "BracketRight" || e.code === "BracketLeft") && cur) {
-      if (!ids.length) return;
-      const how = e.code === "BracketRight" ? (e.shiftKey ? ARRANGE.front : ARRANGE.forward) : e.shiftKey ? ARRANGE.back : ARRANGE.backward;
-      // keep the order of the selection: move the top-most first when going backwards
-      const order = cur.shapes.filter((s) => ids.includes(s.id)).map((s) => s.id);
-      if (how === "backward" || how === "back") order.reverse();
-      run(() => {
-        for (const id of order) deck.arrange(sel, id, how);
-        onChange();
-      });
-      return;
-    }
-    if (mod) return;
-
-    if (e.key === "Delete" || e.key === "Backspace") {
-      if (!ids.length) return;
-      run(() => {
-        deck.deleteShapes(sel, ids);
-        onSelect({ slide: sel, ids: [] });
-        onChange();
-      });
-      return;
-    }
-    if (e.key.startsWith("Arrow") && ids.length && cur) {
-      const d = (e.shiftKey ? 10 : 1) * EMU_PX;
-      const dx = e.key === "ArrowLeft" ? -d : e.key === "ArrowRight" ? d : 0;
-      const dy = e.key === "ArrowUp" ? -d : e.key === "ArrowDown" ? d : 0;
-      run(() => {
-        deck.batch(() => {
-          for (const s of cur.shapes.filter((x) => ids.includes(x.id))) deck.setBox(sel, s.id, { x: s.x + dx, y: s.y + dy, w: s.w, h: s.h });
-        });
-        onChange();
-      });
-      return;
-    }
-    if (e.key === "Enter" && ids.length === 1 && cur) {
-      const s = cur.shapes.find((x) => x.id === ids[0]);
-      if (s?.textable && (s.kind === "text" || s.kind === "shape")) run(() => onEditing({ slide: sel, id: s.id }));
-      return;
-    }
-    if (e.shiftKey && key === "1") return run(() => fitNow());
-    if (!e.shiftKey && (key === "v" || key === "t" || key === "r" || key === "o")) {
-      run(() => onTool(key === "v" ? "select" : key === "t" ? "text" : key === "r" ? "rect" : "ellipse"));
-    }
+    if (e.target !== box.current || e.code !== "Space") return;
+    spaceRef.current = true;
+    setSpaceDown(true);
+    e.preventDefault();
   };
-
-  const fitNow = () => setView(fitView(frames, size.w, size.h));
 
   // ── render ──
 
@@ -529,10 +572,11 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
   const selScreen = selUnion && selFrame ? boxToScreenRect(view, { x: selFrame.x + selUnion.x, y: selFrame.y + selUnion.y, w: selUnion.w, h: selUnion.h }) : null;
   const marquee = op?.kind === "marquee" && op.moved && selFrame ? op.rect : null;
   const create = op?.kind === "create" && op.moved ? boxFromPoints(op.a, op.b) : null;
+  const cellTarget = cell ? slides[cell.slide]?.shapes.find((s) => s.id === cell.id && s.tableInfo) ?? null : null;
   const editTarget = editing ? slides[editing.slide]?.shapes.find((s) => s.id === editing.id) ?? null : null;
   const guides = op?.kind === "move" ? op.guides : [];
 
-  const frameBox = (f: Frame): Box => boxToScreenRect(view, f);
+  const frameBox = (f: Box): Box => boxToScreenRect(view, f);
   const dropFrame = (r: Box) => r.x + r.w < 0 || r.y + r.h < 0 || r.x > size.w || r.y > size.h;
 
   return (
@@ -542,7 +586,18 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
       className="relative size-full select-none overflow-hidden bg-[#e9e4dc] outline-none"
       style={{ cursor: spaceDown ? "grab" : tool === "select" ? undefined : "crosshair" }}
       onPointerDown={onPointerDown}
+      onPointerMove={(e) => {
+        pointerRef.current = toBoard(e);
+      }}
+      onPointerLeave={() => {
+        pointerRef.current = null;
+      }}
       onDoubleClick={onDoubleClick}
+      onDragOver={onDragOver}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOver(false);
+      }}
+      onDrop={onDrop}
       onKeyDown={onKeyDown}
       onKeyUp={(e) => {
         if (e.code === "Space") {
@@ -557,11 +612,39 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
     >
       {frames.map((f) => {
         const r = frameBox(f);
-        const onScreen = !dropFrame(r);
+        const wa = frameBox(workArea(f));
+        if (dropFrame(wa)) return null;
         const active = f.index === selection.slide;
         const g = ghostOn(f.index);
+        const sl = slides[f.index];
+        // anything (or its drag preview) off the slide: drawn faded on the work area, under the slide
+        const outside = !!g || sl.shapes.some((s) => placeOf(s, sl) !== "in");
         return (
-          <div key={f.index} className="absolute" style={{ left: r.x, top: r.y, width: r.w, height: r.h }}>
+          <div key={f.index}>
+            <div
+              className="pointer-events-none absolute rounded-md"
+              style={{ ...rectStyle(wa), background: active ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.14)", outline: "1px dashed rgba(60,50,40,0.16)", outlineOffset: -1 }}
+            >
+              {active && k * f.h > 80 && (
+                <span className="absolute bottom-1.5 left-2 whitespace-nowrap text-[10px] text-[var(--done)]">작업대 · 슬라이드 밖은 발표·내보내기에 안 나와요</span>
+              )}
+            </div>
+            {outside && (
+              <div className="pointer-events-none absolute" style={{ ...rectStyle(wa), opacity: 0.42 }} data-workarea={f.index}>
+                {/* same 100%-then-scale layout as the slide itself, so the faded copy breaks lines identically.
+                    The layer spans the whole work area and the slide sits inside it: WebKit (the Mac app)
+                    clips what lies left of or above a scaled layer, so nothing here is at a negative spot */}
+                <div
+                  className="absolute top-0 left-0 origin-top-left"
+                  style={{ width: (f.w * (1 + 2 * WORK)) / EMU_PX, height: (f.h * (1 + 2 * WORK)) / EMU_PX, transform: `scale(${view.zoom})` }}
+                >
+                  <div className="absolute" style={{ left: (f.w * WORK) / EMU_PX, top: (f.h * WORK) / EMU_PX, width: f.w / EMU_PX, height: f.h / EMU_PX }}>
+                    <SlideView slide={sl} scale={1 / EMU_PX} ghost={g} editing={editing?.slide === f.index ? editing.id : null} bare />
+                  </div>
+                </div>
+              </div>
+            )}
+          <div className="absolute" style={{ left: r.x, top: r.y, width: r.w, height: r.h }}>
             <div className="pointer-events-none absolute -top-5 left-0 whitespace-nowrap text-[11px]" style={{ color: active ? "var(--text)" : "var(--done)", fontWeight: active ? 600 : 400 }}>
               {`슬라이드 ${f.index + 1}`}
             </div>
@@ -569,15 +652,13 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
               className="absolute inset-0 overflow-hidden bg-white"
               style={{ boxShadow: active ? "0 0 0 2px var(--navy)" : "0 1px 4px rgba(0,0,0,0.12)" }}
             >
-              {onScreen && (
-                <SlideView
-                  slide={slides[f.index]}
-                  scale={k}
-                  ghost={g}
-                  editing={editing?.slide === f.index ? editing.id : null}
-                />
-              )}
+              {/* laid out once at 100% and scaled as a picture: every zoom shows the same line breaks
+                  and proportions (only the size changes), and zooming doesn't re-lay the text out */}
+              <div className="absolute top-0 left-0 origin-top-left" style={{ width: f.w / EMU_PX, height: f.h / EMU_PX, transform: `scale(${view.zoom})` }}>
+                <SlideView slide={sl} scale={1 / EMU_PX} ghost={g} editing={editing?.slide === f.index ? editing.id : null} />
+              </div>
             </div>
+          </div>
           </div>
         );
       })}
@@ -624,13 +705,29 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
           );
         })}
 
+      {selScreen && !op && selection.ids.length === 1 && selSlide && (() => {
+        // the yellow handle of a selected preset shape (ShapeGallery)
+        const s = selSlide.shapes.find((x) => x.id === selection.ids[0]);
+        return s && s.kind === "shape" ? (
+          <AdjustHandle
+            key={`${selection.slide}:${s.id}`}
+            shape={s}
+            rect={selScreen}
+            onCommit={(adj) => {
+              deck.setAdj(selection.slide, s.id, adj);
+              onChange();
+            }}
+          />
+        ) : null;
+      })()}
+
       {marquee && selFrame && (
         <div
           className="pointer-events-none absolute"
           style={{
             ...rectStyle(boxToScreenRect(view, { x: selFrame.x + marquee.x, y: selFrame.y + marquee.y, w: marquee.w, h: marquee.h })),
             border: "1px solid var(--navy)",
-            background: "rgba(47,62,102,0.08)",
+            background: "rgba(var(--navy-rgb),0.08)",
           }}
         />
       )}
@@ -649,7 +746,8 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
           key={`${editing.slide}:${editing.id}`}
           initial={editTarget.text}
           rect={boxToScreenRect(view, { x: frames[editing.slide].x + editTarget.x, y: frames[editing.slide].y + editTarget.y, w: editTarget.w, h: editTarget.h })}
-          fontPx={Math.max(8, (editTarget.paras[0]?.runs[0]?.size ?? 18) * 12700 * k)}
+          fontPx={Math.max(1, (editTarget.paras[0]?.runs[0]?.size ?? 18) * 12700 * k)}
+          inset={editTarget.inset.map((n) => n * k) as [number, number, number, number]}
           align={editTarget.paras[0]?.align ?? "l"}
           color={editTarget.paras[0]?.runs[0]?.color ?? "#2b2520"}
           onDone={(text) => {
@@ -666,12 +764,81 @@ export const DeckCanvas = forwardRef<CanvasHandle, DeckCanvasProps>(function Dec
         />
       )}
 
+      {cell && cellTarget && frames[cell.slide] && (
+        <TableCellEditor
+          key={`${cell.slide}:${cell.id}:${cell.r}:${cell.c}`}
+          deck={deck}
+          slide={cell.slide}
+          shape={cellTarget}
+          r={cell.r}
+          c={cell.c}
+          k={k}
+          table={boxToScreenRect(view, { x: frames[cell.slide].x + cellTarget.x, y: frames[cell.slide].y + cellTarget.y, w: cellTarget.w, h: cellTarget.h })}
+          onMove={(r, c) => (setCell({ ...cell, r, c }), onChange())}
+          onDone={() => (setCell(null), onChange())}
+        />
+      )}
+
+      {dropOver && (
+        <div className="pointer-events-none absolute inset-2 grid place-items-center rounded-lg border-2 border-dashed border-[var(--navy)] bg-[rgba(var(--navy-rgb),0.06)]">
+          <span className="rounded-md bg-white/90 px-3 py-1.5 text-[12px] text-[var(--text)] shadow">{DROP_HINT}</span>
+        </div>
+      )}
+      {dropNote && (
+        <div role="status" className="pointer-events-none absolute bottom-3 left-1/2 -translate-x-1/2 rounded-md bg-white/95 px-3 py-1.5 text-[12px] text-[var(--text)] shadow">
+          {dropNote}
+        </div>
+      )}
+
       {overlay && <div className="pointer-events-none absolute inset-0">{overlay({ boxToScreen, viewport: view })}</div>}
 
       {!size.w && <div className="absolute inset-0 grid place-items-center text-[12px] text-[var(--done)]">캔버스 준비 중…</div>}
     </div>
   );
 });
+
+/** image files among dropped/pasted items */
+export const imageFiles = (list: FileList | File[] | null | undefined): File[] => Array.from(list ?? []).filter((f) => f.type.startsWith("image/"));
+
+/**
+ * an image file as bytes PowerPoint and Keynote both read: png/jpeg/gif as they are, anything else
+ * (webp, bmp, avif…) redrawn to png. Also its pixel size.
+ */
+export async function readPicture(file: Blob): Promise<{ bytes: Uint8Array; ext: "png" | "jpeg" | "gif"; w: number; h: number }> {
+  const bmp = await createImageBitmap(file).catch(() => {
+    throw new Error("이 사진은 읽을 수 없어요");
+  });
+  const w = bmp.width;
+  const h = bmp.height;
+  const keep = ({ "image/png": "png", "image/jpeg": "jpeg", "image/gif": "gif" } as const)[file.type as "image/png"];
+  if (keep) {
+    bmp.close();
+    return { bytes: new Uint8Array(await file.arrayBuffer()), ext: keep, w, h };
+  }
+  const c = document.createElement("canvas");
+  c.width = w;
+  c.height = h;
+  c.getContext("2d")!.drawImage(bmp, 0, 0);
+  bmp.close();
+  const png = await new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("사진을 png로 바꾸지 못했어요"))), "image/png"));
+  return { bytes: new Uint8Array(await png.arrayBuffer()), ext: "png", w, h };
+}
+
+/** a picture's box: its own ratio, at most 60% of the slide (and no bigger than its pixels), centered on a point, kept on the slide (unless the point is off it) */
+export function pictureBox(px: { w: number; h: number }, slide: { width: number; height: number }, at?: { x: number; y: number }): Box {
+  const w0 = Math.max(1, px.w) * EMU_PX;
+  const h0 = Math.max(1, px.h) * EMU_PX;
+  const s = Math.min(1, (slide.width * 0.6) / w0, (slide.height * 0.6) / h0);
+  const w = w0 * s;
+  const h = h0 * s;
+  const cx = at?.x ?? slide.width / 2;
+  const cy = at?.y ?? slide.height / 2;
+  // dropped on the work area (작업대): stays there, as dropped
+  if (cx < 0 || cy < 0 || cx > slide.width || cy > slide.height) return roundBox({ x: cx - w / 2, y: cy - h / 2, w, h });
+  const x = Math.max(0, Math.min(slide.width - w, cx - w / 2));
+  const y = Math.max(0, Math.min(slide.height - h, cy - h / 2));
+  return roundBox({ x, y, w, h });
+}
 
 function rectStyle(r: Box): CSSProperties {
   return { left: r.x, top: r.y, width: r.w, height: r.h };
@@ -682,6 +849,7 @@ function TextEditor({
   initial,
   rect,
   fontPx,
+  inset,
   align,
   color,
   onDone,
@@ -689,12 +857,22 @@ function TextEditor({
   initial: string;
   rect: Box;
   fontPx: number;
+  /** the box's text insets (l, t, r, b) in screen px, so the text stays where the slide drew it */
+  inset: [number, number, number, number];
   align: "l" | "ctr" | "r" | "just";
   color: string;
   onDone(text: string): void;
 }) {
   const [v, setV] = useState(initial);
   const finished = useRef(false);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  // the caret starts after the text (WebKit would put it in front), so typing adds to the end
+  useEffect(() => {
+    const el = ta.current;
+    if (!el) return;
+    el.focus({ preventScroll: true });
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
   const finish = (text: string) => {
     if (finished.current) return;
     finished.current = true;
@@ -702,6 +880,7 @@ function TextEditor({
   };
   return (
     <textarea
+      ref={ta}
       autoFocus
       value={v}
       spellCheck={false}
@@ -716,12 +895,15 @@ function TextEditor({
         }
       }}
       onBlur={() => finish(v)}
-      className="pointer-events-auto absolute resize-none border border-[var(--navy)] bg-white/95 p-0 outline-none"
+      className="pointer-events-auto absolute box-border resize-none border-0 bg-white/95 outline-none"
       style={{
         left: rect.x,
         top: rect.y,
+        // the frame is a screen-px outline (same at every zoom); the text sits at the box's insets
+        boxShadow: "0 0 0 1px var(--navy)",
+        padding: `${inset[1]}px ${inset[2]}px ${inset[3]}px ${inset[0]}px`,
         width: Math.max(rect.w, 40),
-        height: Math.max(rect.h, fontPx * 1.4),
+        height: Math.max(rect.h, fontPx * 1.2 + inset[1] + inset[3]),
         fontSize: fontPx,
         lineHeight: 1.2,
         fontFamily: FALLBACK_FONTS,

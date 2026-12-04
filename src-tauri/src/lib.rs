@@ -3,12 +3,15 @@ mod alerts;
 mod batch;
 mod clis;
 mod dashboard;
+mod drop_in;
 mod engines;
 mod faults;
 mod fonts;
 mod install;
 mod launch;
 mod lead_watch;
+mod folders;
+mod perms;
 mod projects;
 mod prompts;
 mod pty;
@@ -28,6 +31,14 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use tauri::{Emitter, Manager};
+
+/// The identifier of Prism Slides (src-tauri/tauri.slides.conf.json). Prism itself is `dev.byoungyoon.prism`.
+pub const SLIDES_ID: &str = "dev.byoungyoon.prism.slides";
+
+/// Is this the Prism Slides app (the PPTX-only build), judged by the identifier it runs with?
+pub fn is_slides(identifier: &str) -> bool {
+    identifier == SLIDES_ID
+}
 
 /// Set once the app starts closing, so the shutdown (everyone clocking out) isn't recorded as "last teams".
 static QUITTING: AtomicBool = AtomicBool::new(false);
@@ -118,7 +129,11 @@ fn app_prepare_restart(app: tauri::AppHandle, reason: Option<String>) {
 
 /// Is an old version showing up (or about to)? See `install`. None when all is well.
 #[tauri::command]
-async fn install_check() -> Option<install::Issue> {
+async fn install_check(app: tauri::AppHandle) -> Option<install::Issue> {
+    // "is an old Prism showing up" is about Prism only: Prism Slides is its own app
+    if is_slides(&app.config().identifier) {
+        return None;
+    }
     tauri::async_runtime::spawn_blocking(install::check).await.ok().flatten()
 }
 
@@ -296,11 +311,13 @@ pub fn run() {
             projects::get_work_mode,
             projects::set_work_mode,
             projects::file_write_bytes,
+            drop_in::drop_read,
             fonts::korean_fonts,
             projects::prefs_set,
             projects::prefs_set_auto_resume,
             projects::prefs_set_confirm_quit,
             projects::prefs_set_auto_allow_safe,
+            projects::prefs_set_slides_ai,
             projects::prefs_clear_restart,
             alerts::team_alert,
             alerts::prefs_set_alert,
@@ -316,6 +333,11 @@ pub fn run() {
             app_quit_confirm,
             main_window_close,
             shot_window::shots_open,
+            perms::perm_status,
+            perms::perm_ask_folders,
+            perms::perm_ask_screen,
+            perms::perm_ask_notify,
+            perms::perm_open_settings,
             install_check,
             install_fix,
             projects::project_set_team,
@@ -323,6 +345,13 @@ pub fn run() {
             projects::project_set_knowledge,
             projects::project_import,
             projects::project_forget,
+            folders::folder_recent_list,
+            folders::folder_recent_touch,
+            folders::folder_recent_forget,
+            folders::folder_docs_list,
+            folders::slides_history_keep,
+            folders::slides_history_list,
+            folders::slides_history_read,
             projects::knowledge_get,
             projects::knowledge_set,
             projects::worktrees_list,

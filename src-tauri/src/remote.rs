@@ -203,7 +203,9 @@ async fn start_server(app: &AppHandle) -> Result<u16, String> {
     if let Some(p) = *r.port.lock().unwrap() {
         return Ok(p);
     }
-    let listener = match tokio::net::TcpListener::bind("127.0.0.1:7655").await {
+    // Prism keeps the well-known 7655; Prism Slides asks for 7656 so the two never fight over it
+    let preferred = if crate::is_slides(&app.config().identifier) { 7656 } else { 7655 };
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", preferred)).await {
         Ok(l) => l,
         Err(_) => tokio::net::TcpListener::bind("127.0.0.1:0").await.map_err(|e| e.to_string())?,
     };
@@ -331,6 +333,7 @@ async fn dispatch(app: &AppHandle, cmd: &str, a: Value) -> Result<Value, String>
         "gacha_info" => ok(p::gacha_info()),
         "gacha_pull" => ok(p::gacha_pull(app.clone(), projects())?),
         "prefs_set_coat" => ok(p::prefs_set_coat(app.clone(), projects(), arg(&a, "member")?, arg(&a, "coat")?)?),
+        "prefs_set_slides_ai" => ok(p::prefs_set_slides_ai(projects(), arg(&a, "ai")?)?),
         "prefs_set_cat_name" => ok(p::prefs_set_cat_name(app.clone(), projects(), arg(&a, "member")?, arg(&a, "name")?)?),
         "project_set_team" => ok(p::project_set_team(projects(), arg(&a, "id")?, arg(&a, "team")?)?),
         "project_set_preset" => ok(p::project_set_preset(projects(), arg(&a, "id")?, arg(&a, "preset")?)?),

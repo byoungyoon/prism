@@ -1,13 +1,16 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { isLive, useApp, useCurrent } from "../store";
-import { api, type ModelInfo, type PresetName, type Provider, type RoleConfig, type StorageInfo, type TeamConfig } from "../lib/api";
+import { api, type AiPick, type ModelInfo, type PresetName, type Provider, type RoleConfig, type SlidesAi, type StorageInfo, type TeamConfig } from "../lib/api";
 import { EffortPicker, ModelPicker } from "../components/ModelPicker";
+import { SLIDES } from "../lib/variant";
 import { Bot, Briefcase, ChevronLeft, Tower } from "../components/icons";
 import { useShallow } from "zustand/react/shallow";
 import { isRemote } from "../lib/transport";
 import { updates, useUpdates } from "../lib/updates";
 import type { CheckResult } from "../lib/updateCheck";
+import { IS_MAC, usePermSheet } from "../components/PermissionSetup";
+import { KeyStylePicker } from "../engines/pptx/ShortcutHelp";
 
 const spring = { type: "spring" as const, stiffness: 300, damping: 30 };
 
@@ -285,6 +288,42 @@ function Switch({ on, onChange, label }: { on: boolean; onChange: (v: boolean) =
   );
 }
 
+const toRole = (p: AiPick): RoleConfig => ({ agent: p.agent, model: p.model, effort: p.effort, max: 0 });
+const toPick = (r: RoleConfig): AiPick => ({ agent: r.agent, model: r.model, effort: r.effort });
+const sameAi = (a: AiPick, b: AiPick) => a.agent === b.agent && a.model === b.model && a.effort === b.effort;
+
+/** Prism Slides only: the AI that 총괄 and 작업자 use (팀장은 언제나 총괄과 같다). Saved apart from Prism's own settings. */
+function SlidesAiCard({ fallback }: { fallback: TeamConfig }) {
+  const saved = useApp((s) => s.slidesAi);
+  const setSlidesAi = useApp((s) => s.setSlidesAi);
+  // nothing chosen yet: show what the teams use now
+  const lead = saved ? saved.lead : toPick(fallback.lead);
+  const workers = saved ? (saved.workers ?? null) : sameAi(toPick(fallback.lead), toPick(fallback.workers)) ? null : toPick(fallback.workers);
+  const save = (next: SlidesAi) => void setSlidesAi(next);
+
+  return (
+    <Card title="AI 고르기">
+      <span className="text-[12px] leading-relaxed text-ink-2">
+        Prism Slides의 팀은 여기서 고른 AI로 일해요. 팀장은 항상 총괄과 같은 AI를 써요. Prism 앱의 팀 설정과는 따로 저장돼요. 저장하면 이후에 출근하는 팀부터 적용돼요.
+      </span>
+      <div className="flex flex-col gap-2">
+        <span className="text-[13px] font-semibold">총괄</span>
+        <RoleAgent uid="slides-lead" role={toRole(lead)} onChange={(patch) => save({ lead: toPick({ ...toRole(lead), ...patch }), workers })} />
+      </div>
+      <div className="flex flex-col gap-2">
+        <span className="flex items-center justify-between text-[13px] font-semibold">
+          작업자
+          <span className="flex items-center gap-2 text-[12px] font-normal text-ink-2">
+            총괄과 같게
+            <Switch on={workers === null} onChange={(on) => save({ lead, workers: on ? null : lead })} label="작업자도 총괄과 같게" />
+          </span>
+        </span>
+        {workers && <RoleAgent uid="slides-workers" role={toRole(workers)} onChange={(patch) => save({ lead, workers: toPick({ ...toRole(workers), ...patch }) })} />}
+      </div>
+    </Card>
+  );
+}
+
 export function SettingsScreen() {
   const { project, team } = useCurrent();
   const { go, saveTeam } = useApp(useShallow((s) => ({ go: s.go, saveTeam: s.saveTeam })));
@@ -347,6 +386,7 @@ export function SettingsScreen() {
             <span className="text-[12.5px] text-ink-2">{project.name} · 저장하면 이후에 출근하는 AI부터 적용돼요</span>
           </div>
           <div className="flex-auto" />
+          {!SLIDES && (
           <div role="radiogroup" aria-label="추천 설정" className="glass flex gap-0.5 rounded-full p-1">
             {PRESETS.map((p) => {
               const on = draft.preset === p.id;
@@ -370,7 +410,11 @@ export function SettingsScreen() {
               <span className="relative">직접 설정</span>
             </span>
           </div>
+          )}
         </div>
+
+        {/* Prism Slides: the AI is picked here for everyone (the team's own AI rows below are not used there) */}
+        {SLIDES && <SlidesAiCard fallback={project.team} />}
 
         {/* role cards */}
         <div className="grid gap-4" style={{ gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))" }}>
@@ -401,7 +445,7 @@ export function SettingsScreen() {
                   )}
                 </div>
 
-                <RoleAgent uid={`set-${key}`} role={r} onChange={(patch) => setRole(key, patch)} />
+                {!SLIDES && <RoleAgent uid={`set-${key}`} role={r} onChange={(patch) => setRole(key, patch)} />}
               </motion.section>
             );
           })}
@@ -449,15 +493,15 @@ export function SettingsScreen() {
 
         <Card title="안전한 일은 자동 허락" aside={<Switch on={autoAllowSafe} onChange={(on) => void setAutoAllowSafe(on)} label="안전한 일은 자동 허락" />}>
           <span className="text-[12px] leading-relaxed text-ink-2">
-            파일 읽기·찾기, 빌드와 테스트, 자기 브랜치에 저장(커밋)처럼 위험하지 않은 일은 팀원이 묻지 않고 해요. 설치, 파일 지우기·옮기기, 작업 폴더 밖에 쓰기, 인터넷 연결과 올리기(push)는 계속 물어봐요. 모든 팀에 적용되고, 끄면 안전한 일도 허락을 구해요.
+            작업 폴더 안의 평범한 개발 일은 팀원이 묻지 않고 해요: 파일 보기·찾기, 프로젝트에 정해진 부품 설치(새 부품 추가는 제외), 빌드·타입검사·테스트, 화면 캡처, 작업 폴더 안 파일 고치기·사진 자르기, 자기 브랜치에 저장(커밋). 파일 지우기·옮기기, 작업 폴더 밖에 쓰기, 관리자 권한(sudo), 인터넷에서 받아 바로 실행하기, 올리기(push)·되돌리기(reset)처럼 위험한 일은 계속 물어봐요. 여러 명령을 이어 붙였으면 하나라도 위험하면 물어요. 모든 팀에 적용되고, 끄면 안전한 일도 허락을 구해요.
           </span>
         </Card>
 
-        <Card title="앱을 켜면 지난번 팀 자동 출근" aside={<Switch on={autoResume} onChange={(on) => void setAutoResume(on)} label="앱을 켜면 지난번에 일하던 팀 자동 출근" />}>
+        {!SLIDES && <Card title="앱을 켜면 지난번 팀 자동 출근" aside={<Switch on={autoResume} onChange={(on) => void setAutoResume(on)} label="앱을 켜면 지난번에 일하던 팀 자동 출근" />}>
           <span className="text-[12px] leading-relaxed text-ink-2">
             앱을 끌 때 출근해 있던 팀들이 앱을 켜면 알아서 다시 출근해요. 모든 팀에 적용되는 설정이고, 팀은 하던 일을 이어서 해요.
           </span>
-        </Card>
+        </Card>}
 
         <Card title="창을 닫거나 앱을 끌 때 한 번 물어보기" aside={<Switch on={confirmQuit} onChange={(on) => void setConfirmQuit(on)} label="창을 닫거나 앱을 끌 때 한 번 물어보기" />}>
           <span className="text-[12px] leading-relaxed text-ink-2">
@@ -482,12 +526,35 @@ export function SettingsScreen() {
           </>
         )}
 
+        {/* desktop only (also shown in dev previews so scripts/shot.mjs can open it) */}
+        {IS_MAC && (!isRemote || import.meta.env.DEV) && (
+          <Card
+            title="macOS 권한 준비"
+            aside={
+              <button onClick={() => usePermSheet.getState().show()} className="glass-soft min-h-9 rounded-full px-4 text-[13px]">
+                다시 열기
+              </button>
+            }
+          >
+            <span className="text-[12px] leading-relaxed text-ink-2">
+              폴더 접근 · 화면 기록 · 알림 허락을 한 화면에서 다시 받아요. 일하는 도중에 macOS 허락 창이 자꾸 뜨면 여기서 &lsquo;전체 디스크 접근 권한&rsquo;을 켜 주세요.
+            </span>
+          </Card>
+        )}
+
         <WorkCopies projectId={project.id} />
 
         <Card title="캐릭터 보기" aside={<Switch on={critters} onChange={setCritters} label="팀원 캐릭터 보기" />}>
           <span className="text-[12px] leading-relaxed text-ink-2">
             팀원들을 동글동글한 캐릭터로 보여줘요. 앱 화면 곳곳을 돌아다니며 자기 일이 있는 곳(작업 보드, 보고, 허락 요청, 편집 화면)으로 걸어가요. 이 기기에만 적용되고, 기기에서 &lsquo;동작 줄이기&rsquo;를 켜두면 움직임은 멈춰요.
           </span>
+        </Card>
+
+        <Card title="발표 자료 단축키">
+          <span className="text-[12px] leading-relaxed text-ink-2">
+            PPTX 화면에서 쓸 단축키 방식을 골라요. 이 기기에 저장되고, PPTX 화면 도구줄의 &lsquo;?&rsquo; 버튼이나 <kbd>?</kbd> 키로 목록을 볼 수 있어요.
+          </span>
+          <KeyStylePicker />
         </Card>
 
         <Card title="허락 방식">
@@ -536,7 +603,7 @@ export function SettingsScreen() {
             <button
               onClick={() => void saveTeam(draft)}
               className="min-h-9 rounded-full border-0 px-5 text-[13px] font-semibold whitespace-nowrap"
-              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(232,161,90,0.4)" }}
+              style={{ background: "var(--amber)", color: "#2B2520", boxShadow: "0 8px 20px rgba(var(--amber-rgb),0.4)" }}
             >
               저장
             </button>

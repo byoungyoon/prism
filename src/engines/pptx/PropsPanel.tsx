@@ -2,6 +2,10 @@
 // selected, a field shows the shared value (or "여러 값") and an edit applies to all of them.
 import { useState, type ReactNode } from "react";
 import { EMU_PT, EMU_PX, type Deck, type Para, type Shape } from "./model";
+import { SlidePanel } from "./SlidePanel";
+import { TextFormatPanel } from "./TextFormatPanel";
+import { ShapeStylePanel } from "./ShapeStylePanel";
+import { TablePanel } from "./TablePanel";
 
 type Unit = "px" | "pt";
 
@@ -39,27 +43,14 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
     }
   };
 
-  if (!shapes.length) {
-    return (
-      <div className="flex flex-col gap-2 p-3 text-[12px] text-[var(--text)]">
-        <h3 className="font-semibold">속성</h3>
-        <p className="text-[var(--done)]">요소를 고르면 위치·크기·색·글자를 여기서 바꿀 수 있어요.</p>
-        {slide && (
-          <p className="text-[var(--done)]">
-            슬라이드 {cur + 1} · {round(slide.width / EMU_PT)} × {round(slide.height / EMU_PT)} pt
-          </p>
-        )}
-      </div>
-    );
-  }
+  // nothing picked: the slide's own format (background, transition)
+  if (!shapes.length) return <SlidePanel deck={deck} cur={cur} onChange={onChange} />;
 
   const u = UNIT_EMU[unit];
   const num = (get: (s: Shape) => number) => shared(shapes, (s) => round(get(s) / u));
   const textable = shapes.every((s) => s.textable && (s.kind === "text" || s.kind === "shape"));
   const firstRun = shapes[0].paras.find((p: Para) => p.runs.length)?.runs[0];
   const firstPara = shapes[0].paras[0];
-  const fill = shared(shapes, (s) => s.fill);
-  const fillMixed = !shapes.every((s) => s.fill === shapes[0].fill);
 
   const setBoxField = (field: "x" | "y" | "w" | "h", v: number) => {
     const emu = v * u;
@@ -94,26 +85,7 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
         <NumField label="회전°" value={shared(shapes, (s) => s.rot)} onCommit={(v) => each((s) => deck.setRotation(cur, s.id, v))} />
       </Group>
 
-      <Group title="채우기">
-        <div className="flex items-center gap-2">
-          <input
-            type="color"
-            aria-label="채우기 색"
-            disabled={fill === null}
-            value={typeof fill === "string" && /^#[0-9a-f]{6}$/i.test(fill) ? fill.toLowerCase() : "#ffffff"}
-            onChange={(e) => each((s) => deck.setFill(cur, s.id, e.target.value))}
-            className="size-7 cursor-pointer rounded border border-[var(--line)] disabled:opacity-40"
-          />
-          <span className="flex-1 truncate font-mono text-[11px] opacity-70">{fillMixed ? "여러 값" : fill ?? "없음"}</span>
-          <button
-            type="button"
-            className="rounded-md bg-[var(--chip)] px-2 py-1 hover:opacity-80"
-            onClick={() => each((s) => deck.setFill(cur, s.id, s.fill ? null : "#ffffff"))}
-          >
-            {fill === null ? "채우기 넣기" : "채우기 빼기"}
-          </button>
-        </div>
-      </Group>
+      <ShapeStylePanel deck={deck} cur={cur} shapes={shapes} onChange={onChange} />
 
       {textable && (
         <Group title="글자">
@@ -159,8 +131,11 @@ export function PropsPanel({ deck, cur, sel, onChange }: Props) {
               </Toggle>
             ))}
           </div>
+          <TextFormatPanel deck={deck} cur={cur} shapes={shapes} onChange={onChange} onError={setMsg} />
         </Group>
       )}
+
+      {shapes.length === 1 && shapes[0].kind === "table" && <TablePanel deck={deck} cur={cur} shape={shapes[0]} onChange={onChange} />}
 
       {msg && <p className="text-[11px] text-[var(--block-ink)]">{msg}</p>}
     </div>

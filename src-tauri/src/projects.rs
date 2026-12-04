@@ -92,6 +92,8 @@ pub struct Projects {
     root: Mutex<PathBuf>,
     settings: Option<PathBuf>,
     prefs: Mutex<Settings>,
+    /// Prism Slides: the work mode is always "pptx" (see `work_mode`)
+    slides: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -151,6 +153,49 @@ pub struct Settings {
     /// 토큰 말고 츄르를 받은 기록 (같은 보상을 두 번 주지 않으려고 날짜·카드를 적어 둔다)
     #[serde(default)]
     pub rewards: RewardLog,
+    /// Prism Slides만 쓴다: 총괄·작업자가 쓸 AI. 없으면 각 팀의 설정을 그대로 쓴다. Prism 본체는 무시한다
+    #[serde(default)]
+    pub slides_ai: Option<SlidesAi>,
+    /// 작업 폴더 (Prism Slides): 최근에 연 폴더 경로, 최근 순. 최대 10개 (folders.rs)
+    #[serde(default)]
+    pub recent_folders: Vec<String>,
+}
+
+/// 한 칸(총괄·작업자)이 쓸 AI 프로그램과 모델 (팀 설정의 RoleConfig에서 최대 인원을 뺀 것)
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AiPick {
+    pub agent: String,
+    /// alias ("opus") or full id; 빈 값은 프로그램의 기본 모델
+    pub model: String,
+    #[serde(default)]
+    pub effort: String,
+}
+
+/// Prism Slides의 AI 고르기. 팀장은 항상 총괄과 같은 AI를 쓴다. `workers`가 None이면 작업자도 총괄과 같다.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlidesAi {
+    pub lead: AiPick,
+    #[serde(default)]
+    pub workers: Option<AiPick>,
+}
+
+/// 실제로 돌릴 팀. Prism Slides에서 고른 AI가 있으면 총괄·팀장·작업자의 AI(프로그램·모델·생각 깊이)를 바꾸고
+/// 최대 인원은 그대로 둔다. Prism 본체이거나 고른 게 없으면 팀 설정을 그대로 돌려준다.
+pub fn team_for_run(team: &TeamConfig, ai: Option<&SlidesAi>, slides: bool) -> TeamConfig {
+    let mut t = team.clone();
+    let Some(ai) = ai.filter(|_| slides) else { return t };
+    fn put(r: &mut RoleConfig, p: &AiPick) {
+        r.agent = p.agent.clone();
+        r.model = p.model.clone();
+        r.effort = p.effort.clone();
+    }
+    put(&mut t.lead, &ai.lead);
+    put(&mut t.managers, &ai.lead);
+    put(&mut t.workers, ai.workers.as_ref().unwrap_or(&ai.lead));
+    t.preset = "custom".into();
+    t
 }
 
 /// 보상 지급 기록. 날짜(`*_day`)는 이 컴퓨터의 현지 날짜를 하루 단위 번호로 적은 것 (`today`). 0이면 받은 적 없음.
@@ -180,6 +225,9 @@ fn default_owned() -> Vec<String> {
 fn default_work_mode() -> String {
     "default".into()
 }
+
+/// The one mode Prism Slides always runs in.
+pub const SLIDES_MODE: &str = "pptx";
 
 /// The work modes: "default" | "pptx". Any other text counts as "default".
 pub fn normalize_work_mode(mode: &str) -> &'static str {
@@ -216,6 +264,8 @@ impl Default for Settings {
             cat_names: BTreeMap::new(),
             churu_rest: 0,
             rewards: RewardLog::default(),
+            slides_ai: None,
+            recent_folders: Vec::new(),
         }
     }
 }
@@ -571,12 +621,18 @@ impl Projects {
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
             .unwrap_or_default();
-        let prefs = saved.clone();
+        // Prism Slides: its own mode, and its own default folder beside Prism's ("~/Prism" stays Prism's)
+        let slides = crate::is_slides(&app.config().identifier);
+        let mut prefs = saved.clone();
+        if slides {
+            prefs.work_mode = SLIDES_MODE.into();
+        }
+        let folder = if slides { "Prism Slides" } else { "Prism" };
         let root = saved
             .root
             .map(PathBuf::from)
-            .or_else(|| app.path().home_dir().ok().map(|h| h.join("Prism")))
-            .unwrap_or_else(|| PathBuf::from("Prism"));
+            .or_else(|| app.path().home_dir().ok().map(|h| h.join(folder)))
+            .unwrap_or_else(|| PathBuf::from(folder));
         let _ = std::fs::create_dir_all(&root);
         let mut list: Vec<Project> = list;
         // Windows: folders imported earlier were saved as `\\?\C:\…`, which can't take work copies
@@ -592,7 +648,7 @@ impl Projects {
                 }
             }
         }
-        Self { list: Mutex::new(list), file: Mutex::new(file), root: Mutex::new(root), settings, prefs: Mutex::new(prefs) }
+        Self { list: Mutex::new(list), file: Mutex::new(file), root: Mutex::new(root), settings, prefs: Mutex::new(prefs), slides }
     }
 
     /// Ask before closing or quitting while members are at work (the "정말 끌까요?" question).
@@ -636,14 +692,22 @@ impl Projects {
         self.prefs.lock().unwrap().auto_allow_safe
     }
 
+    /// Whether this is Prism Slides (its team works on decks; Prism's own PPTX tab is not).
+    pub fn is_slides(&self) -> bool {
+        self.slides
+    }
+
     /// The work mode now: "default" or "pptx".
     pub fn work_mode(&self) -> String {
+        if self.slides {
+            return SLIDES_MODE.into();
+        }
         normalize_work_mode(&self.prefs.lock().unwrap().work_mode).to_string()
     }
 
-    /// Save the work mode. Returns whether it changed.
+    /// Save the work mode. Returns whether it changed. Prism Slides stays on "pptx" (nothing changes).
     pub fn set_work_mode(&self, mode: &str) -> bool {
-        let new = normalize_work_mode(mode);
+        let new = if self.slides { SLIDES_MODE } else { normalize_work_mode(mode) };
         let changed = {
             let mut p = self.prefs.lock().unwrap();
             let changed = p.work_mode != new;
@@ -867,8 +931,30 @@ impl Projects {
         }
     }
 
+    /// The project as its team runs it: in Prism Slides the AI chosen there replaces the team's own AI.
+    /// (The saved project keeps its own team; `project_set_team` edits that.)
     pub fn get(&self, id: &str) -> Option<Project> {
-        self.list.lock().unwrap().iter().find(|p| p.id == id).cloned()
+        let mut p = self.list.lock().unwrap().iter().find(|p| p.id == id).cloned()?;
+        let ai = self.prefs.lock().unwrap().slides_ai.clone();
+        p.team = team_for_run(&p.team, ai.as_ref(), self.slides);
+        Some(p)
+    }
+
+    /// Save the Prism Slides AI choice (`None`: back to each team's own). Prism itself refuses.
+    pub fn set_slides_ai(&self, ai: Option<SlidesAi>) -> Result<(), String> {
+        if !self.slides {
+            return Err("Prism Slides에서만 고를 수 있어요".into());
+        }
+        if let Some(ai) = &ai {
+            for p in std::iter::once(&ai.lead).chain(ai.workers.as_ref()) {
+                if !crate::accounts::PROVIDERS.contains(&p.agent.as_str()) {
+                    return Err(format!("없는 AI예요: {}", p.agent));
+                }
+            }
+        }
+        self.prefs.lock().unwrap().slides_ai = ai;
+        self.save_prefs();
+        Ok(())
     }
 
     fn update(&self, id: &str, f: impl FnOnce(&mut Project)) -> Result<Project, String> {
@@ -878,6 +964,18 @@ impl Projects {
         let out = p.clone();
         self.save(&list);
         Ok(out)
+    }
+
+    /// 최근에 연 작업 폴더 목록 (folders.rs)
+    pub fn recent_folders(&self) -> Vec<String> {
+        self.prefs.lock().unwrap().recent_folders.clone()
+    }
+
+    pub fn set_recent_folders(&self, list: Vec<String>) {
+        {
+            self.prefs.lock().unwrap().recent_folders = list;
+        }
+        self.save_prefs();
     }
 
     /// The work of `project_create` (blocking: run it off the main thread).
@@ -1037,6 +1135,13 @@ pub fn get_work_mode(projects: State<'_, Projects>) -> String {
 pub fn set_work_mode(projects: State<'_, Projects>, mode: String) -> String {
     projects.set_work_mode(&mode);
     projects.work_mode()
+}
+
+/// Prism Slides: save the AI choice for 총괄·작업자 (`ai: null` → each team keeps its own).
+#[tauri::command]
+pub fn prefs_set_slides_ai(projects: State<'_, Projects>, ai: Option<SlidesAi>) -> Result<Settings, String> {
+    projects.set_slides_ai(ai)?;
+    Ok(projects.settings())
 }
 
 #[tauri::command]
@@ -1540,7 +1645,7 @@ mod reward_tests {
         // 예전 버전이 저장한 설정(선물 기록 없음)으로 업데이트한 경우. 임시 dev.prism.* 폴더만 쓴다
         let dir = std::env::temp_dir().join(format!("dev.prism.t126-{}", uuid::Uuid::new_v4()));
         let file = dir.join("settings.json");
-        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved) };
+        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved), slides: false };
         let old: Settings = serde_json::from_str(r#"{"root":null,"providers":["claude"],"onboarded":true,"churu":30,"rewards":{"attendDay":739999,"streak":2}}"#).unwrap();
         let first = open(old);
         assert!(first.reward(|s| gift_reward(s, UPDATE_GIFT)).is_some());
@@ -1556,7 +1661,7 @@ mod reward_tests {
         // 저장한 파일을 다시 읽어도(앱 재시작) 같은 보상을 또 받지 않는다. 정식 데이터가 아닌 임시 dev.prism.* 폴더를 쓴다
         let dir = std::env::temp_dir().join(format!("dev.prism.t123-{}", uuid::Uuid::new_v4()));
         let file = dir.join("settings.json");
-        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved) };
+        let open = |saved: Settings| Projects { list: Mutex::new(vec![]), file: Mutex::new(None), root: Mutex::new(dir.join("ws")), settings: Some(file.clone()), prefs: Mutex::new(saved), slides: false };
         let first = open(Settings::default());
         assert!(first.reward(|s| attend_reward(s, DAY)).is_some());
         assert!(first.reward(|s| card_reward(s, "p:T-1:1", DAY)).is_some());
@@ -1577,7 +1682,7 @@ mod create_tests {
         // 정식 데이터는 건드리지 않는다: 임시 폴더 안의 dev.prism.* 전용 폴더만 쓴다
         let root = std::env::temp_dir().join(format!("dev.prism.t117-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(root.join("ws")).unwrap();
-        let ps = Projects { list: Mutex::new(vec![]), file: Mutex::new(Some(root.join("data/projects.json"))), root: Mutex::new(root.join("ws")), settings: None, prefs: Mutex::new(Settings::default()) };
+        let ps = Projects { list: Mutex::new(vec![]), file: Mutex::new(Some(root.join("data/projects.json"))), root: Mutex::new(root.join("ws")), settings: None, prefs: Mutex::new(Settings::default()), slides: false };
         (root, ps)
     }
 
@@ -1696,4 +1801,115 @@ pub fn file_write_bytes(path: String, b64: String) -> Result<(), String> {
     let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64.trim())
         .map_err(|_| "저장할 파일 내용을 읽을 수 없어요".to_string())?;
     std::fs::write(&path, bytes).map_err(|e| format!("파일을 저장하지 못했어요: {e}"))
+}
+
+#[cfg(test)]
+mod slides_ai_tests {
+    use super::*;
+
+    fn pick(agent: &str, model: &str, effort: &str) -> AiPick {
+        AiPick { agent: agent.into(), model: model.into(), effort: effort.into() }
+    }
+
+    fn project_with_team() -> Project {
+        Project {
+            id: "p1".into(),
+            name: "덱".into(),
+            path: "/tmp/p1".into(),
+            is_git: true,
+            team: TeamConfig::default(),
+            last_opened: 0,
+            knowledge: String::new(),
+            linked: false,
+        }
+    }
+
+    fn ps(slides: bool, ai: Option<SlidesAi>, team: TeamConfig) -> Projects {
+        let mut p = project_with_team();
+        p.team = team;
+        Projects { list: Mutex::new(vec![p]), file: Mutex::new(None), root: Mutex::new(PathBuf::from("/tmp")), settings: None, prefs: Mutex::new(Settings { slides_ai: ai, ..Settings::default() }), slides }
+    }
+
+    #[test]
+    fn nothing_chosen_keeps_the_team_as_it_is() {
+        let team = TeamConfig::default();
+        let out = team_for_run(&team, None, true);
+        assert_eq!(serde_json::to_string(&out).unwrap(), serde_json::to_string(&team).unwrap());
+    }
+
+    #[test]
+    fn slides_choice_sets_lead_managers_and_workers_and_keeps_the_counts() {
+        let mut team = TeamConfig::default();
+        team.workers.max = 9;
+        team.managers.max = 3;
+        let ai = SlidesAi { lead: pick("codex", "gpt-x", "high"), workers: Some(pick("antigravity", "", "")) };
+        let out = team_for_run(&team, Some(&ai), true);
+        assert_eq!((out.lead.agent.as_str(), out.lead.model.as_str(), out.lead.effort.as_str()), ("codex", "gpt-x", "high"));
+        // 팀장은 총괄과 같은 AI
+        assert_eq!((out.managers.agent.as_str(), out.managers.model.as_str()), ("codex", "gpt-x"));
+        // 작업자는 따로 고른 AI
+        assert_eq!((out.workers.agent.as_str(), out.workers.model.as_str()), ("antigravity", ""));
+        assert_eq!((out.workers.max, out.managers.max), (9, 3));
+        assert_eq!(out.preset, "custom");
+    }
+
+    #[test]
+    fn workers_follow_the_lead_when_not_chosen_separately() {
+        let ai = SlidesAi { lead: pick("claude", "opus", "xhigh"), workers: None };
+        let out = team_for_run(&TeamConfig::default(), Some(&ai), true);
+        for r in [&out.lead, &out.managers, &out.workers] {
+            assert_eq!((r.agent.as_str(), r.model.as_str(), r.effort.as_str()), ("claude", "opus", "xhigh"));
+        }
+    }
+
+    #[test]
+    fn prism_itself_ignores_the_slides_choice() {
+        let before = TeamConfig::default();
+        let ai = SlidesAi { lead: pick("codex", "gpt-x", "high"), workers: None };
+        let out = team_for_run(&before, Some(&ai), false);
+        assert_eq!(serde_json::to_string(&out).unwrap(), serde_json::to_string(&before).unwrap());
+    }
+
+    #[test]
+    fn a_run_in_slides_uses_the_chosen_ai_and_saved_projects_keep_their_own() {
+        let ai = SlidesAi { lead: pick("codex", "gpt-x", ""), workers: Some(pick("claude", "haiku", "low")) };
+        let ps = ps(true, Some(ai), TeamConfig::default());
+        let run = ps.get("p1").unwrap();
+        assert_eq!((run.team.lead.agent.as_str(), run.team.workers.model.as_str()), ("codex", "haiku"));
+        // the stored project (what the settings screen edits) is untouched
+        let saved = ps.list.lock().unwrap()[0].team.lead.agent.clone();
+        assert_eq!(saved, "claude");
+    }
+
+    #[test]
+    fn prism_run_uses_its_own_team_even_when_a_slides_choice_is_stored() {
+        let ai = SlidesAi { lead: pick("codex", "gpt-x", ""), workers: None };
+        let ps = ps(false, Some(ai), TeamConfig::default());
+        assert_eq!(ps.get("p1").unwrap().team.lead.agent, "claude");
+    }
+
+    #[test]
+    fn setting_the_choice_is_slides_only_and_checks_the_ai_name() {
+        let refused = ps(false, None, TeamConfig::default());
+        assert!(refused.set_slides_ai(Some(SlidesAi { lead: pick("claude", "sonnet", ""), workers: None })).is_err());
+        assert!(refused.settings().slides_ai.is_none());
+
+        let slides = ps(true, None, TeamConfig::default());
+        assert!(slides.set_slides_ai(Some(SlidesAi { lead: pick("nope", "x", ""), workers: None })).is_err());
+        slides.set_slides_ai(Some(SlidesAi { lead: pick("codex", "gpt-x", "medium"), workers: None })).unwrap();
+        assert_eq!(slides.settings().slides_ai.unwrap().lead.agent, "codex");
+        slides.set_slides_ai(None).unwrap();
+        assert!(slides.settings().slides_ai.is_none());
+    }
+
+    #[test]
+    fn saved_settings_without_the_field_read_as_no_choice_and_round_trip() {
+        let old: Settings = serde_json::from_str(r#"{"root":null,"providers":["claude"]}"#).unwrap();
+        assert!(old.slides_ai.is_none());
+        let ai = SlidesAi { lead: pick("codex", "gpt-x", "high"), workers: None };
+        let text = serde_json::to_string(&Settings { slides_ai: Some(ai.clone()), ..Settings::default() }).unwrap();
+        assert!(text.contains("slidesAi"));
+        let back: Settings = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.slides_ai, Some(ai));
+    }
 }

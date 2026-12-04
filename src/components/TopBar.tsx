@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { api } from "../lib/api";
+import { api, type Usage } from "../lib/api";
 import { isLive, useApp } from "../store";
 import { initialOf } from "./AccountSheet";
 import { PROVIDER_NAME, topAccount, topAccountName } from "../lib/topAccount";
@@ -11,6 +11,7 @@ import { ShopSheet } from "./ShopSheet";
 import { RemoteCard } from "./RemoteCard";
 import { ModeTabs } from "../modes/ModeTabs";
 import { useWorkMode } from "../modes/store";
+import { SLIDES } from "../lib/variant";
 import { useShallow } from "zustand/react/shallow";
 
 
@@ -43,6 +44,12 @@ function Bar({ left, w = 48 }: { left: number; w?: number }) {
 
 /** How long the bar says "확인 중" before it admits the fetch failed. */
 const USAGE_WAIT_MS = 20_000;
+
+/** "n분 전 기준" for numbers that couldn't be refreshed just now. */
+const staleLabel = (u: Usage) => {
+  const mins = Math.max(1, Math.round((Date.now() - u.updatedAt) / 60_000));
+  return mins >= 60 ? `${Math.floor(mins / 60)}시간 전 기준` : `${mins}분 전 기준`;
+};
 
 /** Pick up what the engine has (it refreshes every 5 minutes), in case an update never reached us. */
 const readUsage = () => api.usage().then((usage) => useApp.setState({ usage })).catch(() => {});
@@ -105,6 +112,7 @@ function UsageMeter() {
                 </span>
               );
             })}
+            {main!.stale && <span className="text-[10.5px] whitespace-nowrap text-ink-2 max-[820px]:hidden">{staleLabel(main!)}</span>}
           </>
         ) : pending ? (
           <span className="text-xs whitespace-nowrap text-ink-2"><span className="max-[480px]:hidden">구독 사용량 </span>확인 중…</span>
@@ -140,6 +148,7 @@ function UsageMeter() {
                 <span className="flex items-baseline gap-2 text-[12.5px] font-semibold">
                   {USAGE_NAME[u.provider] ?? u.provider}
                   {u.plan && <span className="font-mono text-[10.5px] font-normal text-ink-2 uppercase">{u.plan}</span>}
+                  {u.stale && u.windows.length > 0 && <span className="text-[10.5px] font-normal text-ink-2">{staleLabel(u)}</span>}
                 </span>
                 {u.windows.length === 0 && <span className="text-[11.5px] text-ink-2">{u.note ?? "정보 없음"}</span>}
                 {u.windows.map((w) => {
@@ -291,6 +300,16 @@ function RewardFlash() {
   );
 }
 
+/** Prism Slides: back to the first screen to pick another work folder (the folder is the work space) */
+function ChangeFolder() {
+  const go = useApp((s) => s.go);
+  return (
+    <button onClick={() => go({ name: "home" })} title="다른 작업 폴더를 고르거나 새로 만들어요" aria-label="폴더 바꾸기" className="flex min-h-[34px] items-center gap-1 rounded-full px-2.5 text-[12.5px] font-medium text-ink-2 hover:bg-[var(--chip)]">
+      폴더 바꾸기
+    </button>
+  );
+}
+
 /** Clock in another team: its 총괄 joins the stack on the left. */
 function AddTeam() {
   const go = useApp((s) => s.go);
@@ -335,7 +354,9 @@ export function TopBar() {
           <PanelLeft />
         </button>
       )}
-      <ModeTabs />
+      {/* Prism Slides has one mode: no tabs to switch */}
+      {!SLIDES && <ModeTabs />}
+      {SLIDES && !onHome && <ChangeFolder />}
       {hasProject && !onHome && !pptx && <AddTeam />}
       {!onHome && !pptx && <ClockInAll />}
 

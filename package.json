@@ -1,13 +1,16 @@
 {
   "name": "prism",
   "private": true,
-  "version": "0.5.2",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:slides": "vite --open /slides.html",
     "build": "tsc && vite build",
+    "build:slides": "tauri build --config src-tauri/tauri.slides.conf.json",
     "preview": "vite preview",
     "tauri": "tauri",
+    "tauri:slides": "tauri dev --config src-tauri/tauri.slides.conf.json",
     "shot": "node scripts/shot.mjs",
     "bump": "node scripts/bump-version.mjs",
     "test": "node --test scripts/test/*.test.mjs"

@@ -7,6 +7,7 @@ import { ModeScreen } from "./modes/ModeScreen";
 import { syncWorkMode } from "./modes/store";
 import { AccountSheet } from "./components/AccountSheet";
 import { Onboarding } from "./components/Onboarding";
+import { PermissionSheet } from "./components/PermissionSetup";
 import { UpdateBanner } from "./components/UpdateBanner";
 import { QuitConfirm } from "./components/QuitConfirm";
 import { CoatMenu } from "./components/CoatMenu";
@@ -14,6 +15,8 @@ import { InstallNotice } from "./components/InstallNotice";
 import { EngineStage } from "./engines/EngineStage";
 import { useEngineEdit } from "./engines/editing";
 import { HomeScreen } from "./screens/HomeScreen";
+import { SlidesHome } from "./screens/SlidesHome";
+import { SLIDES } from "./lib/variant";
 import { AgentScreen } from "./screens/AgentScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { Dashboard } from "./components/dashboard/Dashboard";
@@ -50,7 +53,8 @@ function useVisibleHeight() {
 function Screen({ view }: { view: View }) {
   switch (view.name) {
     case "home":
-      return <HomeScreen />;
+      // Prism Slides starts by choosing a work folder; Prism keeps its project list
+      return SLIDES ? <SlidesHome /> : <HomeScreen />;
     case "main":
       return <ModeScreen />;
     case "agent":
@@ -203,6 +207,7 @@ export default function App() {
 
       <AccountSheet />
       <Onboarding />
+      <PermissionSheet />
       <UpdateBanner />
       <InstallNotice />
       <QuitConfirm />

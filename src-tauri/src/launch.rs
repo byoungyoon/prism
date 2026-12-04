@@ -796,6 +796,7 @@ mod budget_tests {
                     workspace: (role == "lead").then_some(("/Users/me/proj", "prism/c217/t-1")),
                     workers_dir: matches!(role, "lead" | "mgr").then_some(workers_dir),
                     run: "ab12",
+                    slides: false,
                 });
                 let prism = TeamManager::prism_tools(role, true).len();
                 let prism_json = serde_json::to_string(&TeamManager::prism_tools(role, true)).unwrap();

@@ -36,7 +36,7 @@ export function PermissionAsks({ groups, multi = false }: { groups: Group[]; mul
   const answerAll = () => rows.forEach((r) => void answerPermission(r.m.id, "allow", r.project.id));
 
   return (
-    <section ref={box} aria-label="허락 요청" className="flex max-h-[40vh] min-w-0 shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain rounded-[14px] p-2.5" style={{ background: "rgba(232,161,90,0.12)", border: "1px solid var(--amber)" }}>
+    <section ref={box} aria-label="허락 요청" className="flex max-h-[40vh] min-w-0 shrink-0 flex-col gap-2 overflow-y-auto overscroll-contain rounded-[14px] p-2.5" style={{ background: "rgba(var(--amber-rgb),0.12)", border: "1px solid var(--amber)" }}>
       <div className="flex items-center gap-2 px-0.5">
         <span className="s-work size-2 rounded-full" style={{ background: "var(--amber)" }} />
         <h3 className="m-0 min-w-0 flex-auto text-[12.5px] font-semibold">허락이 필요해요 · {rows.length}건</h3>

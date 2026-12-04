@@ -75,7 +75,7 @@ export function RemoteCard({ bare = false }: { bare?: boolean } = {}) {
         </div>
       )}
       {st?.note?.startsWith("ENABLE_SERVE ") && (
-        <div className="flex flex-col gap-2 rounded-xl px-3.5 py-3 text-[12.5px] leading-relaxed" style={{ background: "rgba(232,161,90,0.12)", border: "1px solid var(--amber)" }}>
+        <div className="flex flex-col gap-2 rounded-xl px-3.5 py-3 text-[12.5px] leading-relaxed" style={{ background: "rgba(var(--amber-rgb),0.12)", border: "1px solid var(--amber)" }}>
           <span>
             처음 한 번만, Tailscale에서 <b>Serve</b> 기능을 켜야 해요. 아래 버튼을 눌러 Tailscale 페이지에서 켠 다음 <b>다시 시도</b>를 눌러주세요.
           </span>

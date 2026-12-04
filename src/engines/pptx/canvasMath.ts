@@ -6,7 +6,8 @@
 import { EMU_PX, type Box, type Shape, type Slide } from "./model.ts";
 
 export type Handle = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-export type Tool = "select" | "text" | "rect" | "ellipse";
+/** "shape:<prst>" draws a preset shape picked in the gallery (ShapeGallery) */
+export type Tool = "select" | "text" | "rect" | "ellipse" | "line" | `shape:${string}`;
 
 /** screen px of the board's origin, and screen px per CSS px */
 export interface View {
@@ -29,6 +30,12 @@ export const MIN_ZOOM = 0.05;
 export const MAX_ZOOM = 8;
 /** gap between slide frames on the board: 120 px at 100% (the frame name above each slide stays clear when zoomed out) */
 export const FRAME_GAP = 120 * EMU_PX;
+/**
+ * the work area (작업대) around each slide, as a share of its size on every side: shapes may sit there
+ * (made, dropped, moved, resized) and are kept in the file, but they are not part of the slide —
+ * shows, PDFs and thumbnails clip to the slide. Frames are spaced so neighbours' work areas never overlap.
+ */
+export const WORK = 0.5;
 /** how close (screen px) an edge must be to snap */
 export const SNAP_PX = 6;
 /** the smallest a shape may get: 1 px */
@@ -39,14 +46,35 @@ export const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.ma
 /** EMU per screen px at this zoom (the inverse of `pxPerEmu`) */
 export const pxPerEmu = (view: View) => view.zoom / EMU_PX;
 
-/** stacks slide frames top to bottom at x = 0; index i ↔ slide i */
+/** stacks slide frames top to bottom at x = 0; index i ↔ slide i. Between two slides: both work areas and the gap */
 export function layoutFrames(sizes: { width: number; height: number }[], gap = FRAME_GAP): Frame[] {
   let y = 0;
   return sizes.map((s, index) => {
+    if (index) y += s.height * WORK;
     const f = { index, x: 0, y, w: s.width, h: s.height };
-    y += s.height + gap;
+    y += s.height * (1 + WORK) + gap;
     return f;
   });
+}
+
+/** a frame with its work area around it (board units) */
+export function workArea(f: Box): Box {
+  return { x: f.x - f.w * WORK, y: f.y - f.h * WORK, w: f.w * (1 + 2 * WORK), h: f.h * (1 + 2 * WORK) };
+}
+
+/** the frame whose slide or work area holds a board point (the slide itself first) */
+export function zoneAt(frames: Frame[], bx: number, by: number): Frame | undefined {
+  return frameAt(frames, bx, by) ?? frames.find((f) => contains(workArea(f), bx, by));
+}
+
+/**
+ * where a shape (slide coordinates) sits: "in" the slide, on its "edge" (partly outside, clipped
+ * when shown) or "out" on the work area (never shown)
+ */
+export function placeOf(b: Box, slide: { width: number; height: number }): "in" | "edge" | "out" {
+  if (b.x >= 0 && b.y >= 0 && b.x + b.w <= slide.width && b.y + b.h <= slide.height) return "in";
+  if (b.x >= slide.width || b.y >= slide.height || b.x + b.w <= 0 || b.y + b.h <= 0) return "out";
+  return "edge";
 }
 
 export function boardToScreen(view: View, bx: number, by: number): { x: number; y: number } {

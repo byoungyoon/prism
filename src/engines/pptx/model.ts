@@ -7,6 +7,11 @@
 // Shape ids are the pptx's own `p:cNvPr/@id` (unique within a slide): the same ids an agent's
 // engine call (deckcraft `inspect_slide`, `set_text {id}`…) points at.
 import { strFromU8, strToU8, unzipSync, zipSync, type Zippable } from "fflate";
+import { readTransition, type Transition } from "./slideStyle.ts";
+import { presetLabel } from "./presetShapes.ts";
+import { autoNumLabel } from "./textFormat.ts";
+import { readLineStyle, readShadow, type ArrowEnd, type LineDash, type Shadow } from "./shapeStyle.ts";
+import { readTable, type TableInfo } from "./tableEdit.ts";
 
 export const EMU_PX = 9525;
 export const EMU_PT = 12700;
@@ -35,6 +40,8 @@ export interface Run {
   bold: boolean;
   italic: boolean;
   underline: boolean;
+  /** a:rPr strike (textFormat.ts) */
+  strike?: boolean;
   font: string;
 }
 
@@ -43,6 +50,12 @@ export interface Para {
   align: "l" | "ctr" | "r" | "just";
   level: number;
   bullet: string | null;
+  /** the bullet is a number (a:buAutoNum) */
+  numbered?: boolean;
+  /** a:lnSpc as a multiple of single spacing (1 = single) */
+  lineSpacing?: number;
+  /** a:lnSpc in points (spcPts), when given that way */
+  lineSpacingPt?: number;
 }
 
 export interface Box {
@@ -58,12 +71,21 @@ export interface Shape extends Box {
   kind: Kind;
   /** preset geometry ("rect", "ellipse", "roundRect"…); "" for none */
   geom: string;
+  /** the preset's adjust values from a:avLst ("adj", "adj1"…); undefined: the defaults */
+  adj?: Record<string, number>;
   /** degrees */
   rot: number;
   flipH: boolean;
   flipV: boolean;
   fill: string | null;
-  line: { color: string; width: number } | null;
+  /** dash / arrow ends: shapeStyle.ts (left out: solid, no arrows) */
+  line: { color: string; width: number; dash?: LineDash; head?: ArrowEnd; tail?: ArrowEnd } | null;
+  /** the outer shadow (a:effectLst/a:outerShdw), shapeStyle.ts */
+  shadow?: Shadow | null;
+  /** the shape's a:effectLst as XML (shadow etc.), or null when it has none */
+  effects: string | null;
+  /** the first run's own latin typeface as written (e.g. "맑은 고딕", "+mn-lt"), or null */
+  fontFace: string | null;
   paras: Para[];
   anchor: "t" | "ctr" | "b";
   /** l, t, r, b insets (EMU) */
@@ -76,6 +98,8 @@ export interface Shape extends Box {
   /** a group's members, already in slide coordinates */
   children: Shape[];
   table: string[][] | null;
+  /** a table's grid, cell looks and merges (tableEdit.ts) */
+  tableInfo?: TableInfo;
   /** the text as plain lines */
   text: string;
   /** can carry text (sp) */
@@ -91,9 +115,17 @@ export interface Slide {
   backgroundImage: string | null;
   shapes: Shape[];
   hidden: boolean;
+  /** its transition (slideStyle.ts), null: none */
+  transition: Transition | null;
 }
 
 type Part = string | Uint8Array;
+/** shapes on the board clipboard (⌘C): their XML and the links they use */
+export interface ShapeClip {
+  from: string;
+  xml: string[];
+  rels: Record<string, { type: string; target: string; external: boolean }>;
+}
 type Rels = Map<string, { type: string; target: string; external: boolean }>;
 type Rec = Element;
 
@@ -452,7 +484,7 @@ export class Deck {
     const shapes = kids(tree)
       .map((el) => readShape(el, ctx, identity))
       .filter((s): s is Shape => !!s);
-    return { index, path: p, width: this.width, height: this.height, background, backgroundImage, shapes, hidden: root.getAttribute("show") === "0" };
+    return { index, path: p, width: this.width, height: this.height, background, backgroundImage, shapes, hidden: root.getAttribute("show") === "0", transition: readTransition(root) };
   }
 
   // used by readShape
@@ -462,6 +494,22 @@ export class Deck {
   /** @internal */ _rels = (p: string) => this.rels(p);
   /** @internal */ _media = (p: string) => this.mediaUrl(p);
   /** @internal */ _xml = (p: string) => this.xml(p);
+  /** @internal shapeStyle.ts: changes one top-level shape's XML as one undo step */
+  _editShape(index: number, id: number, fn: (doc: XMLDocument, el: Element) => void) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      fn(doc, el);
+      this.put(p, doc);
+    });
+  }
+  /** @internal slideStyle.ts: changes one slide's XML as one undo step */
+  _editSlide(index: number, fn: (doc: XMLDocument) => void) {
+    this.edit(() => {
+      const { p, doc } = this.slideDoc(index);
+      fn(doc);
+      this.put(p, doc);
+    });
+  }
 
   // ── editing ──
 
@@ -579,6 +627,20 @@ export class Deck {
     });
   }
 
+  /** sets flipH / flipV on a top-level shape (left out: kept) */
+  setFlip(index: number, id: number, flip: { flipH?: boolean; flipV?: boolean }) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const xf = ensureXfrm(doc, el, this.slides()[index]?.shapes.find((s) => s.id === id));
+      for (const k of ["flipH", "flipV"] as const) {
+        if (flip[k] == null) continue;
+        if (flip[k]) xf.setAttribute(k, "1");
+        else xf.removeAttribute(k);
+      }
+      this.put(p, doc);
+    });
+  }
+
   setName(index: number, id: number, name: string) {
     this.edit(() => {
       const { p, doc, el } = this.shapeEl(index, id);
@@ -638,6 +700,67 @@ export class Deck {
     });
   }
 
+  /** a shape's line; null: no line. Width in EMU. */
+  setLine(index: number, id: number, line: { color: string; width: number } | null) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const pr = kid(el, "spPr");
+      if (!pr) throw new Error("이 요소는 선을 바꿀 수 없어요");
+      kid(pr, "ln")?.remove();
+      const ln = doc.createElementNS(NS.a, "a:ln");
+      if (line) {
+        ln.setAttribute("w", String(Math.round(line.width)));
+        ln.appendChild(solid(doc, line.color));
+      } else ln.appendChild(doc.createElementNS(NS.a, "a:noFill"));
+      placeAfter(pr, ln, ["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"]);
+      this.put(p, doc);
+    });
+  }
+
+  /** a shape's effects (shadow etc.) from effectLst XML, as read by Shape.effects; null: none */
+  setEffects(index: number, id: number, xml: string | null) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const pr = kid(el, "spPr");
+      if (!pr) throw new Error("이 요소는 그림자를 바꿀 수 없어요");
+      kid(pr, "effectLst")?.remove();
+      if (xml) {
+        const parsed = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+        const eff = doc.importNode(parsed, true) as Element;
+        placeAfter(pr, eff, ["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "ln"]);
+      }
+      this.put(p, doc);
+    });
+  }
+
+  /** the latin typeface of every run (as written, e.g. "맑은 고딕" or "+mn-lt"); null: follow the theme */
+  setFontFace(index: number, id: number, face: string | null) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const body = kid(el, "txBody");
+      if (!body) return;
+      for (const para of kids(body, "p")) {
+        const rps = [...kids(para).filter((k) => k.localName === "r" || k.localName === "fld").map((r) => kid(r, "rPr")), kid(para, "endParaRPr")];
+        for (const rp of rps) {
+          if (!rp) continue;
+          let lat = kid(rp, "latin");
+          if (!face) {
+            lat?.remove();
+            continue;
+          }
+          if (!lat) {
+            lat = doc.createElementNS(NS.a, "a:latin");
+            // latin comes after the fill, line and effects and before ea/cs/sym/links
+            const after = kids(rp).filter((k) => ["ln", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill", "effectLst", "effectDag", "highlight", "uLnTx", "uLn", "uFillTx", "uFill"].includes(k.localName)).pop();
+            rp.insertBefore(lat, after ? after.nextSibling : rp.firstChild);
+          }
+          lat.setAttribute("typeface", face);
+        }
+      }
+      this.put(p, doc);
+    });
+  }
+
   /** text look on every run of a shape */
   setTextStyle(index: number, id: number, style: { size?: number; color?: string; bold?: boolean; italic?: boolean; align?: Para["align"] }) {
     this.edit(() => {
@@ -673,12 +796,60 @@ export class Deck {
     });
   }
 
-  /** a new text box, rectangle or ellipse; returns its id */
-  addShape(index: number, kind: "text" | "rect" | "ellipse", box: Box, text = ""): number {
+  /** the font of every run of a shape (latin and East Asian, so Hangul changes too) */
+  setFont(index: number, id: number, font: string) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const body = kid(el, "txBody");
+      if (!body) return;
+      const rps: Element[] = [];
+      for (const para of kids(body, "p")) {
+        for (const r of kids(para).filter((k) => k.localName === "r" || k.localName === "fld")) {
+          let rp = kid(r, "rPr");
+          if (!rp) r.insertBefore((rp = doc.createElementNS(NS.a, "a:rPr")), r.firstChild);
+          rps.push(rp);
+        }
+        const end = kid(para, "endParaRPr");
+        if (end) rps.push(end);
+      }
+      // schema order inside rPr: latin, ea, cs come after the fill and line, before the links
+      const after: Record<string, string[]> = {
+        latin: ["ea", "cs", "sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"],
+        ea: ["cs", "sym", "hlinkClick", "hlinkMouseOver", "rtl", "extLst"],
+      };
+      for (const rp of rps) {
+        for (const tag of ["latin", "ea"]) {
+          let f = kid(rp, tag);
+          if (!f) {
+            f = doc.createElementNS(NS.a, `a:${tag}`);
+            const next = kids(rp).find((k) => after[tag].includes(k.localName));
+            rp.insertBefore(f, next ?? null);
+          }
+          f.setAttribute("typeface", font);
+        }
+      }
+      this.put(p, doc);
+    });
+  }
+
+  /** a new text box, line or preset shape ("rect", "ellipse", "roundRect", "rightArrow"…); returns its id */
+  addShape(index: number, kind: string, box: Box, text = ""): number {
     return this.edit(() => {
       const { p, doc, tree } = this.slideDoc(index);
       const id = nextId(tree);
-      const name = kind === "text" ? `텍스트 상자 ${id}` : kind === "rect" ? `사각형 ${id}` : `타원 ${id}`;
+      if (kind === "line") {
+        // a straight connector; a negative width/height (dragged up or left) becomes a flip
+        const r = (n: number) => Math.round(Math.abs(n));
+        const flip = `${box.w < 0 ? ' flipH="1"' : ""}${box.h < 0 ? ' flipV="1"' : ""}`;
+        const xml =
+          `<p:cxnSp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvCxnSpPr><p:cNvPr id="${id}" name="선 ${id}"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>` +
+          `<p:spPr><a:xfrm${flip}><a:off x="${Math.round(Math.min(box.x, box.x + box.w))}" y="${Math.round(Math.min(box.y, box.y + box.h))}"/><a:ext cx="${r(box.w)}" cy="${r(box.h)}"/></a:xfrm><a:prstGeom prst="line"><a:avLst/></a:prstGeom>` +
+          `<a:ln w="19050"><a:solidFill><a:srgbClr val="2B2520"/></a:solidFill></a:ln></p:spPr></p:cxnSp>`;
+        insertShape(tree, doc.importNode(new DOMParser().parseFromString(xml, "application/xml").documentElement, true) as Element);
+        this.put(p, doc);
+        return id;
+      }
+      const name = kind === "text" ? `텍스트 상자 ${id}` : `${presetLabel(kind)} ${id}`;
       const r = (n: number) => Math.round(n);
       const fill = kind === "text" ? "<a:noFill/>" : '<a:solidFill><a:schemeClr val="accent1"/></a:solidFill>';
       const textColor = kind === "text" ? "" : '<a:solidFill><a:schemeClr val="lt1"/></a:solidFill>';
@@ -688,8 +859,81 @@ export class Deck {
         .join("");
       const xml =
         `<p:sp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvSpPr><p:cNvPr id="${id}" name="${esc(name)}"/><p:cNvSpPr${kind === "text" ? ' txBox="1"' : ""}/><p:nvPr/></p:nvSpPr>` +
-        `<p:spPr><a:xfrm><a:off x="${r(box.x)}" y="${r(box.y)}"/><a:ext cx="${r(Math.max(1, box.w))}" cy="${r(Math.max(1, box.h))}"/></a:xfrm><a:prstGeom prst="${kind === "text" ? "rect" : kind}"><a:avLst/></a:prstGeom>${fill}</p:spPr>` +
+        `<p:spPr><a:xfrm><a:off x="${r(box.x)}" y="${r(box.y)}"/><a:ext cx="${r(Math.max(1, box.w))}" cy="${r(Math.max(1, box.h))}"/></a:xfrm><a:prstGeom prst="${esc(kind === "text" ? "rect" : kind)}"><a:avLst/></a:prstGeom>${fill}</p:spPr>` +
         `<p:txBody><a:bodyPr wrap="square" rtlCol="0" anchor="${kind === "text" ? "t" : "ctr"}"/><a:lstStyle/>${runs}</p:txBody></p:sp>`;
+      const el = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+      insertShape(tree, doc.importNode(el, true) as Element);
+      this.put(p, doc);
+      return id;
+    });
+  }
+
+  /** a preset shape's adjust values (the yellow handle): written as a:gd name="adj" fmla="val N" */
+  setAdj(index: number, id: number, adj: Record<string, number>) {
+    this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      const geom = path(kid(el, "spPr"), "prstGeom");
+      if (!geom) throw new Error("이 요소는 모양을 조절할 수 없어요");
+      let av = kid(geom, "avLst");
+      if (!av) geom.insertBefore((av = doc.createElementNS(NS.a, "a:avLst")), geom.firstChild);
+      for (const [name, v] of Object.entries(adj)) {
+        let gd = kids(av, "gd").find((g) => g.getAttribute("name") === name);
+        if (!gd) av.appendChild((gd = doc.createElementNS(NS.a, "a:gd")));
+        gd.setAttribute("name", name);
+        gd.setAttribute("fmla", `val ${Math.round(v)}`);
+      }
+      this.put(p, doc);
+    });
+  }
+
+  /**
+   * a new picture (p:pic) from image bytes: the bytes go to ppt/media, the slide links them and
+   * [Content_Types] learns the extension. png/jpeg/gif only (others are converted before); returns its id
+   */
+  addPicture(index: number, bytes: Uint8Array, ext: "png" | "jpeg" | "jpg" | "gif", box: Box, name?: string): number {
+    return this.edit(() => {
+      const { p, doc, tree } = this.slideDoc(index);
+      const e = ext === "jpg" ? "jpeg" : ext;
+      // the media part
+      let n = 1;
+      while ([...this.parts.keys()].some((k) => k.startsWith(`ppt/media/image${n}.`))) n++;
+      const media = `ppt/media/image${n}.${e}`;
+      this.parts.set(media, bytes);
+      if (!this.order.includes(media)) this.order.push(media);
+      // content type for the extension
+      const ct = this.xml("[Content_Types].xml");
+      const has = kids(ct.documentElement, "Default").some((d) => (d.getAttribute("Extension") ?? "").toLowerCase() === e);
+      if (!has) {
+        const d = ct.createElementNS(NS.ct, "Default");
+        d.setAttribute("Extension", e);
+        d.setAttribute("ContentType", MIME[e]);
+        ct.documentElement.insertBefore(d, kids(ct.documentElement, "Override")[0] ?? null);
+        this.put("[Content_Types].xml", ct);
+      }
+      // the slide's link to it
+      const rp = relsPathOf(p);
+      if (!this.parts.has(rp)) {
+        this.parts.set(rp, `${XML_HEAD}<Relationships xmlns="${NS.rel}"></Relationships>`);
+        if (!this.order.includes(rp)) this.order.push(rp);
+      }
+      const rd = this.xml(rp);
+      const used = new Set(kids(rd.documentElement, "Relationship").map((r) => r.getAttribute("Id")));
+      let k = 1;
+      while (used.has(`rId${k}`)) k++;
+      const rid = `rId${k}`;
+      const rel = rd.createElementNS(NS.rel, "Relationship");
+      rel.setAttribute("Id", rid);
+      rel.setAttribute("Type", `${REL}image`);
+      rel.setAttribute("Target", relativePart(p, media));
+      rd.documentElement.appendChild(rel);
+      this.put(rp, rd);
+      // the picture itself
+      const id = nextId(tree);
+      const r = (v: number) => Math.round(v);
+      const xml =
+        `<p:pic xmlns:p="${NS.p}" xmlns:a="${NS.a}" xmlns:r="${NS.r}"><p:nvPicPr><p:cNvPr id="${id}" name="${esc(name || `그림 ${id}`)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>` +
+        `<p:blipFill><a:blip r:embed="${rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>` +
+        `<p:spPr><a:xfrm><a:off x="${r(box.x)}" y="${r(box.y)}"/><a:ext cx="${r(Math.max(1, box.w))}" cy="${r(Math.max(1, box.h))}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
       const el = new DOMParser().parseFromString(xml, "application/xml").documentElement;
       insertShape(tree, doc.importNode(el, true) as Element);
       this.put(p, doc);
@@ -727,6 +971,154 @@ export class Deck {
       }
       this.put(p, doc);
       return out.filter((x, i) => i === 0 || !out.slice(0, i).includes(x));
+    });
+  }
+
+  /** the shapes as they are (for ⌘C): XML of each top-level element plus the slide's links they use */
+  copyShapes(index: number, ids: number[]): ShapeClip | null {
+    const { p, tree } = this.slideDoc(index);
+    const els = kids(tree).filter((x) => ids.includes(idOf(x) ?? -1));
+    if (!els.length) return null;
+    const rels = this.rels(p);
+    const used: ShapeClip["rels"] = {};
+    for (const e of els)
+      for (const n of [e, ...Array.from(e.getElementsByTagName("*"))])
+        for (const a of Array.from(n.attributes))
+          if (a.namespaceURI === NS.r) {
+            const r = rels.get(a.value);
+            if (r) used[a.value] = { type: r.type, target: r.target, external: r.external };
+          }
+    const ser = new XMLSerializer();
+    return { from: p, xml: els.map((e) => ser.serializeToString(e)), rels: used };
+  }
+
+  /**
+   * pastes copied shapes onto a slide (one undo step). On the slide they came from, the copies sit a
+   * little lower-right; elsewhere, in the same place. Links (pictures) are carried over. Returns new ids.
+   */
+  pasteShapes(index: number, clip: ShapeClip, nudge: number): number[] {
+    return this.edit(() => {
+      const { p, doc, tree } = this.slideDoc(index);
+      // links the shapes need on this slide
+      const map = new Map<string, string>();
+      const rels = Object.entries(clip.rels);
+      if (rels.length) {
+        const rp = relsPathOf(p);
+        if (!this.parts.has(rp)) {
+          this.parts.set(rp, `${XML_HEAD}<Relationships xmlns="${NS.rel}"></Relationships>`);
+          if (!this.order.includes(rp)) this.order.push(rp);
+        }
+        const rd = this.xml(rp);
+        const used = new Set(kids(rd.documentElement, "Relationship").map((r) => r.getAttribute("Id")));
+        for (const [old, r] of rels) {
+          if (clip.from === p) {
+            map.set(old, old);
+            continue;
+          }
+          let k = 1;
+          while (used.has(`rId${k}`)) k++;
+          used.add(`rId${k}`);
+          const rel = rd.createElementNS(NS.rel, "Relationship");
+          rel.setAttribute("Id", `rId${k}`);
+          rel.setAttribute("Type", r.type);
+          rel.setAttribute("Target", r.external ? r.target : relativePart(p, r.target));
+          if (r.external) rel.setAttribute("TargetMode", "External");
+          rd.documentElement.appendChild(rel);
+          map.set(old, `rId${k}`);
+        }
+        this.put(rp, rd);
+      }
+      const out: number[] = [];
+      for (const xml of clip.xml) {
+        const parsed = new DOMParser().parseFromString(xml, "application/xml").documentElement;
+        if (parsed.localName === "parsererror") continue;
+        const c = doc.importNode(parsed, true) as Element;
+        // fresh ids for the shape and any members
+        const prs = Array.from(c.getElementsByTagNameNS(NS.p, "cNvPr"));
+        // inserted shapes are in the tree already, so nextId sees their ids
+        const first = nextId(tree);
+        prs.forEach((pr, i) => pr.setAttribute("id", String(first + i)));
+        for (const n of [c, ...Array.from(c.getElementsByTagName("*"))])
+          for (const a of Array.from(n.attributes)) if (a.namespaceURI === NS.r && map.has(a.value)) a.value = map.get(a.value)!;
+        const off = path(xfrmOf(c), "off");
+        if (off && nudge) {
+          off.setAttribute("x", String((numAttr(off, "x") ?? 0) + nudge));
+          off.setAttribute("y", String((numAttr(off, "y") ?? 0) + nudge));
+        }
+        insertShape(tree, c);
+        out.push(first);
+      }
+      this.put(p, doc);
+      return out;
+    });
+  }
+
+  /** puts top-level shapes into one group (p:grpSp) where the top-most of them was; returns its id */
+  groupShapes(index: number, ids: number[], name?: string): number | null {
+    const shapes = this.slides()[index]?.shapes.filter((s) => ids.includes(s.id)) ?? [];
+    if (shapes.length < 2) return null;
+    return this.edit(() => {
+      const { p, doc, tree } = this.slideDoc(index);
+      const els = kids(tree).filter((x) => ids.includes(idOf(x) ?? -1));
+      if (els.length < 2) return null;
+      const r = (n: number) => String(Math.round(n));
+      const x0 = Math.min(...shapes.map((s) => s.x));
+      const y0 = Math.min(...shapes.map((s) => s.y));
+      const x1 = Math.max(...shapes.map((s) => s.x + s.w));
+      const y1 = Math.max(...shapes.map((s) => s.y + s.h));
+      const id = nextId(tree);
+      const g = new DOMParser().parseFromString(
+        `<p:grpSp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvGrpSpPr><p:cNvPr id="${id}" name="${esc(name ?? `그룹 ${id}`)}"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
+          `<p:grpSpPr><a:xfrm><a:off x="${r(x0)}" y="${r(y0)}"/><a:ext cx="${r(x1 - x0)}" cy="${r(y1 - y0)}"/><a:chOff x="${r(x0)}" y="${r(y0)}"/><a:chExt cx="${r(x1 - x0)}" cy="${r(y1 - y0)}"/></a:xfrm></p:grpSpPr></p:grpSp>`,
+        "application/xml",
+      ).documentElement;
+      const grp = doc.importNode(g, true) as Element;
+      els[els.length - 1].after(grp);
+      for (const e of els) {
+        // a placeholder without its own place gets the one it showed at
+        if (!xfrmOf(e)) ensureXfrm(doc, e, shapes.find((s) => s.id === idOf(e)));
+        grp.appendChild(e);
+      }
+      this.put(p, doc);
+      return id;
+    });
+  }
+
+  /** takes a group's members out onto the slide in its place; returns their ids ([] if not a group) */
+  ungroupShapes(index: number, id: number): number[] {
+    return this.edit(() => {
+      const { p, doc, el } = this.shapeEl(index, id);
+      if (el.localName !== "grpSp") return [];
+      const xf = xfrmOf(el);
+      const g = boxOfXfrm(xf);
+      const co = kid(xf, "chOff");
+      const ce = kid(xf, "chExt");
+      const cx = numAttr(co, "x") ?? g?.x ?? 0;
+      const cy = numAttr(co, "y") ?? g?.y ?? 0;
+      const sx = g && ce && (numAttr(ce, "cx") ?? 0) > 0 ? g.w / numAttr(ce, "cx")! : 1;
+      const sy = g && ce && (numAttr(ce, "cy") ?? 0) > 0 ? g.h / numAttr(ce, "cy")! : 1;
+      const members = kids(el).filter((k) => idOf(k) != null && k.localName !== "nvGrpSpPr");
+      const out: number[] = [];
+      let at: Element = el;
+      for (const m of members) {
+        const mx = xfrmOf(m);
+        const off = kid(mx, "off");
+        const ext = kid(mx, "ext");
+        if (g && off) {
+          off.setAttribute("x", String(Math.round(g.x + ((numAttr(off, "x") ?? 0) - cx) * sx)));
+          off.setAttribute("y", String(Math.round(g.y + ((numAttr(off, "y") ?? 0) - cy) * sy)));
+        }
+        if (ext) {
+          ext.setAttribute("cx", String(Math.round((numAttr(ext, "cx") ?? 0) * sx)));
+          ext.setAttribute("cy", String(Math.round((numAttr(ext, "cy") ?? 0) * sy)));
+        }
+        at.after(m);
+        at = m;
+        out.push(idOf(m)!);
+      }
+      el.remove();
+      this.put(p, doc);
+      return out;
     });
   }
 
@@ -823,6 +1215,152 @@ export class Deck {
     });
   }
 
+  // ── speaker notes ──
+  // A slide's notes live in its own notesSlide part (linked from the slide), in the body
+  // placeholder. Writing them makes that part — and, for a deck that has none, a notes master with
+  // its theme — so PowerPoint shows them in its notes pane.
+
+  /** the slide's speaker notes as plain lines ("" when it has none) */
+  notes(index: number): string {
+    const p = this.slidePaths()[index];
+    const np = p && this.relOfType(p, "notesSlide");
+    if (!np || typeof this.parts.get(np) !== "string") return "";
+    const body = notesBody(this.xml(np));
+    if (!body) return "";
+    return kids(kid(body, "txBody"), "p")
+      .map((para) =>
+        kids(para)
+          .map((r) => (r.localName === "br" ? "\n" : r.localName === "r" || r.localName === "fld" ? kid(r, "t")?.textContent ?? "" : ""))
+          .join(""),
+      )
+      .join("\n")
+      .replace(/\s+$/, "");
+  }
+
+  /** replaces the slide's speaker notes (one undo step) */
+  setNotes(index: number, text: string) {
+    const p = this.slidePaths()[index];
+    if (!p) throw new Error(`슬라이드 ${index + 1}이(가) 없어요`);
+    const clean = text.replace(/\r\n?/g, "\n").replace(/\s+$/, "");
+    if (clean === this.notes(index)) return;
+    this.edit(() => {
+      let np = this.relOfType(p, "notesSlide");
+      if (!np || typeof this.parts.get(np) !== "string") np = this.makeNotesSlide(p);
+      const doc = this.xml(np);
+      let body = notesBody(doc);
+      if (!body) {
+        const tree = path(doc.documentElement, "cSld", "spTree");
+        if (!tree) throw new Error("노트 구조가 이상해요");
+        const id = nextId(tree);
+        body = doc.importNode(parseEl(notesBodyXml(id)), true) as Element;
+        tree.appendChild(body);
+      }
+      let tx = kid(body, "txBody");
+      if (!tx) {
+        tx = doc.importNode(parseEl(`<p:txBody xmlns:p="${NS.p}" xmlns:a="${NS.a}"><a:bodyPr/><a:lstStyle/></p:txBody>`), true) as Element;
+        body.appendChild(tx);
+      }
+      for (const para of kids(tx, "p")) para.remove();
+      const lines = clean ? clean.split("\n") : [""];
+      for (const line of lines) {
+        const xml = line
+          ? `<a:p xmlns:a="${NS.a}"><a:r><a:rPr lang="ko-KR" dirty="0"/><a:t>${esc(line)}</a:t></a:r></a:p>`
+          : `<a:p xmlns:a="${NS.a}"><a:endParaRPr lang="ko-KR" dirty="0"/></a:p>`;
+        tx.appendChild(doc.importNode(parseEl(xml), true));
+      }
+      this.put(np, doc);
+    });
+  }
+
+  /** a part's new relationship to another part; returns its id */
+  private addRel(from: string, type: string, to: string): string {
+    const rp = relsPathOf(from);
+    if (!this.parts.has(rp)) {
+      this.parts.set(rp, `${XML_HEAD}<Relationships xmlns="${NS.rel}"></Relationships>`);
+      if (!this.order.includes(rp)) this.order.push(rp);
+    }
+    const rd = this.xml(rp);
+    const used = new Set(kids(rd.documentElement, "Relationship").map((r) => r.getAttribute("Id")));
+    let k = 1;
+    while (used.has(`rId${k}`)) k++;
+    const rel = rd.createElementNS(NS.rel, "Relationship");
+    rel.setAttribute("Id", `rId${k}`);
+    rel.setAttribute("Type", REL + type);
+    rel.setAttribute("Target", relativePart(from, to));
+    rd.documentElement.appendChild(rel);
+    this.put(rp, rd);
+    return `rId${k}`;
+  }
+
+  /** a new XML part with its content type */
+  private addPart(p: string, xml: string, contentType: string) {
+    this.parts.set(p, xml);
+    if (!this.order.includes(p)) this.order.push(p);
+    const ct = this.xml("[Content_Types].xml");
+    for (const o of kids(ct.documentElement, "Override")) if (o.getAttribute("PartName") === `/${p}`) o.remove();
+    const o = ct.createElementNS(NS.ct, "Override");
+    o.setAttribute("PartName", `/${p}`);
+    o.setAttribute("ContentType", contentType);
+    ct.documentElement.appendChild(o);
+    this.put("[Content_Types].xml", ct);
+  }
+
+  private freePart(pattern: (n: number) => string): string {
+    let n = 1;
+    while (this.parts.has(pattern(n))) n++;
+    return pattern(n);
+  }
+
+  /** the deck's notes master, made (with a theme) when there is none */
+  private notesMaster(): string {
+    const prp = "ppt/presentation.xml";
+    const have = this.relOfType(prp, "notesMaster");
+    if (have && this.parts.has(have)) return have;
+    const nm = this.freePart((n) => `ppt/notesMasters/notesMaster${n}.xml`);
+    this.addPart(nm, NOTES_MASTER_XML, CT + "notesMaster+xml");
+    // its own theme: a copy of the slides' theme when there is one, else a plain one
+    const sm = this.relOfType(prp, "slideMaster");
+    const st = sm ? this.relOfType(sm, "theme") : undefined;
+    const src = st ? this.parts.get(st) : undefined;
+    const th = this.freePart((n) => `ppt/theme/theme${n}.xml`);
+    this.addPart(th, typeof src === "string" ? src : PLAIN_THEME_XML, "application/vnd.openxmlformats-officedocument.theme+xml");
+    this.addRel(nm, "theme", th);
+    const rid = this.addRel(prp, "notesMaster", nm);
+    const pres = this.xml(prp);
+    const root = pres.documentElement;
+    let lst = kid(root, "notesMasterIdLst");
+    if (!lst) {
+      lst = pres.createElementNS(NS.p, "p:notesMasterIdLst");
+      const after = kid(root, "sldMasterIdLst");
+      if (after) after.after(lst);
+      else root.insertBefore(lst, kids(root).find((e) => ["handoutMasterIdLst", "sldIdLst", "sldSz"].includes(e.localName)) ?? root.firstChild);
+    }
+    for (const e of kids(lst)) e.remove();
+    const id = pres.createElementNS(NS.p, "p:notesMasterId");
+    id.setAttributeNS(NS.r, "r:id", rid);
+    lst.appendChild(id);
+    this.put(prp, pres);
+    return nm;
+  }
+
+  /** a new, empty notesSlide for a slide; returns its path */
+  private makeNotesSlide(slide: string): string {
+    const nm = this.notesMaster();
+    const np = this.freePart((n) => `ppt/notesSlides/notesSlide${n}.xml`);
+    this.addPart(np, NOTES_SLIDE_XML, CT + "notesSlide+xml");
+    this.addRel(np, "notesMaster", nm);
+    this.addRel(np, "slide", slide);
+    // a stale link (to a part that's gone) is replaced
+    const rp = relsPathOf(slide);
+    if (this.parts.has(rp)) {
+      const rd = this.xml(rp);
+      for (const r of kids(rd.documentElement, "Relationship")) if (r.getAttribute("Type") === REL + "notesSlide") r.remove();
+      this.put(rp, rd);
+    }
+    this.addRel(slide, "notesSlide", np);
+    return np;
+  }
+
   deleteSlide(index: number) {
     this.edit(() => {
       const paths = this.slidePaths();
@@ -908,6 +1446,23 @@ function ensureXfrm(doc: XMLDocument, el: Element, inherited?: Box): Element {
   }
   return xf;
 }
+/** the shape's a:effectLst as XML text, or null when it has none */
+function effectXml(spPr: Element | null): string | null {
+  const e = spPr ? kid(spPr, "effectLst") : null;
+  return e && e.childNodes.length ? new XMLSerializer().serializeToString(e) : null;
+}
+/** the first run's latin typeface as written (falls back to the paragraph end mark) */
+function firstLatin(sp: Element): string | null {
+  const body = kid(sp, "txBody");
+  const p = body ? kid(body, "p") : null;
+  const rp = (p && kid(kids(p, "r")[0] ?? null, "rPr")) || (p && kid(p, "endParaRPr")) || null;
+  return rp ? kid(rp, "latin")?.getAttribute("typeface") ?? null : null;
+}
+/** inserts a child after the last of the named siblings that exist (else first) */
+function placeAfter(parent: Element, node: Element, names: string[]) {
+  const prev = kids(parent).filter((k) => names.includes(k.localName)).pop();
+  parent.insertBefore(node, prev ? prev.nextSibling : parent.firstChild);
+}
 function solid(doc: XMLDocument, color: string): Element {
   const f = doc.createElementNS(NS.a, "a:solidFill");
   const c = doc.createElementNS(NS.a, "a:srgbClr");
@@ -922,6 +1477,56 @@ function cloneAs(doc: XMLDocument, el: Element, qname: string): Element {
   return out;
 }
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+// ── speaker notes parts ─────────────────────────────
+
+const CT = "application/vnd.openxmlformats-officedocument.presentationml.";
+const parseEl = (xml: string) => new DOMParser().parseFromString(xml, "application/xml").documentElement;
+
+/** the notes text placeholder (ph type="body") of a notesSlide */
+function notesBody(doc: XMLDocument): Element | null {
+  const tree = path(doc.documentElement, "cSld", "spTree");
+  return kids(tree, "sp").find((sp) => path(sp, "nvSpPr", "nvPr", "ph")?.getAttribute("type") === "body") ?? null;
+}
+const notesBodyXml = (id: number) =>
+  `<p:sp xmlns:p="${NS.p}" xmlns:a="${NS.a}"><p:nvSpPr><p:cNvPr id="${id}" name="Notes Placeholder ${id - 1}"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:endParaRPr lang="ko-KR" dirty="0"/></a:p></p:txBody></p:sp>`;
+const GRP = `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`;
+const NSDECL = `xmlns:a="${NS.a}" xmlns:r="${NS.r}" xmlns:p="${NS.p}"`;
+const NOTES_SLIDE_XML =
+  `${XML_HEAD}<p:notes ${NSDECL}><p:cSld><p:spTree>${GRP}` +
+  `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>` +
+  notesBodyXml(3).replace(/ xmlns:[ap]="[^"]+"/g, "") +
+  `</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>`;
+const NOTES_MASTER_XML =
+  `${XML_HEAD}<p:notesMaster ${NSDECL}><p:cSld><p:bg><p:bgRef idx="1001"><a:schemeClr val="bg1"/></p:bgRef></p:bg><p:spTree>${GRP}` +
+  `<p:sp><p:nvSpPr><p:cNvPr id="2" name="Slide Image Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg" idx="2"/></p:nvPr></p:nvSpPr>` +
+  `<p:spPr><a:xfrm><a:off x="685800" y="1143000"/><a:ext cx="5486400" cy="3086100"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="12700"><a:solidFill><a:prstClr val="black"/></a:solidFill></a:ln></p:spPr></p:sp>` +
+  `<p:sp><p:nvSpPr><p:cNvPr id="3" name="Notes Placeholder 2"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" sz="quarter" idx="3"/></p:nvPr></p:nvSpPr>` +
+  `<p:spPr><a:xfrm><a:off x="685800" y="4400550"/><a:ext cx="5486400" cy="3600450"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>` +
+  `<p:txBody><a:bodyPr vert="horz" lIns="91440" tIns="45720" rIns="91440" bIns="45720" rtlCol="0"/><a:lstStyle/><a:p><a:pPr lvl="0"/><a:r><a:rPr lang="ko-KR"/><a:t>마스터 텍스트 스타일 편집</a:t></a:r></a:p></p:txBody></p:sp>` +
+  `</p:spTree></p:cSld>` +
+  `<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/>` +
+  `<p:notesStyle>` +
+  [0, 1, 2, 3, 4]
+    .map(
+      (l) =>
+        `<a:lvl${l + 1}pPr marL="${l * 457200}" algn="l" defTabSz="914400" rtl="0" eaLnBrk="1" latinLnBrk="0" hangingPunct="1"><a:defRPr sz="1200" kern="1200"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="+mn-lt"/><a:ea typeface="+mn-ea"/><a:cs typeface="+mn-cs"/></a:defRPr></a:lvl${l + 1}pPr>`,
+    )
+    .join("") +
+  `</p:notesStyle></p:notesMaster>`;
+const themeFill = (c: string) => `<a:solidFill><a:schemeClr val="${c}"/></a:solidFill>`;
+const PLAIN_THEME_XML =
+  `${XML_HEAD}<a:theme xmlns:a="${NS.a}" name="Office Theme"><a:themeElements>` +
+  `<a:clrScheme name="Office"><a:dk1><a:sysClr val="windowText" lastClr="000000"/></a:dk1><a:lt1><a:sysClr val="window" lastClr="FFFFFF"/></a:lt1>` +
+  `<a:dk2><a:srgbClr val="44546A"/></a:dk2><a:lt2><a:srgbClr val="E7E6E6"/></a:lt2><a:accent1><a:srgbClr val="4472C4"/></a:accent1><a:accent2><a:srgbClr val="ED7D31"/></a:accent2>` +
+  `<a:accent3><a:srgbClr val="A5A5A5"/></a:accent3><a:accent4><a:srgbClr val="FFC000"/></a:accent4><a:accent5><a:srgbClr val="5B9BD5"/></a:accent5><a:accent6><a:srgbClr val="70AD47"/></a:accent6>` +
+  `<a:hlink><a:srgbClr val="0563C1"/></a:hlink><a:folHlink><a:srgbClr val="954F72"/></a:folHlink></a:clrScheme>` +
+  `<a:fontScheme name="Office"><a:majorFont><a:latin typeface="Calibri Light"/><a:ea typeface=""/><a:cs typeface=""/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:cs typeface=""/></a:minorFont></a:fontScheme>` +
+  `<a:fmtScheme name="Office"><a:fillStyleLst>${themeFill("phClr")}${themeFill("phClr")}${themeFill("phClr")}</a:fillStyleLst>` +
+  `<a:lnStyleLst>${[6350, 12700, 19050].map((w) => `<a:ln w="${w}">${themeFill("phClr")}</a:ln>`).join("")}</a:lnStyleLst>` +
+  `<a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst>` +
+  `<a:bgFillStyleLst>${themeFill("phClr")}${themeFill("phClr")}${themeFill("phClr")}</a:bgFillStyleLst></a:fmtScheme>` +
+  `</a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>`;
 
 function boxOfXfrm(xf: Element | null): (Box & { rot: number; flipH: boolean; flipV: boolean }) | null {
   const off = kid(xf, "off");
@@ -960,12 +1565,15 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
     name,
     kind: "other",
     geom: path(spPr, "prstGeom")?.getAttribute("prst") ?? (path(spPr, "custGeom") ? "custom" : ""),
+    adj: readAdj(path(spPr, "prstGeom")),
     ...box,
     rot: raw.rot,
     flipH: raw.flipH,
     flipV: raw.flipV,
     fill: null,
     line: null,
+    effects: effectXml(spPr),
+    fontFace: firstLatin(el),
     paras: [],
     anchor: "t",
     inset: [91440, 45720, 91440, 45720],
@@ -988,10 +1596,14 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
     if (ln && kid(ln, "noFill")) base.line = null;
     else {
       const color = (ln && c.deck._color(kid(ln, "solidFill"), c.th)) || (lnRef && (numAttr(lnRef, "idx") ?? 0) > 0 ? c.deck._color(lnRef, c.th) : undefined);
-      if (color) base.line = { color, width: numAttr(ln, "w") ?? 12700 };
+      if (color) base.line = { color, width: numAttr(ln, "w") ?? 12700, ...readLineStyle(ln) };
     }
+    base.shadow = readShadow(spPr, (e) => c.deck._color(e, c.th));
   }
-  if (kind0 === "cxnSp") return { ...base, kind: "line", textable: false, line: base.line ?? { color: "#000000", width: 12700 } };
+  if (kind0 === "cxnSp") {
+    const off = !!kid(kid(spPr, "ln"), "noFill");
+    return { ...base, kind: "line", textable: false, line: base.line ?? (off ? null : { color: "#000000", width: 12700, ...readLineStyle(kid(spPr, "ln")) }) };
+  }
   if (kind0 === "grpSp") {
     const xf = xfrmOf(el);
     const co = kid(xf, "chOff");
@@ -1018,7 +1630,8 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
     if (uri.endsWith("/table")) {
       const tbl = kid(data, "tbl");
       const table = kids(tbl, "tr").map((tr) => kids(tr, "tc").map((tc) => kids(kid(tc, "txBody"), "p").map(plainOfPara).join("\n")));
-      return { ...base, kind: "table", table, textable: false, text: table.map((r) => r.join("\t")).join("\n") };
+      const tableInfo = readTable(tbl, (e) => c.deck._color(e, c.th), (v) => c.th.colors.get(v) ?? c.th.colors.get({ lt1: "bg1", dk1: "tx1" }[v] ?? ""));
+      return { ...base, kind: "table", table, tableInfo, textable: false, text: table.map((r) => r.join("\t")).join("\n") };
     }
     return { ...base, kind: uri.includes("chart") ? "chart" : "other", textable: false };
   }
@@ -1037,6 +1650,8 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
   const masterStyle = kid(txStyles, base.placeholder ? (isTitle ? "titleStyle" : ["body", "obj", "subTitle"].includes(base.placeholder) ? "bodyStyle" : "otherStyle") : "otherStyle");
   const lstStyles = [kid(body, "lstStyle"), ...chain.map((x) => path(x, "txBody", "lstStyle")), masterStyle].filter((x): x is Element => !!x);
   const fontColor = c.deck._color(kid(style, "fontRef"), c.th);
+  /** a:buAutoNum counters per level: the next number and the type it counts */
+  const nums: { n: number; type: string }[] = [];
   base.paras = kids(body, "p").map((p) => {
     const pPr = kid(p, "pPr");
     const level = numAttr(pPr, "lvl") ?? 0;
@@ -1049,7 +1664,22 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
       return undefined;
     };
     const algn = pick((e) => e.getAttribute("algn"));
-    const bullet = pick((e) => (kid(e, "buNone") ? "" : kid(e, "buChar")?.getAttribute("char") ?? (kid(e, "buAutoNum") ? "•" : null)));
+    const bu = [pPr, ...lvls].map((e) => kids(e).find((k) => ["buNone", "buChar", "buAutoNum", "buBlip"].includes(k.localName))).find((x) => !!x);
+    let bullet: string | null = bu?.localName === "buChar" ? bu.getAttribute("char") : bu?.localName === "buBlip" ? "•" : null;
+    const hasText = kids(p).some((k) => (k.localName === "r" || k.localName === "fld") && kid(k, "t")?.textContent);
+    if (bu?.localName === "buAutoNum" && hasText) {
+      const type = bu.getAttribute("type") ?? "arabicPeriod";
+      const prev = nums[level];
+      const n = prev && prev.type === type ? prev.n : numAttr(bu, "startAt") ?? 1;
+      bullet = autoNumLabel(type, n);
+      nums[level] = { n: n + 1, type };
+      nums.length = level + 1;
+    } else if (hasText) nums.length = level;
+    const lnSpc = [pPr, ...lvls].map((e) => kid(e, "lnSpc")).find((x) => !!x);
+    // spcPct is 1/1000 % ("150000"), or "150%" in files written the strict way
+    const pctVal = kid(lnSpc, "spcPct")?.getAttribute("val");
+    const lnPct = pctVal ? (pctVal.endsWith("%") ? parseFloat(pctVal) * 1000 : Number(pctVal)) || undefined : undefined;
+    const lnPts = numAttr(kid(lnSpc, "spcPts"), "val");
     const defs = lvls.map((l) => kid(l, "defRPr")).filter((x): x is Element => !!x);
     const runEls = kids(p).filter((k) => k.localName === "r" || k.localName === "fld" || k.localName === "br");
     const endPr = kid(p, "endParaRPr");
@@ -1076,16 +1706,36 @@ function readShape(el: Element, c: Ctx, tf: Tf): Shape | null {
         bold: get((e) => e.getAttribute("b")) === "1" || (get((e) => e.getAttribute("b")) == null && false),
         italic: get((e) => e.getAttribute("i")) === "1",
         underline: (get((e) => e.getAttribute("u")) ?? "none") !== "none",
+        strike: (get((e) => e.getAttribute("strike")) ?? "noStrike") !== "noStrike",
         font: font ? `${font}, ${FALLBACK_FONTS}` : FALLBACK_FONTS,
       };
     };
     const runs = runEls.map((r) => runOf(kid(r, "rPr"), r.localName === "br" ? "\n" : kid(r, "t")?.textContent ?? ""));
     if (!runs.length) runs.push(runOf(endPr, ""));
-    return { runs, align: (["l", "ctr", "r", "just"].includes(algn ?? "") ? algn : "l") as Para["align"], level, bullet: bullet || null };
+    return {
+      runs,
+      align: (["l", "ctr", "r", "just"].includes(algn ?? "") ? algn : "l") as Para["align"],
+      level,
+      bullet: bullet || null,
+      numbered: bu?.localName === "buAutoNum",
+      lineSpacing: lnPct != null ? lnPct / 100000 : 1,
+      lineSpacingPt: lnPts != null ? lnPts / 100 : undefined,
+    };
   });
   base.text = kids(body, "p").map(plainOfPara).join("\n");
   const isText = !!body && (kid(kid(el, "nvSpPr"), "cNvSpPr")?.getAttribute("txBox") === "1" || (!!base.placeholder && base.fill == null) || (base.fill == null && !base.line));
   return { ...base, kind: isText ? "text" : "shape" };
+}
+
+/** a prstGeom's a:avLst values: a:gd name="adj" fmla="val 25000" → { adj: 25000 } (only plain "val N") */
+export function readAdj(prstGeom: Element | null): Record<string, number> | undefined {
+  const out: Record<string, number> = {};
+  for (const gd of kids(kid(prstGeom, "avLst"), "gd")) {
+    const m = /^\s*val\s+(-?\d+(?:\.\d+)?)\s*$/.exec(gd.getAttribute("fmla") ?? "");
+    const name = gd.getAttribute("name");
+    if (m && name) out[name] = Number(m[1]);
+  }
+  return Object.keys(out).length ? out : undefined;
 }
 
 function plainOfPara(p: Element): string {

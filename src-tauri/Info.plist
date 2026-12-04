@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>데스크탑에 있는 프로젝트 폴더를 AI 팀원이 읽고 고칠 수 있게 해 주세요.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>문서 폴더에 있는 프로젝트 폴더를 AI 팀원이 읽고 고칠 수 있게 해 주세요.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>다운로드 폴더의 파일을 AI 팀원이 작업에 쓸 수 있게 해 주세요.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>외장 디스크에 있는 프로젝트 폴더를 AI 팀원이 읽고 고칠 수 있게 해 주세요.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>네트워크 드라이브에 있는 프로젝트 폴더를 AI 팀원이 읽고 고칠 수 있게 해 주세요.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>AI 팀원이 작업에 필요한 다른 앱(예: 브라우저)을 열고 다룰 수 있게 해 주세요.</string>
+</dict>
+</plist>

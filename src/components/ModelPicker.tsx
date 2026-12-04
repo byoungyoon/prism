@@ -86,7 +86,7 @@ export function EffortPicker({ value, onChange, uid }: { value: Effort; onChange
                 initial={false}
                 animate={{ height: 8 + i * 4.5, backgroundColor: lit ? "var(--amber)" : "var(--chip)" }}
                 transition={{ ...spring, delay: lit ? i * 0.03 : 0 }}
-                style={{ boxShadow: lit ? "0 0 10px rgba(232,161,90,0.45)" : "inset 0 0 0 1px var(--line)" }}
+                style={{ boxShadow: lit ? "0 0 10px rgba(var(--amber-rgb),0.45)" : "inset 0 0 0 1px var(--line)" }}
               />
             </button>
           );

@@ -485,7 +485,7 @@ export function HomeScreen() {
                 onClick={() => void depart()}
                 disabled={busy}
                 className="flex min-h-14 items-center gap-2.5 rounded-full border-0 px-7 text-[17px] font-semibold disabled:opacity-80"
-                style={{ background: "var(--amber)", color: "#2b2520", boxShadow: "0 14px 30px rgba(232,161,90,0.45), inset 0 1px 0 rgba(255,255,255,0.5)" }}
+                style={{ background: "var(--amber)", color: "#2b2520", boxShadow: "0 14px 30px rgba(var(--amber-rgb),0.45), inset 0 1px 0 rgba(255,255,255,0.5)" }}
               >
                 <Play />
                 {crew.length > 1 ? `${crew.length}팀 출근` : live ? "관제탑으로" : "팀 출근"}

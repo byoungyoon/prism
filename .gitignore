@@ -29,3 +29,4 @@ dist-ssr
 
 # 화면 캡처 도구 산출물 (scripts/shot.mjs 기본 저장 폴더)
 /shots/
+prism-signing/
