@@ -40,7 +40,7 @@ function findPlaywrightDir() {
   throw new Error("playwright-core를 찾지 못했어요. `npx -y playwright-core --version` 을 한 번 실행해 캐시에 받아 두고 다시 시도해 주세요. (pnpm install 은 하지 않아요)");
 }
 const PW_DIR = findPlaywrightDir();
-const { chromium } = createRequire(import.meta.url)(PW_DIR);
+const PW = createRequire(import.meta.url)(PW_DIR);
 
 /** slides-home 화면용 가짜 최근 폴더 (맨 앞이 없어진 폴더라 자동으로 열지 않는다) */
 const SLIDES_HOME_RECENT = [
@@ -133,6 +133,7 @@ const HELP = `사용법: pnpm shot -- [옵션]
 
   -s, --scenario <이름>   시나리오 (기본 demo). --list 로 목록 확인
   --screen <목록>         화면, 쉼표로 여러 개 가능 (기본 office). ${Object.keys(SCREENS).join(" | ")}
+  --browser <이름>        chromium(기본) | webkit (맥 앱 Tauri와 같은 엔진)
   -w, --width <px>        창 폭 (기본 1440). 1440 · 1100 · 390 등
   --height <px>           창 높이 (기본 900)
   --theme <light|dark>    테마 (기본 light)
@@ -162,10 +163,11 @@ function parseArgs(argv) {
     name: "",
     perf: 0,
     perfGap: 100,
+    browser: "chromium",
     list: false,
     help: false,
   };
-  const map = { "-s": "scenario", "--scenario": "scenario", "-w": "width", "--width": "width", "--height": "height", "--theme": "theme", "--frames": "frames", "--interval": "interval", "--wait": "wait", "--scale": "scale", "--out": "out", "--screen": "screen", "--name": "name", "--perf": "perf", "--perf-gap": "perfGap" };
+  const map = { "-s": "scenario", "--scenario": "scenario", "-w": "width", "--width": "width", "--height": "height", "--theme": "theme", "--frames": "frames", "--interval": "interval", "--wait": "wait", "--scale": "scale", "--out": "out", "--screen": "screen", "--name": "name", "--perf": "perf", "--perf-gap": "perfGap", "--browser": "browser" };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "-h" || a === "--help") o.help = true;
@@ -202,17 +204,20 @@ function freePort() {
   });
 }
 
-/** Playwright 전용 Chromium을 띄운다. 없으면 한 번만 내려받는다 (시스템 크롬은 쓰지 않는다). */
-async function launchBrowser() {
+/** Playwright 전용 브라우저를 띄운다 (기본 chromium, --browser webkit 은 맥 앱과 같은 WebKit).
+ *  없으면 한 번만 내려받는다 (시스템 브라우저는 쓰지 않는다). */
+async function launchBrowser(kind = "chromium") {
+  const engine = PW[kind];
+  if (!engine) throw new Error(`모르는 브라우저: ${kind} (chromium · webkit)`);
   try {
-    return await chromium.launch({ headless: true });
+    return await engine.launch({ headless: true });
   } catch (e) {
     if (!/Executable doesn't exist|playwright install/i.test(String(e))) throw e;
-    console.log("Playwright용 Chromium이 없어서 한 번만 내려받을게요…");
+    console.log(`Playwright용 ${kind}이(가) 없어서 한 번만 내려받을게요…`);
     const cli = path.join(PW_DIR, "cli.js");
-    const r = spawnSync(process.execPath, [cli, "install", "chromium"], { stdio: "inherit" });
-    if (r.status !== 0) throw new Error("Chromium 설치에 실패했어요. 인터넷 연결을 확인해 주세요.");
-    return chromium.launch({ headless: true });
+    const r = spawnSync(process.execPath, [cli, "install", kind], { stdio: "inherit" });
+    if (r.status !== 0) throw new Error(`${kind} 설치에 실패했어요. 인터넷 연결을 확인해 주세요.`);
+    return engine.launch({ headless: true });
   }
 }
 
@@ -1068,7 +1073,7 @@ async function main() {
     });
     await server.listen();
     const base = `http://127.0.0.1:${port}/`;
-    browser = await launchBrowser();
+    browser = await launchBrowser(o.browser);
     const { saved, errors } = await capture(browser, base, o, data, log);
     console.log(`\n저장 ${saved.length}장:`);
     for (const f of saved) console.log(`  ${f}`);
@@ -1152,33 +1157,54 @@ async function trySlidesShortcuts(page) {
   const toolIs = async (word) => (await shapeMenu.textContent())?.includes(word);
   const fails = [];
   // 키 하나를 누르고 '받았는지'(preventDefault) 본다: 이벤트는 지금 포커스된 곳에서 출발
-  const pressed = async (opts) => page.evaluate((o) => {
-    const t = document.activeElement ?? document.body;
-    const ev = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...o });
-    t.dispatchEvent(ev);
-    return ev.defaultPrevented;
-  }, opts);
+  // 키 하나를 누르고 '받았는지'(preventDefault) 본다. real 이 있으면 브라우저의 진짜 키 입력 경로(page.keyboard)로,
+  // 없으면 지금 포커스된 곳에서 키 이벤트를 만들어 보낸다 (한글 입력기: key "Process" · keyCode 229 · isComposing).
+  await page.evaluate(() => {
+    if (window.__shotKeys) return;
+    window.__shotKeys = [];
+    window.addEventListener("keydown", (e) => setTimeout(() => window.__shotKeys.push(e.defaultPrevented)));
+  });
+  const pressed = async (opts) => {
+    if (opts.real) {
+      await page.evaluate(() => (window.__shotKeys.length = 0));
+      await page.keyboard.press(opts.real);
+      await page.waitForTimeout(30);
+      return page.evaluate(() => window.__shotKeys.some(Boolean));
+    }
+    return page.evaluate(({ keyCode, ...o }) => {
+      const t = document.activeElement ?? document.body;
+      const ev = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...o });
+      if (keyCode) for (const k of ["keyCode", "which"]) Object.defineProperty(ev, k, { get: () => keyCode });
+      t.dispatchEvent(ev);
+      return ev.defaultPrevented;
+    }, opts);
+  };
   const mod = process.platform === "darwin" ? { metaKey: true } : { ctrlKey: true };
+  const IME = { key: "Process", keyCode: 229, isComposing: true };
   const KEYS = [
-    ["⌘C", { ...mod, code: "KeyC", key: "c" }],
-    ["⌘G", { ...mod, code: "KeyG", key: "g" }],
-    ["⇧⌘G", { ...mod, shiftKey: true, code: "KeyG", key: "G" }],
-    ["⌘]", { ...mod, code: "BracketRight", key: "]" }],
-    ["⌘[", { ...mod, code: "BracketLeft", key: "[" }],
-    ["⌘B", { ...mod, code: "KeyB", key: "b" }],
-    ["⌘B", { ...mod, code: "KeyB", key: "b" }],
-    ["⌘I", { ...mod, code: "KeyI", key: "i" }],
-    ["⌘I", { ...mod, code: "KeyI", key: "i" }],
-    ["⇧⌘>", { ...mod, shiftKey: true, code: "Period", key: ">" }],
-    ["⇧⌘<", { ...mod, shiftKey: true, code: "Comma", key: "<" }],
-    ["⌘+", { ...mod, code: "Equal", key: "=" }],
-    ["⌘−", { ...mod, code: "Minus", key: "-" }],
-    ["⇧1", { shiftKey: true, code: "Digit1", key: "!" }],
-    ["→", { code: "ArrowRight", key: "ArrowRight" }],
-    ["←", { code: "ArrowLeft", key: "ArrowLeft" }],
-    ["T(한글 ㅅ)", { code: "KeyT", key: "ㅅ", isComposing: true }],
-    ["V(한글 ㅍ)", { code: "KeyV", key: "ㅍ" }],
-  ];
+    ["⌘C", { ...mod, code: "KeyC", key: "c" }, "ControlOrMeta+c"],
+    ["⌘G", { ...mod, code: "KeyG", key: "g" }, "ControlOrMeta+g"],
+    ["⇧⌘G", { ...mod, shiftKey: true, code: "KeyG", key: "G" }, "ControlOrMeta+Shift+g"],
+    ["⌘]", { ...mod, code: "BracketRight", key: "]" }, "ControlOrMeta+BracketRight"],
+    ["⌘[", { ...mod, code: "BracketLeft", key: "[" }, "ControlOrMeta+BracketLeft"],
+    ["⌘B", { ...mod, code: "KeyB", key: "b" }, "ControlOrMeta+b"],
+    ["⌘B", { ...mod, code: "KeyB", key: "b" }, "ControlOrMeta+b"],
+    ["⌘I", { ...mod, code: "KeyI", key: "i" }, "ControlOrMeta+i"],
+    ["⌘I", { ...mod, code: "KeyI", key: "i" }, "ControlOrMeta+i"],
+    ["⇧⌘>", { ...mod, shiftKey: true, code: "Period", key: ">" }, "ControlOrMeta+Shift+Period"],
+    ["⇧⌘<", { ...mod, shiftKey: true, code: "Comma", key: "<" }, "ControlOrMeta+Shift+Comma"],
+    ["⌘+", { ...mod, code: "Equal", key: "=" }, "ControlOrMeta+Equal"],
+    ["⌘−", { ...mod, code: "Minus", key: "-" }, "ControlOrMeta+Minus"],
+    ["⌘A", { ...mod, code: "KeyA", key: "a" }, "ControlOrMeta+a"],
+    ["⇧1", { shiftKey: true, code: "Digit1", key: "!" }, "Shift+Digit1"],
+    ["→", { code: "ArrowRight", key: "ArrowRight" }, "ArrowRight"],
+    ["←", { code: "ArrowLeft", key: "ArrowLeft" }, "ArrowLeft"],
+    ["T(한글 ㅅ)", { code: "KeyT", key: "ㅅ", isComposing: true }, "t"],
+    ["V(한글 ㅍ)", { code: "KeyV", key: "ㅍ" }, "v"],
+    ["T(입력기 Process·229)", { code: "KeyT", ...IME }, null],
+    ["⌘G(입력기 Process·229)", { ...mod, code: "KeyG", ...IME }, null],
+    ["⇧1(입력기 Process·229)", { shiftKey: true, code: "Digit1", ...IME }, null],
+  ].flatMap(([label, syn, real]) => (real ? [[label, syn], [`${label} 진짜 키`, { real }]] : [[label, syn]]));
   const sweep = async (where, focusIt) => {
     // 그곳을 한 번 눌러 포커스를 둔 뒤, 도형을 고르고 포커스만 그 자리로 되돌린다 (누르면 선택이 바뀌는 곳도 있어서)
     await focusIt();
@@ -1207,9 +1233,13 @@ async function trySlidesShortcuts(page) {
     for (const [word, code, key] of [["사각형", "KeyR", "ㄱ"], ["원", "KeyO", "ㅐ"], ["선", "KeyL", "ㅣ"]]) {
       await pressed({ code, key });
       if (!(await toolIs(word))) fails.push(`${where}: 한글 자판 ${code.slice(3)}(${key})`);
+      await pressed({ code: "KeyV", key: "ㅍ" });
+      await pressed({ code, ...IME });
+      if (!(await toolIs(word))) fails.push(`${where}: 입력기 Process·229 ${code.slice(3)}`);
     }
     await pressed({ code: "Escape", key: "Escape" });
     if (!(await pressed({ code: "Slash", key: "?", shiftKey: true }))) fails.push(`${where}: ?`);
+    else if (!(await page.getByRole("dialog", { name: "단축키" }).count())) fails.push(`${where}: ? 도움말이 안 열림`);
     else await pressed({ code: "Slash", key: "?", shiftKey: true });
     await page.waitForTimeout(80);
     console.log(`  ..   ${where} 확인`);
@@ -1238,6 +1268,20 @@ async function trySlidesShortcuts(page) {
     else await pressed({ ...mod, code: "KeyZ", key: "z" });
     console.log("  ..   오른쪽 패널 고르기 상자 확인");
   }
+  // WebKit: 닫힌 탭·패널의 입력칸에 포커스가 남아 있어도(보이지 않음) 단축키는 먹어야 한다
+  await sweep("숨은 입력칸", async () => {
+    await page.evaluate(() => {
+      let i = document.getElementById("shot-hidden-input");
+      if (!i) {
+        i = document.createElement("input");
+        i.id = "shot-hidden-input";
+        document.body.append(i);
+      }
+      i.style.display = "";
+      i.focus();
+      i.style.display = "none";
+    });
+  });
   // 글 상자 편집 중이 아닐 때 '입력칸'에서는 도구 키가 글자로 들어가야 한다
   const chat = page.locator("textarea:visible").first();
   if (await chat.count()) {
@@ -1246,7 +1290,7 @@ async function trySlidesShortcuts(page) {
     if (await toolIs("사각형")) fails.push("채팅 입력칸에서 R이 도구를 바꿈");
   }
   if (fails.length) throw new Error(`단축키 실패 ${fails.length}개:\n  ${fails.join("\n  ")}`);
-  console.log("  OK   파일 탭·바깥 버튼·슬라이드 목록·레이어 목록·오른쪽 패널, 한글 자판에서 모든 단축키");
+  console.log("  OK   파일 탭·바깥 버튼·슬라이드 목록·캔버스·레이어 목록·오른쪽 패널·숨은 입력칸, 한글 자판·입력기에서 모든 단축키");
   await page.mouse.move(5, 5);
 }
 
