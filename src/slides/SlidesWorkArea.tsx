@@ -115,8 +115,13 @@ export function SlidesWorkArea() {
         prev.map((t) => {
           const i = cur.findIndex((c) => c.path === t.path);
           const s = i >= 0 ? stamps[i] : null;
-          if (s == null) return t;
-          const gone = s === "missing";
+          // 없어짐은 작업 폴더(고른 폴더)에도 없고 총괄 작업 복사본에도 없을 때만 띄운다.
+          // 총괄 쪽은 커밋된 파일만 보므로, 폴더에 있는 파일을 '없어짐'으로 잘못 띄우지 않게 한다.
+          const inFolder = list ? list.some((d) => d.name === t.path) : null;
+          const inLead = s == null ? null : s !== "missing";
+          if (inFolder === null && inLead === null) return t;
+          const gone = inFolder === true || inLead === true ? false : true;
+          if (s == null) return { ...t, gone };
           if (t.path === act) return { ...t, stamp: s, changed: false, gone };
           if (t.stamp === undefined) return { ...t, stamp: s, gone };
           return { ...t, changed: t.changed || s !== t.stamp, gone };
@@ -190,7 +195,9 @@ export function SlidesWorkArea() {
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-auto flex-col">
-      <div className="relative flex min-w-0 items-end gap-1 overflow-x-auto px-3 pt-2 max-[820px]:px-2" role="tablist" aria-label="열린 파일">
+      {/* '+'는 가로 스크롤 줄 밖에 둔다: 안에 있으면 열리는 메뉴가 잘려서 아무 반응 없어 보인다 */}
+      <div className="relative flex min-w-0 items-end gap-1 px-3 pt-2 max-[820px]:px-2">
+      <div className="flex min-w-0 flex-auto items-end gap-1 overflow-x-auto" role="tablist" aria-label="열린 파일">
         {tabs.map((t) => {
           const on = t.path === active;
           const dirty = on && busySave;
@@ -229,6 +236,7 @@ export function SlidesWorkArea() {
             </div>
           );
         })}
+      </div>
         <div className="relative shrink-0 pb-1">
           <button type="button" aria-expanded={menu} onClick={() => setMenu((v) => !v)} className="min-h-8 rounded-lg border-0 px-2.5 text-[15px] font-semibold" style={{ background: "var(--glass2)" }}>
             +
