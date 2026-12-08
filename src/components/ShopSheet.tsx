@@ -53,32 +53,52 @@ function RarityBadge({ tier }: { tier: string }) {
   return <span className={`rarity ${RARITY_CLASS[tier] ?? "rarity-base"}`}>{tier}</span>;
 }
 
+/** 소품 카드 (격자 한 칸): 그림 · 이름 · 설명 · [가격 + 사기/가짐/모자람] 한 줄. 세 상태가 한눈에 갈리게 테두리·흐림·글자색을 다르게 */
 function ItemCard({ e, owned, churu, busy, onBuy }: { e: ShopEntry; owned: boolean; churu: number; busy: boolean; onBuy: () => void }) {
   const short = !owned && churu < e.price;
+  const need = e.price - churu;
   return (
-    <li className="flex items-center gap-3 rounded-2xl p-3" style={{ border: "1px solid var(--line)" }}>
-      <ItemPicture e={e} />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <li
+      className="flex h-full flex-col items-center gap-2 rounded-2xl p-3 text-center"
+      style={{
+        background: owned ? "color-mix(in srgb, var(--work) 10%, transparent)" : "var(--tile)",
+        border: `1px solid ${owned ? "color-mix(in srgb, var(--work) 45%, transparent)" : "var(--line)"}`,
+      }}
+    >
+      <span style={short ? { opacity: 0.5, filter: "grayscale(0.6)" } : undefined}>
+        <ItemPicture e={e} />
+      </span>
+      <div className={`flex w-full min-w-0 flex-col gap-0.5 ${short ? "opacity-60" : ""}`}>
         <span className="truncate text-[13.5px] font-semibold">{e.name}</span>
-        <span className="truncate text-[11.5px] text-ink-2">{e.hint}</span>
-        <span className="font-mono text-[12px] text-ink-2">{owned ? "이미 가진 물건" : `${e.price.toLocaleString("ko-KR")} 츄르`}</span>
-        {short && <span className="text-[11.5px]" style={{ color: "var(--block)" }}>츄르가 {(e.price - churu).toLocaleString("ko-KR")}개 모자라요</span>}
-      </div>
-      {owned ? (
-        <span className="shrink-0 rounded-full px-3 py-1.5 text-[12.5px] font-medium text-ink-2" style={{ background: "var(--chip)" }}>
-          보유
+        <span className="truncate text-[11.5px] text-ink-2" title={e.hint}>
+          {e.hint}
         </span>
-      ) : (
-        <button
-          onClick={onBuy}
-          disabled={short || busy}
-          aria-label={`${e.name} 사기 (${e.price}츄르)`}
-          className="shrink-0 rounded-full px-3.5 py-1.5 text-[12.5px] font-semibold disabled:opacity-45"
-          style={{ background: "var(--navy)", color: "var(--me-fg)" }}
-        >
-          사기
-        </button>
-      )}
+      </div>
+      <div className="mt-auto flex w-full items-center justify-between gap-1.5">
+        <span className={`flex items-center gap-1 font-mono text-[12.5px] font-semibold ${owned || short ? "text-ink-2" : ""}`}>
+          <span aria-hidden="true">🐟</span>
+          {e.price.toLocaleString("ko-KR")}
+        </span>
+        {owned ? (
+          <span className="rounded-full px-2.5 py-1 text-[12px] font-semibold" style={{ background: "color-mix(in srgb, var(--work) 22%, transparent)", color: "var(--work-ink)" }}>
+            ✓ 가짐
+          </span>
+        ) : short ? (
+          <span className="rounded-full px-2 py-1 text-[11px] font-semibold" style={{ background: "var(--block-bg)", color: "var(--block-ink)" }}>
+            {need.toLocaleString("ko-KR")}개 더 필요
+          </span>
+        ) : (
+          <button
+            onClick={onBuy}
+            disabled={busy}
+            aria-label={`${e.name} 사기 (${e.price}츄르)`}
+            className="rounded-full px-3.5 py-1 text-[12.5px] font-semibold disabled:opacity-45"
+            style={{ background: "var(--navy)", color: "var(--me-fg)" }}
+          >
+            사기
+          </button>
+        )}
+      </div>
     </li>
   );
 }
@@ -252,17 +272,36 @@ export function ShopSheet() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 12, scale: 0.98 }}
             transition={spring}
-            className="relative flex max-h-[84vh] w-[480px] max-w-full flex-col gap-3 overflow-hidden rounded-2xl p-5"
+            className="relative flex max-h-[84vh] w-[520px] max-w-full flex-col gap-3 overflow-hidden rounded-2xl p-5 max-[480px]:p-4"
             style={{ background: "color-mix(in srgb, var(--bg2) 97%, transparent)", border: "1px solid var(--glass-border)", boxShadow: "var(--shadow)" }}
           >
-            <div className="flex items-center justify-between gap-3">
-              <div className="flex flex-col">
-                <span className="text-[16px] font-semibold">츄르 상점</span>
-                <span className="text-[12px] text-ink-2">고양이는 뽑기로, 휴게실·놀이방 물건은 상점에서 얻어요</span>
-              </div>
-              <span className="rounded-full px-3 py-1.5 font-mono text-[13px] font-semibold" style={{ background: "var(--chip)" }}>
-                츄르 {churu.toLocaleString("ko-KR")}개
+            <div className="flex flex-col gap-0.5">
+              <span className="text-[17px] font-semibold">츄르 상점</span>
+              <span className="text-[12px] text-ink-2">고양이는 뽑기로, 휴게실·놀이방 물건은 상점에서 얻어요</span>
+            </div>
+
+            {/* 내 츄르: 크게 */}
+            <div
+              className="flex items-center gap-3 rounded-2xl px-4 py-3"
+              style={{ background: "color-mix(in srgb, var(--amber) 16%, transparent)", border: "1px solid color-mix(in srgb, var(--amber) 35%, transparent)" }}
+            >
+              <span aria-hidden="true" className="flex size-11 shrink-0 items-center justify-center rounded-full text-[22px]" style={{ background: "var(--tile)" }}>
+                🐟
               </span>
+              <div className="flex min-w-0 flex-col">
+                <span className="text-[12px] font-medium text-ink-2">내 츄르</span>
+                <span className="font-mono text-[24px] leading-tight font-bold">
+                  {churu.toLocaleString("ko-KR")}
+                  <span className="ml-1 font-sans text-[14px] font-semibold">개</span>
+                </span>
+              </div>
+              <button
+                onClick={() => setTab("earn")}
+                className="ml-auto shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium"
+                style={{ background: "var(--tile)", border: "1px solid var(--line)" }}
+              >
+                더 받으려면?
+              </button>
             </div>
 
             <div role="tablist" aria-label="상점 목록" className="flex gap-2">
@@ -336,10 +375,6 @@ export function ShopSheet() {
                   </button>
                 </div>
 
-                <p aria-live="polite" className="m-0 min-h-[18px] text-[12px]" style={{ color: note?.ok ? "var(--work)" : "var(--block-ink)" }}>
-                  {note?.text ?? ""}
-                </p>
-
                 {/* 확률표 */}
                 {info && (
                   <div className="flex flex-col gap-1.5">
@@ -381,20 +416,19 @@ export function ShopSheet() {
             ) : tab === "earn" ? (
               <EarnGuide />
             ) : (
-              <>
-                <p aria-live="polite" className="m-0 min-h-[18px] text-[12px]" style={{ color: note?.ok ? "var(--work)" : "var(--block-ink)" }}>
-                  {note?.text ?? ""}
-                </p>
-                <ul className="m-0 flex list-none flex-col gap-2 overflow-y-auto p-0 pr-1">
-                  {list.map((e) => (
-                    <ItemCard key={e.id} e={e} owned={owned.includes(e.id)} churu={churu} busy={busy} onBuy={() => void buy(e)} />
-                  ))}
-                </ul>
-              </>
+              <ul aria-label="소품" className="m-0 grid min-h-0 list-none content-start grid-cols-3 gap-2 overflow-y-auto p-0 pr-1 max-[480px]:grid-cols-2">
+                {list.map((e) => (
+                  <ItemCard key={e.id} e={e} owned={owned.includes(e.id)} churu={churu} busy={busy} onBuy={() => void buy(e)} />
+                ))}
+              </ul>
             )}
 
-            <div className="flex justify-end">
-              <button onClick={close} className="min-h-9 rounded-full px-4 text-[12.5px] font-medium" style={{ border: "1px solid var(--line)" }}>
+            {/* 아래 줄: 사기·뽑기 결과 알림 + 닫기 (알림이 목록을 밀어내지 않게 여기 둔다) */}
+            <div className="flex items-center justify-between gap-3">
+              <p aria-live="polite" className="m-0 min-w-0 text-[12.5px] font-medium" style={{ color: note?.ok ? "var(--work-ink)" : "var(--block-ink)" }}>
+                {note?.text ?? ""}
+              </p>
+              <button onClick={close} className="min-h-9 shrink-0 rounded-full px-4 text-[12.5px] font-medium" style={{ border: "1px solid var(--line)" }}>
                 닫기
               </button>
             </div>
