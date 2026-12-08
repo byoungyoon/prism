@@ -1,9 +1,10 @@
 // 팀 탭의 '내가 시킨 일' 히스토리: 채팅에서 내가 한 요청 하나가 한 줄. 최신이 위, 날짜마다 구분선.
-// 같은 요청에서 나간 카드는 채팅 흐름(requestRounds)으로 묶고, 그 아래 맡긴 일도 함께 붙인다.
+// 같은 요청에서 나간 카드는 채팅의 작업 카드(workGroups)와 똑같이 묶고, 그 아래 맡긴 일도 함께 붙인다.
 // 최종 요약은 채팅에 올라온 보고에서 뽑는다 — 보고가 오면 여기에 저절로 쌓인다.
 // 채팅이 잘려 요청을 못 찾는 옛 카드는 기능(첫 카드) 단위로 묶어 아래에 이어 붙인다.
 import type { Agent, ChatMsg, Task } from "./api";
-import { requestRounds } from "./chatFlow.ts";
+import { workGroups } from "./chatFlow.ts";
+import { newCardTest } from "./newCard.ts";
 import { doneLine, features, stateOf } from "./featureBoard.ts";
 
 export type Status = "run" | "need" | "done";
@@ -77,13 +78,17 @@ export function requests(chat: ChatMsg[], tasks: Task[], agents: Who[]): Request
   // 나눠 받은 일은 그 일을 나눠 준 카드의 요청에 붙는다 (이어서 한 일은 새 요청이라 따로)
   const ownerOf = (t: Task) => climb(t, false);
 
-  const { cardsOf } = requestRounds(chat);
+  // 채팅의 작업 카드와 같은 묶음: 요청마다 그 요청에서 처음 나온 (그 뒤에 만든) 카드들
+  const { at: groupAt } = workGroups(chat, newCardTest(tasks));
   const claimed = new Map<string, number>(); // 맨 위 카드 id → 요청(내 메시지 id)
+  let me: ChatMsg | null = null;
   for (const m of chat) {
-    if (m.kind !== "me") continue;
-    for (const id of cardsOf.get(m.id) ?? []) {
+    if (m.kind === "me") me = m;
+    const g = groupAt.get(m.id);
+    if (!g || !me) continue;
+    for (const id of g.cards) {
       const t = byId.get(id);
-      if (t && !claimed.has(ownerOf(t).id)) claimed.set(ownerOf(t).id, m.id);
+      if (t && !claimed.has(ownerOf(t).id)) claimed.set(ownerOf(t).id, me.id);
     }
   }
   const cardsBy = new Map<number, Task[]>();
