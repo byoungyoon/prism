@@ -78,10 +78,12 @@ const SCREENS = {
   "shop-roll": "뽑기 연출 중: 상자가 흔들리는 순간 (-s gacha --wait 300)",
   "shop-new": "뽑기 결과: 새 고양이 (-s gacha --wait 2600)",
   "shop-dup": "뽑기 결과: 이미 가진 고양이 (-s gacha-dup --wait 2600)",
-  "shop-earn": "상점 '츄르 받는 법' 탭",
+  "shop-earn": "상점에서 '더 받으려면?'을 눌러 뜬 츄르 받는 법 말풍선",
+  "shop-items": "상점 소품 탭: 물건 카드 격자 (-s gacha-poor: 츄르 120·소품 없음, -s demo: 전부 보유)",
   reward: "츄르를 받은 순간: 잔액 옆에 '+N 출석' 표시",
   gift: "업데이트 보상을 받은 순간: 잔액 옆 '+250 업데이트 보상'과 안내 문구",
   arrange: "꾸민 휴게실: 소품 몇 개를 마우스로 끌어다 옮긴 모습",
+  lounge: "휴게실을 화면 가운데로 내려 본 모습 (산 소품이 놓인 자리 확인; -s demo: 전부 보유)",
   lift: "휴게실: 쉬던 고양이를 들어 올린 모습 (잡고 있는 상태)",
   grab: "고양이 잡기 검사: 책상·휴게실·걸어가는 고양이를 하나씩 눌러 끌어 보고, 휴게실·놀이방 사이에 놓아 보고 결과를 출력 (실패하면 오류로 끝남; -s multi)",
   "coat-menu": "휴게실 고양이를 우클릭해 털색 메뉴를 띄운 모습",
@@ -1050,6 +1052,12 @@ async function openScreen(page, screen, o, data) {
     }
   }
   if (screen.startsWith("install-")) await page.getByRole("alertdialog").waitFor({ timeout: 15000 });
+  if (screen === "lounge") {
+    if (narrow) await phoneTab("사무실").click();
+    await page.locator(".of-lounge [data-piece]").first().waitFor({ timeout: 15000 }).catch(() => {});
+    await page.locator(".of-lounge").first().evaluate((el) => el.scrollIntoView({ block: "center" }));
+    await page.waitForTimeout(800);
+  }
   if (screen === "arrange" || screen === "lift") {
     if (narrow) await phoneTab("사무실").click();
     await page.locator(".of-lounge [data-piece]").first().waitFor({ timeout: 15000 }).catch(() => {});
@@ -1076,7 +1084,8 @@ async function openScreen(page, screen, o, data) {
   if (screen.startsWith("shop")) {
     await page.getByRole("button", { name: /츄르 상점/ }).click();
     // 뽑기 연출: 버튼을 누른 뒤 --wait 만큼 기다렸다 찍는다 (흔들리는 중은 짧게, 결과는 연출이 끝난 뒤)
-    if (screen === "shop-earn") await page.getByRole("tab", { name: "츄르 받는 법" }).click();
+    if (screen === "shop-earn") await page.getByRole("button", { name: "더 받으려면?" }).click();
+    if (screen === "shop-items") await page.getByRole("tab", { name: "소품" }).click();
     if (["shop-roll", "shop-new", "shop-dup"].includes(screen)) await page.getByRole("button", { name: /고양이 뽑기/ }).click();
   }
   if (screen === "reward") await page.evaluate(() => window.__app.getState().showReward({ kind: "attend", amount: 80, streak: 7 }));

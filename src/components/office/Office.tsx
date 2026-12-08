@@ -968,6 +968,12 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
               {has("캣타워") && <span className="of-tower px-tower" data-spot data-piece="캣타워" style={pieceAt("캣타워")} />}
               {has("화분") && <span className="of-plant of-plant-1 px-plant" data-block data-piece="화분 1" style={pieceAt("화분 1")} />}
               {has("화분") && <span className="of-plant of-plant-2 px-plant" data-block data-piece="화분 2" style={pieceAt("화분 2")} />}
+              {has("창문 해먹") && <span className="of-windowham px-windowham" data-spot data-on data-piece="창문 해먹" style={pieceAt("창문 해먹")} />}
+              {has("츄르 자판기") && <span className="of-vending px-vending" data-spot data-piece="츄르 자판기" style={pieceAt("츄르 자판기")} />}
+              {has("캣 스텝 선반") && <span className="of-stepshelf px-stepshelf" data-block data-piece="캣 스텝 선반" style={pieceAt("캣 스텝 선반")} />}
+              {has("담요 바구니") && <span className="of-basket px-basket" data-spot data-on data-piece="담요 바구니" style={pieceAt("담요 바구니")} />}
+              {has("어항") && <span className="of-fishtank px-fishtank" data-spot data-piece="어항" style={pieceAt("어항")} />}
+              {has("장난감 쥐") && <span className="of-toymouse px-toymouse" data-piece="장난감 쥐" style={pieceAt("장난감 쥐")} />}
             </div>
             {/* the wall between the two rooms, with an arched doorway the cats walk through */}
             <div className="of-divider" aria-hidden="true">

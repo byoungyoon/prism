@@ -421,7 +421,13 @@
 .of-lounge > .of-catbox,
 .of-lounge > .of-scratcher,
 .of-lounge > .of-yarn,
-.of-lounge > .of-bowls {
+.of-lounge > .of-bowls,
+.of-lounge > .of-windowham,
+.of-lounge > .of-vending,
+.of-lounge > .of-stepshelf,
+.of-lounge > .of-basket,
+.of-lounge > .of-fishtank,
+.of-lounge > .of-toymouse {
   position: absolute;
 }
 /* the rug in the middle of the lounge, however tall it grows */

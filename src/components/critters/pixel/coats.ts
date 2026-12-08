@@ -1,5 +1,6 @@
-// Twelve coats for the pixel cat: white, grey, cream, ginger, grey-and-white, silver tabby, black,
-// calico, brown tabby, siamese, pale pink, tuxedo. A coat colours the letters of art.ts; stripes
+// Eighteen coats for the pixel cat: white, grey, cream, ginger, grey-and-white, silver tabby, black,
+// calico, brown tabby, siamese, pale pink, tuxedo, then ginger-and-white, cow (black patches on white),
+// russian blue, tortoiseshell, bengal, ragdoll. New coats go at the end so earlier picks keep their place. A coat colours the letters of art.ts; stripes
 // and patches are worked out from where a dot is.
 
 export interface Coat {
@@ -41,6 +42,12 @@ export const COATS: Coat[] = [
   { id: "siamese", word: "샴", line: "#3e2f2a", top: "#efe5d6", side: "#f5ede1", chest: "#f8f2e9", ear: "#5e4639", paw: "#6b5246", tail: "#5e4639", eye: "#4f86c6", nose: "#3e2f2a", point: "#6b5246" },
   { id: "pink", word: "분홍빛 흰색", line: "#4a3a3c", top: "#f5e1e2", side: "#f9eaeb", chest: "#fdf4f4", ear: "#efa9b4", paw: "#fdf4f4", tail: "#efd5d7", eye: "#6b93c2", nose: "#ec9aa8" },
   { id: "tuxedo", word: "턱시도", line: "#141215", top: "#262428", side: "#2e2c31", chest: "#ffffff", ear: "#6e555b", paw: "#ffffff", tail: "#262428", eye: "#e0b44a", nose: "#e9a1ab" },
+  { id: "gingerwhite", word: "치즈·흰색", line: "#5a3523", top: "#e2874e", side: "#ffffff", chest: "#ffffff", ear: "#f0a491", paw: "#ffffff", tail: "#d97b42", eye: "#5b7e43", nose: "#eaa0aa", stripe: "#c86c35" },
+  { id: "cow", word: "젖소", line: "#141215", top: "#ffffff", side: "#ffffff", chest: "#ffffff", ear: "#efb1b7", paw: "#ffffff", tail: "#2b292d", eye: "#6b8f4d", nose: "#eaa0aa", patch: ["#2b292d", "#2b292d"] },
+  { id: "russian", word: "러시안 블루", line: "#2f3540", top: "#7f8ea3", side: "#8b9aae", chest: "#9aa8bb", ear: "#b8a3b4", paw: "#8b9aae", tail: "#74839a", eye: "#4fae6a", nose: "#7c6f82" },
+  { id: "tortie", word: "카오스", line: "#1e1a1a", top: "#3a2f2b", side: "#46382f", chest: "#5a463a", ear: "#7a5a55", paw: "#46382f", tail: "#3a2f2b", eye: "#d9a441", nose: "#6e4b46", patch: ["#c4703a", "#8a5232"] },
+  { id: "bengal", word: "벵갈", line: "#4a3020", top: "#d9a55c", side: "#e2b36e", chest: "#f2dcb3", ear: "#e3a08c", paw: "#ecc98f", tail: "#cf9a50", eye: "#6f9a3e", nose: "#c97a68", stripe: "#6b4426" },
+  { id: "ragdoll", word: "랙돌", line: "#3f3434", top: "#f4efe8", side: "#faf6f0", chest: "#ffffff", ear: "#a89585", paw: "#ffffff", tail: "#a89585", eye: "#4c7fd0", nose: "#d9a0a8", point: "#b3a190" },
 ];
 
 /** the coats a team can show: only the ones bought in the shop (white is free) */
@@ -94,13 +101,19 @@ export const TEMPER: Record<string, Temper> = {
   siamese: "wild",
   pink: "docile",
   tuxedo: "wild",
+  gingerwhite: "docile",
+  cow: "wild",
+  russian: "docile",
+  tortie: "wild",
+  bengal: "wild",
+  ragdoll: "docile",
 };
 /** 성격과 반대로 행동할 확률 */
 export const TEMPER_FLIP = 0.2;
 export const temperOf = (coat: Coat): Temper => TEMPER[coat.id] ?? "docile";
 
 /** 코트 색과 어울리는 한국어 고양이 이름 (COATS와 같은 순서) */
-const CAT_NAMES = ["두부", "안개", "모모", "치즈", "보리", "은비", "까망이", "나비", "호두", "라떼", "솜이", "턱시"];
+const CAT_NAMES = ["두부", "안개", "모모", "치즈", "보리", "은비", "까망이", "나비", "호두", "라떼", "솜이", "턱시", "단호박", "얼룩이", "블루", "카오", "표범", "구름"];
 
 /** 사용자가 지어 준 고양이 이름 (Prefs.catNames, 키는 coatKey) */
 let NAMED: Record<string, string> = {};

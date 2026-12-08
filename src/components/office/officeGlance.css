@@ -311,6 +311,34 @@
   left: calc(50% + var(--u) * 30);
 }
 
+/* T-238 새 소품도 비어 있던 정해진 자리에: 창문 해먹은 오른쪽 벽 책장 아래, 츄르 자판기는 왼쪽 화분과
+   소파 사이, 캣 스텝 선반은 오른쪽 벽 스크래처 아래, 담요 바구니는 왼쪽 숨숨집 아래, 어항은 아래 가운데,
+   장난감 쥐는 러그 오른쪽 털실 아래 (손으로 옮기면 그 자리를 지킨다) */
+.of-lounge > .of-windowham {
+  top: calc(var(--u) * 39);
+  right: calc(var(--u) * 4);
+}
+.of-lounge > .of-vending {
+  top: calc(var(--u) * 28);
+  left: calc(var(--u) * 22);
+}
+.of-lounge > .of-stepshelf {
+  top: 58%;
+  right: calc(var(--u) * 4);
+}
+.of-lounge > .of-basket {
+  top: 62%;
+  left: calc(var(--u) * 5);
+}
+.of-lounge > .of-fishtank {
+  bottom: calc(var(--u) * 14);
+  left: calc(50% + var(--u) * 10);
+}
+.of-lounge > .of-toymouse {
+  top: 70%;
+  left: calc(50% + var(--u) * 26);
+}
+
 /* 휴게실·놀이방도 둥글게 */
 .of-lounge,
 .of-playroom {

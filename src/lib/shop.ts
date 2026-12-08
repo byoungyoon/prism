@@ -27,7 +27,7 @@ export interface ShopEntry {
   hint: string;
 }
 
-/** 휴게실·놀이방 소품 (20~150 범위). 이름이 id가 된다: item:<이름> */
+/** 휴게실·놀이방 소품 (20~200 범위). 이름이 id가 된다: item:<이름> */
 const ITEMS: { name: string; price: number; hint: string }[] = [
   { name: "소파", price: 150, hint: "고양이들이 눕는 큰 소파" },
   { name: "책장", price: 100, hint: "휴게실 벽 책장" },
@@ -47,6 +47,13 @@ const ITEMS: { name: string; price: number; hint: string }[] = [
   { name: "캣휠", price: 130, hint: "놀이방에서 달리는 바퀴" },
   { name: "캣 터널", price: 90, hint: "놀이방에서 들락거리는 터널" },
   { name: "장난감 상자", price: 40, hint: "놀이방에 두는 장난감 통" },
+  // 휴게실 소품 (T-238): 30~200 사이로 고르게
+  { name: "장난감 쥐", price: 30, hint: "바닥을 구르는 태엽 쥐" },
+  { name: "담요 바구니", price: 60, hint: "폭신한 담요를 깐 바구니" },
+  { name: "캣 스텝 선반", price: 100, hint: "벽을 타고 오르는 계단 선반" },
+  { name: "창문 해먹", price: 130, hint: "창문에 붙여 다는 해먹" },
+  { name: "어항", price: 170, hint: "물고기가 헤엄치는 어항" },
+  { name: "츄르 자판기", price: 200, hint: "츄르가 나오는 작은 자판기" },
 ];
 
 /** 상점에 나오는 소품 전부 */

@@ -800,6 +800,133 @@ const ball: Sprite = {
   },
 };
 
+// ── T-238: six more lounge pieces from the shop ──
+
+/** a wind-up toy mouse on the floor */
+const toymouse: Sprite = {
+  w: 11,
+  h: 6,
+  solid: true,
+  draw: (d) =>
+    d.art(0, 0, ["...g..pp...", ".....mmmm..", "...mmmmmem.", "t.mmmmmmmmn", ".tmmmmmmmm.", "..dddddddd."], {
+      g: "gold",
+      p: "pink",
+      m: "mouse",
+      e: "line",
+      n: "pinkDk",
+      t: "pinkDk",
+      d: "mouseDk",
+    }),
+};
+
+/** a woven basket with a soft blanket heaped in it */
+const basket: Sprite = {
+  w: 22,
+  h: 12,
+  solid: true,
+  draw: (d) => {
+    d.ellipse(11, 3.5, 10, 3.5, "pink");
+    d.rect(5, 1, 6, 1, "yarnHi");
+    d.box(0, 4, 22, 8, "rope");
+    d.rect(1, 4, 20, 1, "woodHi");
+    for (let x = 2; x < 21; x += 3) d.rect(x, 6, 1, 5, "ropeDk");
+    d.rect(1, 8, 20, 1, "ropeDk");
+    // the blanket's corner hanging over the edge
+    d.rect(15, 4, 4, 5, "pink");
+    d.rect(16, 6, 2, 1, "paper");
+  },
+};
+
+/** three steps of shelf up the wall, a cushion on the top one */
+const stepshelf: Sprite = {
+  w: 24,
+  h: 24,
+  solid: true,
+  draw: (d) => {
+    for (const [x, y] of [
+      [0, 19],
+      [7, 11],
+      [14, 3],
+    ]) {
+      d.rect(x, y, 10, 2, "wood");
+      d.rect(x, y + 2, 10, 1, "woodDk");
+      d.rect(x + 2, y + 3, 1, 2, "woodDk2");
+      d.rect(x + 7, y + 3, 1, 2, "woodDk2");
+    }
+    d.box(15, 1, 8, 2, "mint");
+    d.rect(6, 13, 1, 4, "line");
+    d.ellipse(6.5, 18, 1.6, 1.6, "gold");
+  },
+};
+
+/** a hammock hung from a window by its suction cups */
+const windowham: Sprite = {
+  w: 22,
+  h: 16,
+  solid: true,
+  draw: (d) => {
+    d.rect(0, 0, 22, 11, "paper");
+    d.rect(1, 1, 20, 9, "sky");
+    d.rect(10, 1, 2, 9, "paper");
+    d.rect(3, 3, 4, 1, "cloud");
+    d.rect(14, 5, 4, 1, "cloud");
+    d.px(2, 9, "skyHi");
+    d.px(19, 9, "skyHi");
+    d.art(2, 10, ["r................r", ".r..............r.", "..sssssssssssssss.", "...sssssssssssss..", "....ttttttttttt...", "......ttttttt....."], {
+      r: "ropeDk",
+      s: "sofa",
+      t: "sofaDk",
+    });
+  },
+};
+
+/** a fish tank on a low wooden stand */
+const fishtank: Sprite = {
+  w: 18,
+  h: 18,
+  solid: true,
+  draw: (d) => {
+    d.rect(0, 15, 18, 3, "wood");
+    d.rect(0, 17, 18, 1, "woodDk");
+    d.rect(1, 1, 16, 14, "water");
+    d.rect(1, 1, 16, 1, "metal");
+    d.rect(2, 3, 14, 1, "skyHi");
+    d.rect(2, 12, 14, 3, "cardboardHi");
+    d.rect(3, 8, 1, 4, "leaf");
+    d.rect(4, 9, 1, 3, "leafDk");
+    d.rect(14, 7, 1, 5, "leaf");
+    d.art(6, 5, ["fff.f", "fffff", ".....", ".....", "....rrr.r", "....rrrrr"], { f: "fish", r: "red" });
+    d.px(7, 5, "line");
+    d.px(11, 9, "line");
+    d.px(9, 3, "cloud");
+    d.px(10, 2, "cloud");
+  },
+};
+
+/** a little red machine full of churu */
+const vending: Sprite = {
+  w: 15,
+  h: 24,
+  solid: true,
+  draw: (d) => {
+    d.box(0, 0, 15, 24, "red");
+    d.rect(1, 1, 13, 3, "paper");
+    d.rect(3, 2, 2, 1, "red");
+    d.rect(7, 2, 5, 1, "redDk");
+    d.rect(1, 5, 9, 12, "sky");
+    for (const y of [6, 11])
+      ["gold", "mint", "pink"].forEach((c, i) => {
+        d.rect(2 + i * 3, y, 2, 4, c);
+        d.rect(2 + i * 3, y, 2, 1, "paperDk");
+      });
+    for (const y of [6, 9, 12]) d.rect(11, y, 3, 2, "paper");
+    d.px(12, 15, "line");
+    d.rect(1, 18, 13, 4, "redDk");
+    d.rect(3, 19, 9, 2, "line");
+    d.rect(5, 20, 2, 1, "gold");
+  },
+};
+
 export const SPRITES: Record<string, Sprite> = {
   desk: desk(42, false),
   "desk-lead": desk(56, true),
@@ -846,6 +973,12 @@ export const SPRITES: Record<string, Sprite> = {
   loungerug,
   playmat,
   arch,
+  toymouse,
+  basket,
+  stepshelf,
+  windowham,
+  fishtank,
+  vending,
 };
 
 // ── colours ───────────────────────────────────────────────
@@ -945,6 +1078,9 @@ const LIGHT: Pal = {
   kibble: "#c98e5e",
   water: "#a9d6ee",
   shade: "#fbe3a6",
+  mouse: "#c9c5cc",
+  mouseDk: "#a7a2ab",
+  fish: "#f6a85e",
 };
 
 const DARK: Pal = {
@@ -1043,6 +1179,9 @@ const DARK: Pal = {
   kibble: "#8f6540",
   water: "#6a95b3",
   shade: "#d9b868",
+  mouse: "#8b8790",
+  mouseDk: "#6f6b74",
+  fish: "#c78244",
 };
 
 // ── drawing ───────────────────────────────────────────────

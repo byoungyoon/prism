@@ -1,4 +1,4 @@
-// 상점: 고양이 탭은 츄르로 '뽑기'(확률표·보유 목록·뽑기 연출), 소품 탭은 물건마다 그림·이름·가격과 [사기]/[보유], 받는 법 탭은 안내.
+// 상점: 고양이 탭은 츄르로 '뽑기'(확률표·보유 목록·뽑기 연출), 소품 탭은 물건마다 그림·이름·가격과 [사기]/[보유]. 츄르 받는 법은 '더 받으려면?' 말풍선으로만.
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useApp } from "../store";
@@ -132,21 +132,42 @@ const WAYS = [
   },
 ];
 
-function EarnGuide() {
+/** '더 받으려면?' 버튼 아래에 뜨는 작은 말풍선: 츄르 받는 법 (따로 탭은 없다) */
+function EarnPopover({ onClose }: { onClose: () => void }) {
   return (
-    <ul aria-label="츄르 받는 법" className="m-0 flex min-h-0 list-none flex-col gap-2 overflow-y-auto p-0 pr-1">
-      {WAYS.map((w) => (
-        <li key={w.title} className="flex items-start gap-3 rounded-2xl p-3" style={{ border: "1px solid var(--line)" }}>
-          <span aria-hidden="true" className="flex size-10 shrink-0 items-center justify-center rounded-[12px] text-[18px]" style={{ background: "var(--chip)" }}>
-            {w.icon}
-          </span>
-          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-            <span className="text-[13.5px] font-semibold">{w.title}</span>
-            <span className="text-[12px] leading-relaxed text-ink-2">{w.text}</span>
-          </div>
-        </li>
-      ))}
-    </ul>
+    <motion.div
+      id="earn-pop"
+      role="dialog"
+      aria-label="츄르 받는 법"
+      initial={{ opacity: 0, y: -4, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, y: -4, scale: 0.97 }}
+      transition={{ duration: 0.14 }}
+      className="absolute top-[calc(100%+8px)] right-0 z-20 w-[340px] max-w-[calc(100vw-48px)] rounded-2xl p-3"
+      style={{ background: "var(--bg2)", border: "1px solid var(--line)", boxShadow: "var(--shadow)", transformOrigin: "top right" }}
+    >
+      {/* 말풍선 꼬리 */}
+      <span aria-hidden="true" className="absolute -top-[6px] right-8 size-3 rotate-45" style={{ background: "var(--bg2)", borderLeft: "1px solid var(--line)", borderTop: "1px solid var(--line)" }} />
+      <div className="mb-1.5 flex items-center justify-between">
+        <span className="text-[12.5px] font-semibold">츄르 받는 법</span>
+        <button onClick={onClose} aria-label="닫기" className="rounded-full px-1.5 text-[13px] leading-none text-ink-2">
+          ✕
+        </button>
+      </div>
+      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+        {WAYS.map((w) => (
+          <li key={w.title} className="flex items-start gap-2">
+            <span aria-hidden="true" className="w-5 shrink-0 text-center text-[14px] leading-[1.45]">
+              {w.icon}
+            </span>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="text-[12px] font-semibold">{w.title}</span>
+              <span className="text-[11.5px] leading-snug text-ink-2">{w.text}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </motion.div>
   );
 }
 
@@ -162,7 +183,10 @@ export function ShopSheet() {
   const startGacha = useApp((s) => s.startGacha);
   const releaseGacha = useApp((s) => s.releaseGacha);
   const reduce = useReducedMotion();
-  const [tab, setTab] = useState<"cat" | "item" | "earn">("cat");
+  const [tab, setTab] = useState<"cat" | "item">("cat");
+  /** '더 받으려면?' 말풍선이 열려 있는지 */
+  const [earnOpen, setEarnOpen] = useState(false);
+  const earnRef = useRef<HTMLDivElement>(null);
   const [note, setNote] = useState<{ text: string; ok: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
   const [info, setInfo] = useState<GachaInfo | null>(null);
@@ -202,6 +226,29 @@ export function ShopSheet() {
   }, [open]);
 
   useEffect(() => () => clearTimers(), []);
+
+  // 말풍선: 바깥을 누르거나 Esc면 닫는다 (Esc는 상점보다 말풍선을 먼저 닫는다)
+  useEffect(() => {
+    if (!earnOpen) return;
+    const down = (ev: PointerEvent) => {
+      if (!earnRef.current?.contains(ev.target as Node)) setEarnOpen(false);
+    };
+    const esc = (ev: KeyboardEvent) => {
+      if (ev.key !== "Escape") return;
+      ev.stopPropagation();
+      setEarnOpen(false);
+    };
+    window.addEventListener("pointerdown", down);
+    window.addEventListener("keydown", esc, true);
+    return () => {
+      window.removeEventListener("pointerdown", down);
+      window.removeEventListener("keydown", esc, true);
+    };
+  }, [earnOpen]);
+
+  useEffect(() => {
+    if (!open) setEarnOpen(false);
+  }, [open]);
 
   const buy = async (e: ShopEntry) => {
     setBusy(true);
@@ -295,13 +342,18 @@ export function ShopSheet() {
                   <span className="ml-1 font-sans text-[14px] font-semibold">개</span>
                 </span>
               </div>
-              <button
-                onClick={() => setTab("earn")}
-                className="ml-auto shrink-0 rounded-full px-3 py-1.5 text-[12px] font-medium"
-                style={{ background: "var(--tile)", border: "1px solid var(--line)" }}
-              >
-                더 받으려면?
-              </button>
+              <div ref={earnRef} className="relative ml-auto shrink-0">
+                <button
+                  onClick={() => setEarnOpen((v) => !v)}
+                  aria-expanded={earnOpen}
+                  aria-controls="earn-pop"
+                  className="rounded-full px-3 py-1.5 text-[12px] font-medium"
+                  style={{ background: "var(--tile)", border: "1px solid var(--line)" }}
+                >
+                  더 받으려면?
+                </button>
+                <AnimatePresence>{earnOpen && <EarnPopover onClose={() => setEarnOpen(false)} />}</AnimatePresence>
+              </div>
             </div>
 
             <div role="tablist" aria-label="상점 목록" className="flex gap-2">
@@ -309,7 +361,6 @@ export function ShopSheet() {
                 [
                   ["cat", "고양이"],
                   ["item", "소품"],
-                  ["earn", "츄르 받는 법"],
                 ] as const
               ).map(([k, label]) => (
                 <button
@@ -413,8 +464,6 @@ export function ShopSheet() {
                   </ul>
                 </div>
               </div>
-            ) : tab === "earn" ? (
-              <EarnGuide />
             ) : (
               <ul aria-label="소품" className="m-0 grid min-h-0 list-none content-start grid-cols-3 gap-2 overflow-y-auto p-0 pr-1 max-[480px]:grid-cols-2">
                 {list.map((e) => (
