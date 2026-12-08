@@ -13,6 +13,11 @@ import { currentCard, isBroken, liveCrew, loungeOnlyCrew, waitingWord } from "..
 import { pickLine } from "./chatter";
 import { ensurePixelOffice } from "./pixelOffice";
 import { Playroom } from "./Playroom";
+import { DeskTag, deskLine, type TagMood } from "./DeskTag";
+import { WaitStrip } from "./WaitStrip";
+import { rowCols } from "./deskRows";
+import "./office.css";
+import "./officeGlance.css";
 import { actsFor, dropRoom, emptyPlay, leavePlay, passageRoute, placeInPlay, SCRIPTS, tickPlay, type Passage, type PlayState, type PlayStep, type RoomName } from "./playRules";
 import { CritterLayer, critterState, useReducedMotion, type PlacedCritter } from "../critters";
 import type { Pose } from "../critters/state";
@@ -159,10 +164,13 @@ function stopGesture(g: { pid: number; move: (e: PointerEvent) => void; up: (e: 
   window.removeEventListener("pointercancel", g.up);
 }
 
-function Desk({ m, onOpen }: { m: Member; onOpen: () => void }) {
+function Desk({ m, onOpen, asking }: { m: Member; onOpen: () => void; asking: boolean }) {
   const role = m.agent.role;
+  const stopped = broken(m);
+  const line = deskLine(m.agent, m.team, m.task, asking, stopped);
+  const mood: TagMood = stopped ? "stop" : asking || m.agent.status === "block" ? "ask" : m.agent.status === "work" ? "work" : "calm";
   return (
-    <button className={`of-desk of-desk-${role}`} onClick={onOpen} title={`${catName(m.agent)} · ${ROLE_WORD[role]} 작업 화면`} aria-label={`${catName(m.agent)} 책상 (${ROLE_WORD[role]})`}>
+    <button className={`of-desk of-desk-${role} of-desk-${mood}`} onClick={onOpen} title={`${catName(m.agent)} · ${line} — 눌러서 이 일의 대화 보기`} aria-label={`${catName(m.agent)} (${ROLE_WORD[role]}) · ${line}. 눌러서 작업 화면 열기`}>
       <span className={`of-chair ${role === "lead" ? "px-chair-lead" : "px-chair"}`} />
       <span className="of-seat" data-seat={m.key} />
       <span className={`of-desk-top ${role === "lead" ? "px-desk-lead" : "px-desk"}`}>
@@ -186,7 +194,7 @@ function Desk({ m, onOpen }: { m: Member; onOpen: () => void }) {
         <span className="of-keyboard px-keyboard" />
         <span className="of-mug px-mug" />
       </span>
-      <span className="of-plate">{catName(m.agent)}</span>
+      <DeskTag agent={m.agent} team={m.team} task={m.task} mood={mood} line={line} />
     </button>
   );
 }
@@ -671,7 +679,7 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
       flag: mine || asks[m.key]?.length ? undefined : flags[m.key]?.text,
       // a rebel wriggles in the hand
       struggle: !!mine && !mine.compliant,
-      say: asks[m.key]?.length ? "" : mine ? (mine.compliant ? "" : "하악!") : broken(m) ? "멈췄어요" : waitingWord(m.agent, m.team) ? waitingWord(m.agent, m.team)! : (md?.say ?? chatter[m.key] ?? (!m.reported && m.agent.status !== "block" && fun?.say ? fun.say : m.agent.status === "block" ? "질문이 있어요" : m.reported ? `보고함${m.task ? ` · ${m.task.id}` : ""}` : "")),
+      say: asks[m.key]?.length ? "" : mine ? (mine.compliant ? "" : "하악!") : broken(m) ? "멈췄어요" : !desk && waitingWord(m.agent, m.team) ? waitingWord(m.agent, m.team)! : (md?.say ?? chatter[m.key] ?? (!m.reported && m.agent.status !== "block" && fun?.say ? fun.say : m.agent.status === "block" ? "질문이 있어요" : m.reported ? `보고함${m.task ? ` · ${m.task.id}` : ""}` : "")),
     });
   }
 
@@ -912,6 +920,7 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
   return (
     <div className="of-room" aria-label="사무실: 팀원들이 일하는 모습" onPointerDown={onRoomDown} onClickCapture={onRoomClick}>
       <div ref={content} className="of-content">
+        <WaitStrip shown={shown} working={deskMembers.filter((m) => m.agent.status === "work").length} resting={waitingAll.length} />
         <div className="of-wall" aria-hidden="true">
           <span className="of-window px-window" />
           <span className="of-window px-window" />
@@ -927,9 +936,9 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
                 {(["lead", "mgr", "worker"] as const).map((role) => {
                   const row = desks.filter((m) => m.agent.role === role);
                   return row.length ? (
-                    <div key={role} className={`of-row of-row-${role}`}>
+                    <div key={role} className={`of-row of-row-${role}${role !== "lead" && row.some((m) => asks[m.key]?.length) ? " of-row-ask" : ""}`} style={{ "--cols": rowCols(row.length) } as CSSProperties}>
                       {row.map((m) => (
-                        <Desk key={m.key} m={m} onOpen={() => openIn(m.project.id, { name: "agent", id: m.agent.id })} />
+                        <Desk key={m.key} m={m} asking={!!asks[m.key]?.length} onOpen={() => openIn(m.project.id, { name: "agent", id: m.agent.id })} />
                       ))}
                     </div>
                   ) : null;
@@ -959,6 +968,12 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
               {has("캣타워") && <span className="of-tower px-tower" data-spot data-piece="캣타워" style={pieceAt("캣타워")} />}
               {has("화분") && <span className="of-plant of-plant-1 px-plant" data-block data-piece="화분 1" style={pieceAt("화분 1")} />}
               {has("화분") && <span className="of-plant of-plant-2 px-plant" data-block data-piece="화분 2" style={pieceAt("화분 2")} />}
+              {has("창문 해먹") && <span className="of-windowham px-windowham" data-spot data-on data-piece="창문 해먹" style={pieceAt("창문 해먹")} />}
+              {has("츄르 자판기") && <span className="of-vending px-vending" data-spot data-piece="츄르 자판기" style={pieceAt("츄르 자판기")} />}
+              {has("캣 스텝 선반") && <span className="of-stepshelf px-stepshelf" data-block data-piece="캣 스텝 선반" style={pieceAt("캣 스텝 선반")} />}
+              {has("담요 바구니") && <span className="of-basket px-basket" data-spot data-on data-piece="담요 바구니" style={pieceAt("담요 바구니")} />}
+              {has("어항") && <span className="of-fishtank px-fishtank" data-spot data-piece="어항" style={pieceAt("어항")} />}
+              {has("장난감 쥐") && <span className="of-toymouse px-toymouse" data-piece="장난감 쥐" style={pieceAt("장난감 쥐")} />}
             </div>
             {/* the wall between the two rooms, with an arched doorway the cats walk through */}
             <div className="of-divider" aria-hidden="true">

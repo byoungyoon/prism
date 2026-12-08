@@ -10,6 +10,7 @@ mod fonts;
 mod install;
 mod launch;
 mod lead_watch;
+mod live_deck;
 mod login_code;
 mod folders;
 mod perms;
@@ -214,6 +215,7 @@ pub fn run() {
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
             let handle = app.handle().clone();
+            live_deck::init(handle.clone());
             let pty: pty::Pty = Arc::new(pty::PtyManager::default());
             app.manage(pty.clone());
             app.manage(projects::Projects::load(&handle));
@@ -403,6 +405,7 @@ pub fn run() {
             team::deck_draft_load,
             team::deck_draft_clear,
             team::lead_file_watch,
+            live_deck::deck_live_read,
             team::lead_file_unwatch,
             team::agent_message,
             team::agent_set_model,

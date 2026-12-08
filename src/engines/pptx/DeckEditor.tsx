@@ -22,7 +22,9 @@ import { setTextFormat } from "./textFormat";
 import { TableInsert } from "./TableInsert";
 import { applyFormat, readFormat, type PaintFormat } from "./formatPainter";
 import { slidesHistoryItems } from "../../slides/versions";
-import { ConsistencyPanel } from "../../deckai/ConsistencyPanel";
+import { ConsistencyPanel, type ConsistencyPanelProps } from "../../deckai/ConsistencyPanel";
+import { autoMatch } from "../../deckai/autoMatch";
+import { MoreTools } from "./MoreTools";
 
 export interface DeckEditorProps {
   deck: Deck;
@@ -55,6 +57,8 @@ export interface DeckEditorProps {
   savePdf?: (bytes: Uint8Array, name: string) => Promise<void>;
   /** a PDF could not be made or written */
   onError?: (message: string) => void;
+  /** go to this slide (each new `seq`): the view follows the AI while it works */
+  follow?: { slide: number; seq: number };
 }
 
 /** the browser's own download, for when no saver is given */
@@ -119,7 +123,7 @@ function isField(t: EventTarget | null, key = "", mod = false): boolean {
   return false;
 }
 
-export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners, onPolishSend }: DeckEditorProps) {
+export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode, onHistoryKey, toolbar, fileItems = [], fileHistory, flash, onBusy, pdfName = "발표자료.pdf", savePdf, onError, owners, onPolishSend, follow }: DeckEditorProps) {
   // the deck is edited in place, so a counter forces a re-render after each change
   const [, bump] = useReducer((n: number) => n + 1, 0);
   const [cur, setCur] = useState(0);
@@ -144,8 +148,8 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
   paintRef.current = paint;
   /** 이 장 다듬어 줘 sheet: the slide indexes it is for (null = closed) */
   const [polish, setPolish] = useState<number[] | null>(null);
-  /** 디자인 통일 검사 패널 */
-  const [consistency, setConsistency] = useState(false);
+  /** 디자인 맞추기 패널 (auto: 버튼 한 번으로 맞춘 결과) */
+  const [consistency, setConsistency] = useState<{ auto?: ConsistencyPanelProps["auto"] } | null>(null);
 
   const count = deck.slides().length;
   // a shape that a step back removed simply stops being selected
@@ -174,6 +178,11 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
     bump();
     onChange();
   };
+  useEffect(() => {
+    if (!follow || follow.slide >= deck.slides().length) return;
+    setCur(follow.slide);
+    canvas.current?.focusSlide(follow.slide);
+  }, [follow?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickSlide = (i: number) => {
     setCur(i);
     setSel([]);
@@ -555,6 +564,19 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           ]}
         />
         <span className="mx-1 h-4 w-px bg-[var(--line)]" />
+        <button
+          type="button"
+          title="새 장 넣기 · 지금 장 바로 뒤에 빈 장을 하나 넣어요"
+          disabled={!count}
+          onClick={() => {
+            const at = deck.duplicateSlide(slide, true);
+            changed();
+            pickSlide(at);
+          }}
+          className={`${BTN} font-semibold`}
+        >
+          ＋ 새 장
+        </button>
         {TOOLS.map((t) => (
           <button
             key={t.tool}
@@ -575,7 +597,7 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
           items={SHAPES.map((t) => ({ label: t.label, hint: t.key, checked: tool === t.tool, run: () => setTool(t.tool) }))}
         />
         <ShapeGallery active={tool.startsWith("shape:") ? tool.slice(6) : null} onPick={(prst) => setTool(`shape:${prst}`)} />
-        <button type="button" title="사진 넣기 (끌어다 놓거나 ⌘V로 붙여넣어도 돼요)" onClick={() => picker.current?.click()} className={BTN}>
+        <button type="button" title="사진 넣기 · 사진 파일을 끌어다 놓거나 ⌘V로 붙여넣어도 돼요" onClick={() => picker.current?.click()} className={BTN}>
           사진
         </button>
         <input
@@ -590,9 +612,6 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             if (files.length) void canvas.current?.insertPictures(files);
           }}
         />
-        <TableInsert deck={deck} slide={slide} onInserted={(id) => (setSel([id]), changed())} onError={onError} />
-        <ArrangeMenu deck={deck} slide={slide} ids={ids} onChange={changed} onError={onError} />
-        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
         <div className="flex items-center">
           <button type="button" title="되돌리기 (⌘Z)" aria-label="되돌리기" disabled={!canUndo} onClick={undo} className="flex items-center rounded-l-md py-1 pr-1 pl-2 hover:bg-[var(--chip)] disabled:opacity-35">
             <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -616,41 +635,35 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             ]}
           />
         </div>
-        <ToolMenu
-          label="보기 ▾"
-          ariaLabel="보기"
-          title="확대 · 축소 · 맞춤 보기 (⌘ + 휠로도 확대·축소)"
-          items={[
-            { label: "확대", run: () => canvas.current?.zoomBy(1.25) },
-            { label: "축소", run: () => canvas.current?.zoomBy(1 / 1.25) },
-            { label: "맞춤 보기", hint: "⇧1", title: "모든 슬라이드 보기", run: () => canvas.current?.fit() },
-            { label: "50%", sep: true, run: () => canvas.current?.zoomTo(0.5) },
-            { label: "100%", run: () => canvas.current?.zoomTo(1) },
-            { label: "200%", run: () => canvas.current?.zoomTo(2) },
-            { label: "단축키 보기", hint: "?", title: "단축키 목록 · 피그마식/파워포인트식 고르기", sep: true, run: () => setHelp(true) },
-          ]}
-        />
+        <span className="mx-1 h-4 w-px bg-[var(--line)]" />
+        {onPolishSend && <PolishButton className={BTN} onClick={() => setPolish([slide])} />}
         <button
           type="button"
-          data-shortcut-button
-          title="단축키 보기 · 피그마식/파워포인트식 고르기 (?)"
-          aria-pressed={help}
-          onClick={() => setHelp((h) => !h)}
-          aria-label="단축키"
-          // a chip the same height as the toolbar buttons beside it (영역 지정): py-1 minus the 1px border
-          className={`inline-flex items-center gap-1 rounded-md px-2 py-[3px] font-medium ${help ? "bg-[var(--navy)] text-[var(--me-fg)]" : "text-[var(--text)] hover:bg-[var(--chip)]"}`}
-          style={{ border: `1px solid ${help ? "var(--navy)" : "var(--line)"}` }}
+          title="모든 장의 글꼴·글자 크기·글자색·정렬을 가장 많이 쓴 것으로 한 번에 맞춰요 (되돌릴 수 있어요)"
+          disabled={!count}
+          aria-pressed={!!consistency}
+          onClick={() => {
+            try {
+              const r = autoMatch(deck);
+              if (r.fixed.length) changed();
+              setConsistency({ auto: { summary: r.summary, count: r.fixed.length, left: r.left, version: deck.version } });
+            } catch (e) {
+              onError?.(`디자인을 맞추지 못했어요: ${e instanceof Error ? e.message : String(e)}`);
+            }
+          }}
+          className={BTN}
         >
-          <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-            <rect x="2.5" y="6" width="19" height="12" rx="2" />
-            <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" />
-          </svg>
-          단축키
+          디자인 맞추기
         </button>
+        {toolbar}
+        <MoreTools active={!!paint} note={paint ? "모양 복사 중" : undefined}>
+        <TableInsert deck={deck} slide={slide} onInserted={(id) => (setSel([id]), changed())} onError={onError} />
+        <ArrangeMenu deck={deck} slide={slide} ids={ids} onChange={changed} onError={onError} />
         <button
           type="button"
           data-paint-button
-          title={`서식 복사 (붓) — 도형을 고르고 누른 뒤 다른 도형을 누르면 서식이 입혀져요 · 두 번 누르면 Esc까지 계속 · 서식 복사 ⌥⌘C · 붙여넣기 ⌥⌘V`}
+          data-keep-open
+          title={`모양 복사 (붓) — 도형을 고르고 누른 뒤 다른 도형을 누르면 색·글자 모양이 똑같이 입혀져요 · 두 번 누르면 Esc까지 계속 · 복사 ⌥⌘C · 붙여넣기 ⌥⌘V`}
           aria-pressed={!!paint}
           aria-label="서식 복사"
           onClick={(e) => {
@@ -667,19 +680,45 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
             setPaint({ fmt: copied, sticky: e.detail >= 2 });
             paintRef.current = { fmt: copied, sticky: e.detail >= 2 };
           }}
-          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${paint ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-left ${paint ? "bg-[var(--navy)] text-[var(--me-fg)]" : "hover:bg-[var(--chip)]"}`}
         >
           <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
             <path d="M19 3l2 2-9.5 9.5-2-2z" />
             <path d="M8.5 13.5c-2 0-3.5 1-3.5 3 0 1.5-1 2.5-2 3 2 1 5.5 1 6.5-1.5.8-1.5.5-3.5-1-4.5z" />
           </svg>
-          서식 복사
+          모양 복사
         </button>
-        {onPolishSend && <PolishButton className={BTN} onClick={() => setPolish([slide])} />}
-        <button type="button" title="장마다 글꼴·글자 크기·글자색·정렬·여백이 같은지 봐요" aria-pressed={consistency} onClick={() => setConsistency((v) => !v)} className={BTN}>
-          디자인 검사
+        <button
+          type="button"
+          data-shortcut-button
+          title="단축키 보기 · 피그마식/파워포인트식 고르기 (?)"
+          aria-pressed={help}
+          onClick={() => setHelp((h) => !h)}
+          aria-label="단축키 보기"
+          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 ${help ? "bg-[var(--navy)] text-[var(--me-fg)]" : "text-[var(--text)] hover:bg-[var(--chip)]"}`}
+        >
+          <svg aria-hidden width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+            <rect x="2.5" y="6" width="19" height="12" rx="2" />
+            <path d="M6.5 10h.01M10 10h.01M14 10h.01M17.5 10h.01M8 14h8" />
+          </svg>
+          단축키 보기
         </button>
-        {toolbar}
+        </MoreTools>
+        <ToolMenu
+          label="보기 ▾"
+          ariaLabel="보기"
+          align="right"
+          title="확대 · 축소 · 맞춤 보기 (⌘ + 휠로도 확대·축소)"
+          items={[
+            { label: "확대", run: () => canvas.current?.zoomBy(1.25) },
+            { label: "축소", run: () => canvas.current?.zoomBy(1 / 1.25) },
+            { label: "맞춤 보기", hint: "⇧1", title: "모든 슬라이드 보기", run: () => canvas.current?.fit() },
+            { label: "50%", sep: true, run: () => canvas.current?.zoomTo(0.5) },
+            { label: "100%", run: () => canvas.current?.zoomTo(1) },
+            { label: "200%", run: () => canvas.current?.zoomTo(2) },
+            { label: "단축키 보기", hint: "?", title: "단축키 목록 · 피그마식/파워포인트식 고르기", sep: true, run: () => setHelp(true) },
+          ]}
+        />
         <span title={`모두 ${count}장 중 ${slide + 1}번째 슬라이드`} className="ml-auto px-1.5 text-[11px] tabular-nums text-[var(--done)]">
           {count ? slide + 1 : 0}/{count}
         </span>
@@ -747,7 +786,22 @@ export function DeckEditor({ deck, onChange, overlay, onRegionSelect, regionMode
       </div>
       {help && <ShortcutHelp onClose={() => setHelp(false)} />}
       {polish && onPolishSend && <PolishSheet slides={polish} onSend={onPolishSend} onClose={() => setPolish(null)} />}
-      {consistency && <ConsistencyPanel deck={deck} cur={slide} onChange={changed} onPick={pickSlide} onClose={() => setConsistency(false)} />}
+      {consistency && (
+        <ConsistencyPanel
+          key={consistency.auto?.version ?? -1}
+          deck={deck}
+          cur={slide}
+          onChange={changed}
+          onPick={pickSlide}
+          onClose={() => setConsistency(null)}
+          auto={consistency.auto}
+          onUndo={() => {
+            if (!deck.canUndo) return;
+            deck.undo();
+            changed();
+          }}
+        />
+      )}
       {show != null && <Presenter deck={deck} start={show} onClose={() => setShow(null)} />}
       {practice != null && <PresenterView deck={deck} start={practice} onClose={() => setPractice(null)} />}
     </div>

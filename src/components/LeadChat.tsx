@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ClipboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent } from "react";
 import { OlderButton, useRecent } from "../lib/recent";
 import { open } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
@@ -12,6 +12,9 @@ import { ArrowUp, Branch, ChevronDown, Gear, Power, Tower } from "./icons";
 import { modelLabel } from "../data/models";
 import { LiveWork } from "./LiveWork";
 import { ChatFilter, FoldCard, firstLine, type ChatView } from "./ReportFold";
+import { WorkCard } from "./WorkCard";
+import { firstMentions, isBlip, workGroups } from "../lib/chatFlow";
+import { newCardTest } from "../lib/newCard";
 import { PermissionAsks } from "./PermissionAsks";
 import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { Markdown } from "./Markdown";
@@ -499,7 +502,11 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
   const asks = team?.chat ?? [];
   // 적용을 기다리는 카드 (보고가 채팅에 있는 것만) — 2장 이상이면 한 카드로 묶어 보여준다
   const batched = batchedIds(chat); // 보고 묶음 카드에 이미 있는 것은 빼고
-  const pending = (team?.tasks ?? []).filter((t) => t.stage === "review" && !batched.has(t.id) && !redoOf(team?.tasks ?? [], t.id) && chat.some((m) => m.kind === "report" && m.taskIds[0] === t.id));
+  // 같은 요청에서 나간 일은 작업 카드 하나로 (보고·총괄의 답은 그 카드에 흡수), 카드 칩은 처음 나온 자리에만
+  const tasks = team?.tasks;
+  const flow = useMemo(() => ({ ...workGroups(pptx ? [] : chat, newCardTest(tasks ?? [])), chips: firstMentions(chat) }), [chat, tasks, pptx]);
+  const inBundle = new Set(flow.groups.flatMap((g) => g.cards));
+  const pending = (team?.tasks ?? []).filter((t) => t.stage === "review" && !batched.has(t.id) && !inBundle.has(t.id) && !redoOf(team?.tasks ?? [], t.id) && chat.some((m) => m.kind === "report" && m.taskIds[0] === t.id));
   const lastPendingMsgId = [...chat].reverse().find((m) => m.kind === "report" && pending.some((t) => t.id === m.taskIds[0]))?.id;
   const pendingPerms = asks.filter((m) => m.permission && !m.permission.answer && !m.permission.decider).length;
   // 팀원의 질문(escalation)은 PPTX 모드에서 보이지 않으니 세지도 않는다
@@ -511,7 +518,15 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
   // what the current filter shows, newest RECENT_STEP of it drawn (older on request)
   // PPTX 모드: 보고·팀원 질문 카드는 팀 전용이라 뺀다 (말풍선·입력창·허락 질문은 그대로)
   const teamOnly = (m: ChatMsg) => pptx && (m.kind === "report" || m.kind === "escalation");
-  const listed = chat.filter((m) => m.kind !== "permission" && !teamOnly(m) && (view === "all" || m.kind === "divider" || (view === "report") === (m.kind === "report")));
+  const isAnchor = (m: ChatMsg) => flow.at.has(m.id);
+  const listed = chat.filter(
+    (m) =>
+      m.kind !== "permission" &&
+      !isBlip(m) &&
+      !teamOnly(m) &&
+      (isAnchor(m) || !flow.absorbed.has(m.id)) &&
+      (view === "all" || m.kind === "divider" || (view === "report" ? m.kind === "report" || isAnchor(m) : m.kind !== "report")),
+  );
   const recent = useRecent(listed, scrollRef, `${projectId}:${view}`);
   /** make this the team the report feed and board show */
   const openTeam = () => {
@@ -729,6 +744,19 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
                     <span className="h-px flex-auto" style={{ background: "var(--line)" }} />
                   </div>
                 );
+              const work = flow.at.get(m.id);
+              if (work) {
+                // 이 요청의 작업 카드: 총괄의 접수 한 줄 아래에서 제자리에서 상태만 바뀐다
+                const said = m.kind !== "report" && view !== "report";
+                const fresh = (flow.chips.get(m.id) ?? []).filter((id) => !work.cards.includes(id));
+                return (
+                  <motion.div key={m.id} {...bubbleIn} className="flex w-full max-w-[92%] flex-col gap-2">
+                    {said && <div className="glass-soft self-start rounded-[14px_14px_14px_4px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={m.text} /></div>}
+                    {view !== "chat" && <WorkCard group={work} tasks={team.tasks} project={project} leadBusy={lead?.status === "work"} />}
+                    {fresh.length > 0 && <Chips ids={fresh} team={team} onPick={pickCard} />}
+                  </motion.div>
+                );
+              }
               if (view === "chat" && m.kind === "report") return null;
               if (view === "report" && m.kind !== "report") return null;
               if (m.kind === "report" && project && (m.batch?.length ?? 0) > 1) {
@@ -770,7 +798,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
                   ) : (
                     <div className="glass-soft rounded-[14px_14px_14px_4px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={m.text} /></div>
                   )}
-                  {!pptx && <Chips ids={m.taskIds} team={team} onPick={pickCard} />}
+                  {!pptx && m.kind !== "report" && <Chips ids={flow.chips.get(m.id) ?? []} team={team} onPick={pickCard} />}
                 </motion.div>
               );
             })}

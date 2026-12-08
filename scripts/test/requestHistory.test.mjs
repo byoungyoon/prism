@@ -1,0 +1,76 @@
+// 팀 탭의 '내가 시킨 일' 히스토리 (src/lib/requestHistory.ts)
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { byDay, requests, statusOf } from "../../src/lib/requestHistory.ts";
+
+const H = 3_600_000;
+const NOW = new Date(2026, 11, 8, 15, 0).getTime();
+let id = 0;
+const msg = (kind, text, at, taskIds = [], extra = {}) => ({ id: ++id, kind, text, taskIds, at, escalation: null, permission: null, ...extra });
+const task = (tid, title, stage, at, extra = {}) => ({
+  id: tid, title, goal: "", files: [], doneWhen: [], requestedBy: "lead", assignee: null, role: "worker", model: null,
+  stage, summary: null, branch: null, base: null, createdAt: at, updatedAt: at, followOf: null, ...extra,
+});
+const agents = [
+  { id: "lead", role: "lead", taskId: null, status: "wait" },
+  { id: "m1", role: "mgr", taskId: "T-1", status: "work" },
+];
+
+test("요청 하나가 한 줄: 나눠 맡긴 카드까지 묶이고, 보고 요약이 합쳐진다", () => {
+  const chat = [
+    msg("me", "가격표 새로 꾸며줘", NOW - 3 * H),
+    msg("lead", "T-1 맡겼어요", NOW - 3 * H, ["T-1"]),
+    msg("report", "표 디자인을 새로 바꿨어요.", NOW - 2 * H, ["T-2"]),
+    msg("report", "요금 데이터를 정리했어요. 확인해 주세요.", NOW - H, ["T-3"]),
+    msg("me", "로고 키워줘", NOW - 30 * 60_000),
+    msg("lead", "T-4 맡겼어요", NOW - 30 * 60_000, ["T-4"]),
+  ];
+  const tasks = [
+    task("T-1", "가격표 개편", "done", NOW - 3 * H, { role: "mgr" }),
+    task("T-2", "표 만들기", "done", NOW - 2.5 * H, { requestedBy: "m1" }),
+    task("T-3", "요금 데이터", "review", NOW - 2.5 * H, { requestedBy: "m1" }),
+    task("T-4", "로고", "running", NOW - 30 * 60_000),
+  ];
+  const list = requests(chat, tasks, agents);
+  assert.deepEqual(list.map((r) => r.said), ["로고 키워줘", "가격표 새로 꾸며줘"]);
+  assert.equal(list[0].status, "run");
+  assert.deepEqual(list[1].cards.map((t) => t.id), ["T-1", "T-2", "T-3"]);
+  assert.equal(list[1].status, "need"); // 적용 기다리는 카드가 있다
+  assert.equal(list[1].summary, "표 디자인을 새로 바꿈 · 요금 데이터를 정리함");
+});
+
+test("보고 묶음(batch)도 요약에 들어가고, 다 끝나면 적용됨", () => {
+  const chat = [msg("me", "소개서 만들어줘", NOW - H), msg("lead", "T-7 T-8", NOW - H, ["T-7", "T-8"]), msg("report", "소개서 두 장을 만들었어요.", NOW, ["T-7"], { batch: ["T-7", "T-8"] })];
+  const tasks = [task("T-7", "1장", "done", NOW - H), task("T-8", "2장", "done", NOW - H)];
+  const [r] = requests(chat, tasks, agents);
+  assert.equal(r.status, "done");
+  assert.equal(r.summary, "소개서 두 장을 만듦");
+});
+
+test("채팅에서 요청을 못 찾는 옛 카드는 기능 단위로 아래에", () => {
+  const tasks = [task("T-1", "옛 일", "done", NOW - 50 * H, { summary: "버튼 색을 바꿨어요." })];
+  const [r] = requests([], tasks, agents);
+  assert.equal(r.old, true);
+  assert.equal(r.said, "옛 일");
+  assert.equal(r.summary, "버튼 색을 바꿈");
+});
+
+test("방금 시킨 말은 총괄이 붙잡고 있으면 진행 중으로 먼저 보인다", () => {
+  const chat = [msg("me", "이것 좀 해줘", NOW)];
+  assert.equal(requests(chat, [], agents).length, 0);
+  const busy = [{ id: "lead", role: "lead", taskId: null, status: "work" }];
+  const [r] = requests(chat, [], busy);
+  assert.equal(r.status, "run");
+  assert.equal(r.cards.length, 0);
+});
+
+test("상태: 실패·막힘은 확인 필요", () => {
+  assert.equal(statusOf([task("T-1", "a", "failed", NOW)], agents), "need");
+  assert.equal(statusOf([task("T-1", "a", "running", NOW, { assignee: "m1" })], [{ id: "m1", role: "mgr", taskId: "T-1", status: "block" }]), "need");
+});
+
+test("날짜 구분: 오늘 · 어제 · 날짜", () => {
+  const r = (at) => ({ at });
+  const days = byDay([r(NOW), r(NOW - H), r(NOW - 24 * H), r(new Date(2026, 10, 3).getTime())], NOW);
+  assert.deepEqual(days.map((d) => [d.label, d.items.length]), [["오늘", 2], ["어제", 1], ["11월 3일", 1]]);
+});

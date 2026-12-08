@@ -16,7 +16,7 @@ import { deckSlide, describeCall, type Box, type Spot } from "./locate";
 export interface AgentCursorsProps {
   projectId: string;
   /** where a call lands on screen, in CSS px of this layer (the canvas gives it); null: nothing to point at */
-  resolve: (call: EngineCall) => Box | null;
+  resolve: (call: EngineCall, agentId: string) => Box | null;
   /** bumps when the canvas zooms or pans: positions are worked out again */
   version?: number;
   /** a member started a call on a slide (deckcraft): its name and the slide (0-based) */
@@ -174,7 +174,7 @@ const RIPPLE_MS = 520;
 let rippleSeq = 0;
 
 /** step one runner to time t; true while something is still moving */
-function advance(r: Runner, t: number, resolve: (c: EngineCall) => Box | null, reduce: boolean): boolean {
+function advance(r: Runner, t: number, resolve: (c: EngineCall, agentId: string) => Box | null, reduce: boolean): boolean {
   if (r.ripples.length) r.ripples = r.ripples.filter((p) => t - p.at < RIPPLE_MS + 80);
   for (let guard = 0; guard < 16; guard++) {
     if (r.stage === "move" || r.stage === "drift") {
@@ -218,7 +218,7 @@ function advance(r: Runner, t: number, resolve: (c: EngineCall) => Box | null, r
       if (e < dur) return true;
       if (r.kind === "move" || r.kind === "resize") {
         // the shape may have moved for real by now: settle on where it is
-        const box = r.call ? resolve(r.call) : null;
+        const box = r.call ? resolve(r.call, r.agentId) : null;
         if (box) r.target = box;
         r.drag = { dx: 0, dy: 0, dw: 0, dh: 0 };
         r.pressed = false;
@@ -236,7 +236,7 @@ function advance(r: Runner, t: number, resolve: (c: EngineCall) => Box | null, r
         if (r.call && next.call.tool === r.call.tool) r.activeUntil = t + HIGHLIGHT_END_MS;
         continue;
       }
-      const box = resolve(next.call);
+      const box = resolve(next.call, r.agentId);
       r.call = next.call;
       r.kind = kindOf(next.call);
       r.text = describeCall(next.call);
@@ -388,7 +388,7 @@ export function AgentCursors({ projectId, resolve, version = 0, onTouch }: Agent
   useEffect(() => {
     let changed = false;
     for (const r of runners.current.values()) {
-      const box = r.call ? resolveRef.current(r.call) : null;
+      const box = r.call ? resolveRef.current(r.call, r.agentId) : null;
       if (!box) continue;
       changed = true;
       const home = pointFor(r.kind, box);

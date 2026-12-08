@@ -9,7 +9,7 @@ import { Markdown } from "./Markdown";
 import { Shots } from "./Shots";
 
 /** What merging this card would bring in; read again when the card's state changes. */
-function useMergeCheck(pid: string, task: Task): MergeCheck | null {
+export function useMergeCheck(pid: string, task: Task): MergeCheck | null {
   const [check, setCheck] = useState<MergeCheck | null>(null);
   useEffect(() => {
     let alive = true;
@@ -29,7 +29,7 @@ const primary = { background: "var(--amber)", color: "#2B2520" } as const;
 const quiet = { background: "var(--chip)", color: "var(--text)" } as const;
 
 /** One line of what a merge outcome means, in plain words. */
-function NoteLine({ note }: { note: MergeOutcome }) {
+export function NoteLine({ note }: { note: MergeOutcome }) {
   return (
     <span className="text-[12px] leading-snug" style={{ color: note.result === "failed" ? "var(--block-ink)" : "var(--text2)" }}>
       {note.result === "conflict" ? "⚠ " : ""}
@@ -129,7 +129,7 @@ function AppliedRow({ project, task }: { project: Project; task: Task }) {
   );
 }
 
-function CheckBadge({ check }: { check: Task["check"] }) {
+export function CheckBadge({ check }: { check: Task["check"] }) {
   const style =
     check === "failed" ? { background: "var(--block-bg)", color: "var(--block-ink)" } : { background: "var(--chip)", color: check === "passed" ? "var(--work-ink)" : "var(--text2)" };
   return (
@@ -140,7 +140,7 @@ function CheckBadge({ check }: { check: Task["check"] }) {
 }
 
 /** 다시 해줘: what to change goes to whoever did the card, as its follow-up. */
-function RedoBox({ project, task, onClose }: { project: Project; task: Task; onClose: () => void }) {
+export function RedoBox({ project, task, onClose }: { project: Project; task: Task; onClose: () => void }) {
   const setError = useApp((s) => s.setError);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);

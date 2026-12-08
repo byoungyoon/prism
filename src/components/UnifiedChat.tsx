@@ -18,6 +18,9 @@ import { PermissionAsks } from "./PermissionAsks";
 import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { BatchCard, absorbKey, batchHasReport, groupBatches, type BatchItem } from "./BatchCard";
 import { Markdown } from "./Markdown";
+import { WorkCard } from "./WorkCard";
+import { isBlip, workGroups } from "../lib/chatFlow";
+import { newCardTest } from "../lib/newCard";
 
 const spring = { type: "spring" as const, stiffness: 260, damping: 28 };
 
@@ -70,15 +73,16 @@ export function UnifiedChat() {
 
   // one timeline: every team's conversation, my orders shown once even when sent to several teams.
   // A 묶음 지시 (order to 2+ teams) is one card at its send time; its teams' replies sit inside the card.
+  const grouped = useMemo(
+    () => groupBatches(batches, shown.map(({ project, team }) => ({ projectId: project.id, chat: team.chat }))),
+    [shown, batches],
+  );
   const items = useMemo(() => {
-    const { items: cards, absorbed } = groupBatches(
-      batches,
-      shown.map(({ project, team }) => ({ projectId: project.id, chat: team.chat })),
-    );
+    const { items: cards, absorbed: taken } = grouped;
     const out: Item[] = cards.map((card) => ({ key: `batch-${card.batch.id}`, at: card.batch.sentAt, card }));
     for (const { project, team } of shown) {
       for (const m of team.chat) {
-        if (m.kind === "system" || m.kind === "divider" || m.kind === "permission" || absorbed.has(absorbKey(project.id, m))) continue;
+        if (m.kind === "system" || m.kind === "divider" || m.kind === "permission" || isBlip(m) || taken.has(absorbKey(project.id, m))) continue;
         if (m.kind === "me") {
           const text = m.text.split(ATTACH_MARK)[0];
           const twin = out.find(
@@ -93,12 +97,18 @@ export function UnifiedChat() {
       }
     }
     return out.sort((a, b) => a.at - b.at);
-  }, [shown, batches]);
-  const hasReport = items.some((it) => ("card" in it ? batchHasReport(it.card) : it.m.kind === "report"));
+  }, [shown, grouped]);
+  // 팀마다: 같은 요청에서 나간 일은 작업 카드 하나로 (보고·총괄의 답은 그 카드에 흡수)
+  const flows = useMemo(() => Object.fromEntries(shown.map(({ project, team }) => [project.id, workGroups(team.chat, newCardTest(team.tasks))])), [shown]);
+  const workAt = (it: ChatItem) => flows[it.pid]?.at.get(it.m.id);
+  const hasReport = items.some((it) => ("card" in it ? batchHasReport(it.card) : it.m.kind === "report" || !!workAt(it)));
 
   const shownItems = items.filter((it) => {
+    if ("card" in it) return view === "all" || view === "chat" || batchHasReport(it.card);
+    const work = workAt(it);
+    if (!work && flows[it.pid]?.absorbed.has(it.m.id)) return false; // folded into its work card
     if (view === "all") return true;
-    if ("card" in it) return view === "chat" || batchHasReport(it.card);
+    if (work) return true;
     return (view === "report") === (it.m.kind === "report");
   });
 
@@ -108,7 +118,8 @@ export function UnifiedChat() {
   // 팀별 적용 대기 카드(보고가 채팅에 있는 것만)와, 묶음 카드가 들어갈 마지막 보고 자리
   const pendingOf = (pid: string, team: { tasks: Task[]; chat: ChatMsg[] }) => {
     const batched = batchedIds(team.chat); // 보고 묶음 카드에 이미 있는 것은 빼고
-    return team.tasks.filter((t) => t.stage === "review" && !batched.has(t.id) && !redoOf(team.tasks, t.id) && items.some((i) => "m" in i && i.pid === pid && i.m.kind === "report" && i.m.taskIds[0] === t.id));
+    const bundled = new Set((flows[pid]?.groups ?? []).flatMap((g) => g.cards));
+    return team.tasks.filter((t) => t.stage === "review" && !batched.has(t.id) && !bundled.has(t.id) && !redoOf(team.tasks, t.id) && items.some((i) => "m" in i && i.pid === pid && i.m.kind === "report" && i.m.taskIds[0] === t.id));
   };
   const lastPendingKey: Record<string, string> = {};
   for (const it of shownItems) {
@@ -331,6 +342,20 @@ export function UnifiedChat() {
                     <MergeGroup project={team.project} tasks={cards} note={it.m.text} />
                   </motion.div>
                 );
+            }
+            const work = workAt(it);
+            if (work) {
+              // 이 요청의 작업 카드: 총괄의 접수 한 줄 아래에서 제자리에서 상태만 바뀐다
+              const said = it.m.kind !== "report" && view !== "report";
+              return (
+                <motion.div key={it.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex w-full max-w-[94%] flex-col gap-1 self-start">
+                  <span className="text-[11px] text-ink-2">
+                    {team.project.name} · {clock(it.at)}
+                  </span>
+                  {said && <div className="glass-soft self-start rounded-[4px_14px_14px_14px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={it.m.text} /></div>}
+                  {view !== "chat" && <WorkCard group={work} tasks={team.team.tasks} project={team.project} leadBusy={team.team.agents.some((a) => a.role === "lead" && a.status === "work")} />}
+                </motion.div>
+              );
             }
             if (it.m.kind === "report" && it.m.taskIds[0]) {
               // 같은 팀의 적용 대기 카드가 2장 이상이면 마지막 보고 자리에 한 카드로 묶는다 (팀이 다르면 따로)

@@ -179,27 +179,35 @@ export function dashMock(dash, cmd, args) {
 export const GACHA_INFO = {
   price: 25,
   cats: [
-    { id: "grey", tier: "흔함", percent: 14 },
-    { id: "ginger", tier: "흔함", percent: 14 },
-    { id: "cream", tier: "흔함", percent: 14 },
-    { id: "bicolor", tier: "흔함", percent: 14 },
-    { id: "pink", tier: "레어", percent: 8 },
-    { id: "black", tier: "레어", percent: 8 },
-    { id: "silver", tier: "레어", percent: 8 },
-    { id: "brown", tier: "에픽", percent: 6 },
-    { id: "calico", tier: "에픽", percent: 6 },
-    { id: "tuxedo", tier: "유니크", percent: 5 },
-    { id: "siamese", tier: "레전더리", percent: 3 },
+    { id: "grey", tier: "흔함", percent: 9 },
+    { id: "ginger", tier: "흔함", percent: 9 },
+    { id: "cream", tier: "흔함", percent: 9 },
+    { id: "bicolor", tier: "흔함", percent: 9 },
+    { id: "gingerwhite", tier: "흔함", percent: 9 },
+    { id: "cow", tier: "흔함", percent: 9 },
+    { id: "pink", tier: "레어", percent: 6 },
+    { id: "black", tier: "레어", percent: 6 },
+    { id: "silver", tier: "레어", percent: 6 },
+    { id: "russian", tier: "레어", percent: 6 },
+    { id: "brown", tier: "에픽", percent: 4 },
+    { id: "calico", tier: "에픽", percent: 4 },
+    { id: "tortie", tier: "에픽", percent: 4 },
+    { id: "tuxedo", tier: "유니크", percent: 3 },
+    { id: "bengal", tier: "유니크", percent: 3 },
+    { id: "siamese", tier: "레전더리", percent: 2 },
+    { id: "ragdoll", tier: "레전더리", percent: 2 },
   ],
 };
 
-/** 뽑기 시연용: 고양이 탭에 일부만 가진 상태 (흰·회색·치즈·고등어·은색 고등어) */
-const PARTIAL_OWNED = ["cat:white", "cat:grey", "cat:cream", "cat:ginger", "cat:silver"];
+/** 뽑기 시연용: 고양이 탭에 일부만 가진 상태 (흰·회색·치즈·고등어·은색 고등어·젖소·러시안 블루·벵갈) */
+const PARTIAL_OWNED = ["cat:white", "cat:grey", "cat:cream", "cat:ginger", "cat:silver", "cat:cow", "cat:russian", "cat:bengal"];
 
 /** 상점 물건 전부 (src/lib/shop.ts 의 id와 같아야 한다). demo는 전부 보유 상태로 찍는다. */
 const ALL_OWNED = [
   "cat:white", "cat:grey", "cat:cream", "cat:ginger", "cat:bicolor", "cat:silver", "cat:black", "cat:calico", "cat:brown", "cat:siamese", "cat:pink", "cat:tuxedo",
+  "cat:gingerwhite", "cat:cow", "cat:russian", "cat:tortie", "cat:bengal", "cat:ragdoll",
   "item:소파", "item:책장", "item:액자", "item:스탠드", "item:햇살 자리", "item:숨숨집", "item:스크래처", "item:털실", "item:밥그릇", "item:러그", "item:러그·쿠션", "item:화분", "item:정수기", "item:캣타워", "item:캣휠", "item:캣 터널", "item:장난감 상자",
+  "item:장난감 쥐", "item:담요 바구니", "item:캣 스텝 선반", "item:창문 해먹", "item:어항", "item:츄르 자판기",
 ];
 
 /** 저장(prefs_get) 응답: 츄르 잔액과 산 물건. 시나리오가 따로 안 주면 새로 시작한 상태 (잔액 0, 흰 고양이만). */

@@ -471,6 +471,12 @@ pub const ITEM_PRICES: &[(&str, u64)] = &[
     ("캣휠", 130),
     ("캣 터널", 90),
     ("장난감 상자", 40),
+    ("장난감 쥐", 30),
+    ("담요 바구니", 60),
+    ("캣 스텝 선반", 100),
+    ("창문 해먹", 130),
+    ("어항", 170),
+    ("츄르 자판기", 200),
 ];
 
 /// 소품 가격. "item:<이름>" 이 아니거나 없는 물건이면 None.
@@ -502,23 +508,29 @@ pub fn buy_item(s: &mut Settings, id: &str) -> Result<(), String> {
 /// 뽑기 1회 가격 (츄르). 환급은 없다: 이미 가진 고양이가 나와도 같은 가격을 낸다.
 pub const GACHA_PRICE: u64 = 25;
 
-/// 뽑기 대상 고양이 11종 (흰 고양이는 처음부터 가져서 뺀다). (id, 등급, 가중치), 가중치 합 100 → 가중치가 곧 확률(%).
-/// 한 마리당: 흔함 14% · 레어 8% · 에픽 6% · 유니크 5% · 레전더리 3%.
-/// 근거: 한 달 약 4,780츄르 - 소품 930 = 3,850츄르 → 환급 없이 25씩 뽑는다.
-/// 15번 뽑으면 11종 중 평균 약 7.8종 (기댓값) → 흰 고양이 포함 약 9/12종. 샴을 얻을 확률은 약 37%.
-/// id는 저장 데이터(Prefs.owned)에 쓰이므로 바꾸지 않는다.
+/// 뽑기 대상 고양이 17종 (흰 고양이는 처음부터 가져서 뺀다). (id, 등급, 가중치), 가중치 합 100 → 가중치가 곧 확률(%).
+/// 한 마리당: 흔함 9% ×6 · 레어 6% ×4 · 에픽 4% ×3 · 유니크 3% ×2 · 레전더리 2% ×2.
+/// 근거: 한 달 약 4,780츄르 - 소품 1,620 = 약 3,160츄르 → 환급 없이 25씩 약 126번 뽑을 수 있다.
+/// 레전더리 한 마리(2%)를 얻을 확률은 50번에 약 64%, 126번에 약 92%라 한 달이면 대부분 모은다.
+/// id는 저장 데이터(Prefs.owned)에 쓰이므로 바꾸지 않는다. 새 고양이는 등급 안에서 맨 뒤에 붙인다.
 pub const GACHA_CATS: &[(&str, &str, u32)] = &[
-    ("grey", "흔함", 14),
-    ("ginger", "흔함", 14),
-    ("cream", "흔함", 14),
-    ("bicolor", "흔함", 14),
-    ("pink", "레어", 8),
-    ("black", "레어", 8),
-    ("silver", "레어", 8),
-    ("brown", "에픽", 6),
-    ("calico", "에픽", 6),
-    ("tuxedo", "유니크", 5),
-    ("siamese", "레전더리", 3),
+    ("grey", "흔함", 9),
+    ("ginger", "흔함", 9),
+    ("cream", "흔함", 9),
+    ("bicolor", "흔함", 9),
+    ("gingerwhite", "흔함", 9),
+    ("cow", "흔함", 9),
+    ("pink", "레어", 6),
+    ("black", "레어", 6),
+    ("silver", "레어", 6),
+    ("russian", "레어", 6),
+    ("brown", "에픽", 4),
+    ("calico", "에픽", 4),
+    ("tortie", "에픽", 4),
+    ("tuxedo", "유니크", 3),
+    ("bengal", "유니크", 3),
+    ("siamese", "레전더리", 2),
+    ("ragdoll", "레전더리", 2),
 ];
 
 /// 뽑기 결과. `cat`은 "cat:<털색 id>", `is_new`는 처음 얻은 고양이인지.
@@ -1396,10 +1408,10 @@ mod churu_tests {
     }
 
     #[test]
-    fn gacha_weights_sum_to_100_with_eleven_cats() {
+    fn gacha_weights_sum_to_100_with_seventeen_cats() {
         let total: u32 = GACHA_CATS.iter().map(|c| c.2).sum();
         assert_eq!(total, 100);
-        assert_eq!(GACHA_CATS.len(), 11);
+        assert_eq!(GACHA_CATS.len(), 17);
         // white(기본 보유)은 뽑기 대상이 아니다
         assert!(GACHA_CATS.iter().all(|c| c.0 != "white"));
         assert_eq!(GACHA_PRICE, 25);
@@ -1408,15 +1420,17 @@ mod churu_tests {
     #[test]
     fn pick_boundaries_follow_weights() {
         assert_eq!(pick_cat(&mut || 0), "grey");
-        assert_eq!(pick_cat(&mut || 13), "grey");
-        assert_eq!(pick_cat(&mut || 14), "ginger");
-        assert_eq!(pick_cat(&mut || 55), "bicolor"); // 14×4 = 56 미만이면 흔함
-        assert_eq!(pick_cat(&mut || 56), "pink");
-        assert_eq!(pick_cat(&mut || 80), "brown"); // 56 + 8×3 = 80부터 에픽
-        assert_eq!(pick_cat(&mut || 92), "tuxedo");
-        assert_eq!(pick_cat(&mut || 96), "tuxedo");
-        assert_eq!(pick_cat(&mut || 97), "siamese");
-        assert_eq!(pick_cat(&mut || 99), "siamese");
+        assert_eq!(pick_cat(&mut || 8), "grey");
+        assert_eq!(pick_cat(&mut || 9), "ginger");
+        assert_eq!(pick_cat(&mut || 53), "cow"); // 9×6 = 54 미만이면 흔함
+        assert_eq!(pick_cat(&mut || 54), "pink");
+        assert_eq!(pick_cat(&mut || 77), "russian");
+        assert_eq!(pick_cat(&mut || 78), "brown"); // 54 + 6×4 = 78부터 에픽
+        assert_eq!(pick_cat(&mut || 90), "tuxedo"); // 78 + 4×3 = 90부터 유니크
+        assert_eq!(pick_cat(&mut || 95), "bengal");
+        assert_eq!(pick_cat(&mut || 96), "siamese"); // 90 + 3×2 = 96부터 레전더리
+        assert_eq!(pick_cat(&mut || 98), "ragdoll");
+        assert_eq!(pick_cat(&mut || 99), "ragdoll");
     }
 
     #[test]
@@ -1480,22 +1494,22 @@ mod churu_tests {
         let err = gacha_roll(&mut s, &mut || 0).unwrap_err();
         assert!(err.contains("모두 모았어요"));
         assert_eq!(s.churu, 10_000);
-        assert_eq!(s.owned.len(), 12);
+        assert_eq!(s.owned.len(), 18);
     }
 
     #[test]
     fn gacha_info_lists_five_tiers_summing_to_100_percent() {
         let info = gacha_info_value();
         assert_eq!(info.price, 25);
-        assert_eq!(info.cats.len(), 11);
+        assert_eq!(info.cats.len(), 17);
         assert_eq!(info.cats.iter().map(|c| c.percent).sum::<f64>(), 100.0);
         // (등급, 한 마리당 확률, 그 등급의 고양이)
         let expected: &[(&str, f64, &[&str])] = &[
-            ("흔함", 14.0, &["grey", "ginger", "cream", "bicolor"]),
-            ("레어", 8.0, &["pink", "black", "silver"]),
-            ("에픽", 6.0, &["brown", "calico"]),
-            ("유니크", 5.0, &["tuxedo"]),
-            ("레전더리", 3.0, &["siamese"]),
+            ("흔함", 9.0, &["grey", "ginger", "cream", "bicolor", "gingerwhite", "cow"]),
+            ("레어", 6.0, &["pink", "black", "silver", "russian"]),
+            ("에픽", 4.0, &["brown", "calico", "tortie"]),
+            ("유니크", 3.0, &["tuxedo", "bengal"]),
+            ("레전더리", 2.0, &["siamese", "ragdoll"]),
         ];
         for (tier, percent, ids) in expected {
             let found: Vec<&str> = info.cats.iter().filter(|c| c.tier == *tier).map(|c| c.id).collect();
