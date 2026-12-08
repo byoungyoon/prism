@@ -18,8 +18,9 @@ import { PermissionAsks } from "./PermissionAsks";
 import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { BatchCard, absorbKey, batchHasReport, groupBatches, type BatchItem } from "./BatchCard";
 import { Markdown } from "./Markdown";
-import { ProgressBundle } from "./ProgressBundle";
-import { bundleReports, isBlip } from "../lib/chatFlow";
+import { WorkCard } from "./WorkCard";
+import { isBlip, workGroups } from "../lib/chatFlow";
+import { newCardTest } from "../lib/newCard";
 
 const spring = { type: "spring" as const, stiffness: 260, damping: 28 };
 
@@ -97,14 +98,17 @@ export function UnifiedChat() {
     }
     return out.sort((a, b) => a.at - b.at);
   }, [shown, grouped]);
-  // 팀마다: 같은 요청의 보고는 한 진행 상자로
-  const flows = useMemo(() => Object.fromEntries(shown.map(({ project, team }) => [project.id, bundleReports(team.chat.filter((m) => !grouped.absorbed.has(absorbKey(project.id, m))))])), [shown, grouped]);
-  const bundleOf = (it: ChatItem) => (it.m.kind === "report" ? flows[it.pid]?.of.get(it.m.id) : undefined);
-  const hasReport = items.some((it) => ("card" in it ? batchHasReport(it.card) : it.m.kind === "report"));
+  // 팀마다: 같은 요청에서 나간 일은 작업 카드 하나로 (보고·총괄의 답은 그 카드에 흡수)
+  const flows = useMemo(() => Object.fromEntries(shown.map(({ project, team }) => [project.id, workGroups(team.chat, newCardTest(team.tasks))])), [shown]);
+  const workAt = (it: ChatItem) => flows[it.pid]?.at.get(it.m.id);
+  const hasReport = items.some((it) => ("card" in it ? batchHasReport(it.card) : it.m.kind === "report" || !!workAt(it)));
 
   const shownItems = items.filter((it) => {
+    if ("card" in it) return view === "all" || view === "chat" || batchHasReport(it.card);
+    const work = workAt(it);
+    if (!work && flows[it.pid]?.absorbed.has(it.m.id)) return false; // folded into its work card
     if (view === "all") return true;
-    if ("card" in it) return view === "chat" || batchHasReport(it.card);
+    if (work) return true;
     return (view === "report") === (it.m.kind === "report");
   });
 
@@ -114,7 +118,7 @@ export function UnifiedChat() {
   // 팀별 적용 대기 카드(보고가 채팅에 있는 것만)와, 묶음 카드가 들어갈 마지막 보고 자리
   const pendingOf = (pid: string, team: { tasks: Task[]; chat: ChatMsg[] }) => {
     const batched = batchedIds(team.chat); // 보고 묶음 카드에 이미 있는 것은 빼고
-    const bundled = new Set([...(flows[pid]?.of.values() ?? [])].flatMap((b) => b.cards));
+    const bundled = new Set((flows[pid]?.groups ?? []).flatMap((g) => g.cards));
     return team.tasks.filter((t) => t.stage === "review" && !batched.has(t.id) && !bundled.has(t.id) && !redoOf(team.tasks, t.id) && items.some((i) => "m" in i && i.pid === pid && i.m.kind === "report" && i.m.taskIds[0] === t.id));
   };
   const lastPendingKey: Record<string, string> = {};
@@ -339,16 +343,17 @@ export function UnifiedChat() {
                   </motion.div>
                 );
             }
-            const bundle = bundleOf(it);
-            if (bundle) {
-              // 같은 요청의 보고들은 가장 최근 보고 자리에 진행 상자 하나로
-              if (bundle.at !== it.m.id) return null;
+            const work = workAt(it);
+            if (work) {
+              // 이 요청의 작업 카드: 총괄의 접수 한 줄 아래에서 제자리에서 상태만 바뀐다
+              const said = it.m.kind !== "report" && view !== "report";
               return (
                 <motion.div key={it.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex w-full max-w-[94%] flex-col gap-1 self-start">
                   <span className="text-[11px] text-ink-2">
                     {team.project.name} · {clock(it.at)}
                   </span>
-                  <ProgressBundle bundle={bundle} tasks={team.team.tasks} project={team.project} />
+                  {said && <div className="glass-soft self-start rounded-[4px_14px_14px_14px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={it.m.text} /></div>}
+                  {view !== "chat" && <WorkCard group={work} tasks={team.team.tasks} project={team.project} leadBusy={team.team.agents.some((a) => a.role === "lead" && a.status === "work")} />}
                 </motion.div>
               );
             }
