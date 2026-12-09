@@ -2747,8 +2747,10 @@ fn prune_finished(agents: &mut Vec<Agent>, tasks: &mut [Task]) -> Vec<String> {
     drop
 }
 
-/// How long a 작업자 may rest in the lounge before it clocks out for good.
-const REST_MAX_MS: u64 = 30 * 60 * 1000;
+/// How long a 작업자 may rest in the lounge with no new card before it clocks out for good (its
+/// session was already closed when the card finished). A later follow-up on its old card starts a
+/// new 작업자 with that card's context (see `follow_up_after_clock_out`).
+const REST_MAX_MS: u64 = 10 * 60 * 1000;
 
 /// Its card is done: the 작업자 goes to the lounge instead of leaving — session closed (the caller
 /// kills the process), nothing sent to it any more, ready for the next card.
@@ -2846,6 +2848,15 @@ const NO_REPLY_AFTER_MS: u64 = 5 * 60 * 1000;
 
 fn no_reply_due(sent_at: u64, now: u64) -> bool {
     now.saturating_sub(sent_at) > NO_REPLY_AFTER_MS
+}
+
+/// The goal of a follow-up whose old 작업자 is gone: the follow-up text, the old card's goal and
+/// result, and its branch to merge first (the new member starts from the team branch).
+fn inherited_goal(prev: &Task, text: &str) -> String {
+    let result = prev.summary.clone().unwrap_or_else(|| short(&prev.goal, 200));
+    let branch = prev.branch.as_deref().map(|b| format!(" 이전 작업 브랜치 {b}의 변경을 git merge 해서 이어서 하세요.")).unwrap_or_default();
+    let undone = if prev.undone { "\n(주의: 사용자가 이전 카드의 적용을 되돌렸어요. 그 변경이 다시 필요하면 되돌리기 커밋(Revert)을 git revert 해서 살려 두고 작업하세요.)" } else { "" };
+    format!("{}\n\n[이어서 하는 일 — 이전 카드 {}: {}] 이전 목표: {} / 이전 결과: {result}{branch}\n(이전 담당자는 퇴근했어요. 이전 작업은 이 팀 브랜치와 git 기록에 있어요.){undone}", text.trim(), prev.id, short(&prev.title, 40), short(&prev.goal, 200))
 }
 
 /// A resting 작업자 that can take a new card from `parent` (the one resting the shortest: its
@@ -4528,7 +4539,11 @@ impl TeamManager {
             return Err(format!("{tid}는 아직 시작 전이에요"));
         }
         let aid = task.assignee.clone().ok_or("아직 아무도 맡지 않은 일이에요")?;
-        let agent = team.agent(&aid).cloned().ok_or("담당자를 찾을 수 없어요")?;
+        let agent = match team.agent(&aid).cloned() {
+            Some(a) => a,
+            // it rested too long and clocked out: a new 작업자 takes the card, with its context
+            None => return self.follow_up_after_clock_out(team, &task, text, from_user),
+        };
         let pid = team.project.id.clone();
         let running = |a: &str| self.drivers.lock().unwrap().contains_key(&format!("{pid}/{a}"));
         let alive = running(&aid);
@@ -4656,6 +4671,46 @@ impl TeamManager {
             self.inject(team, &aid, format!("[Prism 추가 작업 · {tid}에 이어서]\n{card}"));
         }
         Ok(format!("{tid}에 이어서 {fid}를 {}에게 맡겼어요. 끝나면 '[Prism 보고]'가 와요.", agent.name))
+    }
+
+    /// A follow-up whose 작업자 has already clocked out: the new card goes into the queue with the old
+    /// card's goal, result and branch, and `process_queue` gives it to a resting or new 작업자.
+    fn follow_up_after_clock_out(&self, team: &mut Team, task: &Task, text: &str, from_user: bool) -> Result<String, String> {
+        let by = if from_user { "사용자" } else { "총괄" };
+        let parent = if team.agent(&task.requested_by).is_some() { task.requested_by.clone() } else { "lead".to_string() };
+        team.next_task += 1;
+        let fid = format!("T-{}", team.next_task);
+        let now = now_ms();
+        team.tasks.push(Task {
+            slides: slides_of(text),
+            id: fid.clone(),
+            title: short(text, 30),
+            goal: inherited_goal(task, text),
+            files: vec![],
+            done_when: vec![],
+            requested_by: parent,
+            assignee: None,
+            role: "worker".into(),
+            model: None,
+            stage: "queued".into(),
+            summary: None,
+            branch: None,
+            base: None,
+            created_at: now,
+            updated_at: now,
+            follow_of: Some(task.id.clone()),
+            check: None,
+            shots: vec![],
+            applied: None,
+            undone: false,
+            who: None,
+            started_at: None,
+            reported_at: None,
+            progress: None,
+        });
+        team.log(format!("{by}가 {}에 이어서 {fid}를 맡겼다. 담당자는 퇴근해서 새 팀원이 이어받는다.", task.id), None);
+        self.process_queue(team);
+        Ok(format!("{}에 이어서 {fid}를 맡겼어요. 담당자는 퇴근해서 새 팀원이 이어받아요. 끝나면 '[Prism 보고]'가 와요.", task.id))
     }
 
     /// The report card's "이어서 시키기": the user hands more work to whoever did `tid`.
@@ -8860,11 +8915,11 @@ mod rest_tests {
     }
 
     #[test]
-    fn resting_over_thirty_minutes_clocks_out() {
+    fn resting_over_ten_minutes_clocks_out() {
         let mut agents = vec![worker("W7", "W1", "T-1"), worker("W8", "W2", "T-2"), worker("W9", "W3", "T-3")];
         let mut tasks = vec![card("T-1", "a", "done", "W7", None), card("T-2", "b", "done", "W8", None), card("T-3", "c", "running", "W9", None)];
         let now = 100 * 60_000;
-        rest_agent(&mut agents[0], now - 31 * 60_000); // rested 31 min
+        rest_agent(&mut agents[0], now - 11 * 60_000); // rested 11 min
         rest_agent(&mut agents[1], now - 5 * 60_000); // 5 min
         let gone = retire_resting(&mut agents, &mut tasks, now);
         assert_eq!(gone, vec!["W7".to_string()]);
@@ -8886,6 +8941,20 @@ mod rest_tests {
         assert_eq!(plan_delivery(false, true), Some(Delivery::Reopen));
         assert!(card_open("review") && card_open("running"));
         assert!(!card_open("done") && !card_open("failed"));
+    }
+
+    #[test]
+    fn a_follow_up_after_clock_out_carries_the_old_card_into_the_new_goal() {
+        let mut prev = card("T-1", "로그인 고치기", "done", "W7", Some("로그인 버그를 고쳤어요"));
+        prev.goal = "로그인 화면 오류 고치기".into();
+        prev.branch = Some("prism/r/t-1".into());
+        let g = inherited_goal(&prev, "  비밀번호 찾기도 해줘  ");
+        assert!(g.starts_with("비밀번호 찾기도 해줘"), "{g}");
+        assert!(g.contains("T-1") && g.contains("로그인 버그를 고쳤어요") && g.contains("로그인 화면 오류 고치기"), "{g}");
+        assert!(g.contains("prism/r/t-1"), "the old branch is named: {g}");
+        assert!(!g.contains("되돌리기"), "{g}");
+        prev.undone = true;
+        assert!(inherited_goal(&prev, "x").contains("되돌리기"), "an undone result says so");
     }
 
     #[test]
