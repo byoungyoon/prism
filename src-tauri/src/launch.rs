@@ -255,7 +255,50 @@ fn claude(c: &Ctx) -> Result<Launch, String> {
     ]);
     let mut env: Vec<(String, String)> = c.home.clone().map(|h| ("CLAUDE_CONFIG_DIR".to_string(), h)).into_iter().collect();
     env.push(("MCP_TOOL_TIMEOUT".into(), "600000".into())); // approvals wait for a person
+    env.extend(claude_model_env(c.model));
     Ok(Launch { program: "claude".into(), args, env, first_message: c.prompt.clone(), resume_args: vec![], acp: None, fallback_models: vec![] })
+}
+
+/// Keeps a Claude member on the model it was given:
+/// - the sub-agents it starts itself (Agent tool, workflows) run on that same model — with
+///   `_FORCE` the Agent tool loses its `model` choice, so it can't pick opus for them;
+/// - fast mode stays off (on a model without it, turning it on switches the session to Opus).
+/// With no model set (the CLI's default) there is nothing to pin sub-agents to.
+fn claude_model_env(model: &str) -> Vec<(String, String)> {
+    let mut env = vec![("CLAUDE_CODE_DISABLE_FAST_MODE".to_string(), "1".to_string())];
+    if !model.is_empty() {
+        env.extend([
+            ("CLAUDE_CODE_SUBAGENT_MODEL".to_string(), model.to_string()),
+            ("CLAUDE_CODE_SUBAGENT_MODEL_FORCE".to_string(), "1".to_string()),
+            ("CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL".to_string(), model.to_string()),
+        ]);
+    }
+    env
+}
+
+/// How strong (and costly) a Claude model is: haiku < sonnet < opus < fable. None = not a Claude
+/// model name we know (another CLI's model, or empty = the CLI's default).
+pub fn claude_model_rank(m: &str) -> Option<u8> {
+    let m = m.to_ascii_lowercase();
+    [("haiku", 1), ("sonnet", 2), ("opus", 3), ("fable", 4)].into_iter().find(|(n, _)| m.contains(n)).map(|(_, r)| r)
+}
+
+/// Whether `used` is a stronger Claude model than `allowed` (the member's set model).
+pub fn above_model(used: &str, allowed: &str) -> bool {
+    matches!((claude_model_rank(used), claude_model_rank(allowed)), (Some(u), Some(a)) if u > a)
+}
+
+/// The model a member works with: the team setting for its role (`limit`), or the card's own
+/// model when that is the same or cheaper. A card can lower the model, never raise it above what
+/// the user set. With no team model (the CLI's default, often Opus) a card may only pick
+/// sonnet or haiku. A card model we can't rank is ignored.
+pub fn capped_model(card: Option<&str>, limit: &str) -> String {
+    let Some(card) = card.map(str::trim).filter(|m| !m.is_empty()) else { return limit.into() };
+    match (claude_model_rank(card), claude_model_rank(limit)) {
+        (Some(c), Some(l)) if c <= l => card.into(),
+        (Some(c), None) if limit.is_empty() && c <= 2 => card.into(),
+        _ => limit.into(),
+    }
 }
 
 // ── Codex ─────────────────────────────────────────────
@@ -844,5 +887,73 @@ mod budget_tests {
         assert!(engines_for(&c).is_empty(), "normal work gets no design engines");
         c.design_tools = true;
         assert_eq!(engines_for(&c).len(), installed_engines().len());
+    }
+}
+
+#[cfg(test)]
+mod model_tests {
+    use super::*;
+
+    fn arg_after<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
+        args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1)).map(String::as_str)
+    }
+    fn env_of<'a>(env: &'a [(String, String)], k: &str) -> Option<&'a str> {
+        env.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn a_card_can_lower_the_team_model_but_never_raise_it() {
+        assert_eq!(capped_model(None, "sonnet"), "sonnet");
+        assert_eq!(capped_model(Some(""), "sonnet"), "sonnet");
+        assert_eq!(capped_model(Some("haiku"), "sonnet"), "haiku");
+        assert_eq!(capped_model(Some("sonnet"), "sonnet"), "sonnet");
+        assert_eq!(capped_model(Some("opus"), "sonnet"), "sonnet", "a card can't raise sonnet to opus");
+        assert_eq!(capped_model(Some("opus"), "haiku"), "haiku");
+        assert_eq!(capped_model(Some("claude-opus-5-5"), "claude-sonnet-5-5"), "claude-sonnet-5-5");
+        assert_eq!(capped_model(Some("sonnet"), "opus"), "sonnet");
+        // no team model (CLI default): only the cheaper ones
+        assert_eq!(capped_model(Some("haiku"), ""), "haiku");
+        assert_eq!(capped_model(Some("opus"), ""), "");
+        // names we can't rank (another CLI's model) never replace the setting
+        assert_eq!(capped_model(Some("gpt-5"), "sonnet"), "sonnet");
+        assert_eq!(capped_model(Some("opus"), "gpt-5"), "gpt-5");
+    }
+
+    #[test]
+    fn only_a_stronger_model_counts_as_above() {
+        assert!(above_model("claude-opus-5-5", "sonnet"));
+        assert!(above_model("claude-sonnet-5-5", "haiku"));
+        assert!(!above_model("claude-haiku-5-5", "sonnet"), "Claude Code's own small helper model is fine");
+        assert!(!above_model("claude-sonnet-5-5", "sonnet"));
+        assert!(!above_model("claude-opus-5-5", ""), "no model set: nothing to compare");
+    }
+
+    /// A member launched with haiku/sonnet keeps it on a fresh start and on every restart (resume),
+    /// and so do the sub-agents it starts itself.
+    #[test]
+    fn the_set_model_survives_restarts_and_pins_sub_agents() {
+        let dir = std::env::temp_dir().join(format!("prism-t240-model-{}", std::process::id()));
+        for model in ["haiku", "sonnet"] {
+            for resume in [None, Some("s".to_string())] {
+                let l = build(&Ctx {
+                    kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir: &dir,
+                    model, effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
+                    resume: resume.clone(), cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
+                })
+                .unwrap();
+                assert_eq!(arg_after(&l.args, "--model"), Some(model), "resume={resume:?}");
+                assert_eq!(env_of(&l.env, "CLAUDE_CODE_SUBAGENT_MODEL"), Some(model));
+                assert_eq!(env_of(&l.env, "CLAUDE_CODE_SUBAGENT_MODEL_FORCE"), Some("1"));
+                assert_eq!(env_of(&l.env, "CLAUDE_CODE_WORKFLOW_SUBAGENT_MODEL"), Some(model));
+                assert_eq!(env_of(&l.env, "CLAUDE_CODE_DISABLE_FAST_MODE"), Some("1"));
+            }
+        }
+    }
+
+    #[test]
+    fn no_model_set_pins_nothing_but_still_keeps_fast_mode_off() {
+        let env = claude_model_env("");
+        assert_eq!(env_of(&env, "CLAUDE_CODE_SUBAGENT_MODEL"), None);
+        assert_eq!(env_of(&env, "CLAUDE_CODE_DISABLE_FAST_MODE"), Some("1"));
     }
 }
