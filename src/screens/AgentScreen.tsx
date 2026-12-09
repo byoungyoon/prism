@@ -174,10 +174,11 @@ export function AgentScreen({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-auto flex-wrap gap-3 overflow-auto p-3">
+      {/* wide: one row that fills the height, so each column scrolls inside itself; narrow: stacked and the page scrolls */}
+      <div className="flex min-h-0 flex-auto flex-nowrap gap-3 overflow-hidden p-3 max-[820px]:flex-wrap max-[820px]:overflow-auto">
         <section
           aria-label={`${catName(agent)} 작업 화면`}
-          className={`flex min-h-[420px] min-w-0 flex-[999_1_560px] flex-col overflow-hidden rounded-2xl ${agent.structured ? "glass" : ""}`}
+          className={`flex min-h-0 min-w-0 flex-[999_1_560px] flex-col overflow-hidden rounded-2xl max-[820px]:h-[68dvh] max-[820px]:min-h-[420px] ${agent.structured ? "glass" : ""}`}
           style={agent.structured ? undefined : { background: "var(--term-bg)", color: "#e9e1d5", boxShadow: "0 20px 40px rgba(120,90,50,0.22)" }}
         >
           <div
@@ -188,7 +189,7 @@ export function AgentScreen({ id }: { id: string }) {
             <span className="flex-auto" />
             <span className="shrink-0 whitespace-nowrap">{live ? "실시간 화면" : "작업 종료"}</span>
           </div>
-          <div className={`min-h-0 flex-auto ${agent.structured ? "flex flex-col" : "p-3"}`}>
+          <div className={agent.structured ? "flex min-h-0 flex-auto flex-col" : "min-h-0 flex-auto p-3"}>
             {agent.structured ? (
               <Transcript projectId={team?.projectId ?? null} agentId={agent.id} working={agent.status === "work"} />
             ) : live ? (
@@ -234,7 +235,7 @@ export function AgentScreen({ id }: { id: string }) {
           </div>
         </section>
 
-        <aside aria-label={`${catName(agent)} 정보`} className="flex min-w-0 max-w-[360px] flex-[1_1_320px] flex-col gap-3">
+        <aside aria-label={`${catName(agent)} 정보`} className="flex min-h-0 min-w-0 max-w-[360px] flex-[1_1_320px] flex-col gap-3 overflow-y-auto">
           {escs.map((m) => (
             <div key={m.id} className="glass flex flex-col gap-2 rounded-2xl p-4" style={{ borderColor: "var(--block)" }}>
               <span className="text-[12px] font-semibold" style={{ color: "var(--block-ink)" }}>결정 필요</span>

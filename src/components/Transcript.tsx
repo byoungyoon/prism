@@ -71,11 +71,23 @@ function Row({ e }: { e: TranscriptEntry }) {
 export function Transcript({ projectId, agentId, working }: { projectId: string | null; agentId: string; working: boolean }) {
   const entries = useTranscript(projectId, agentId);
   const box = useRef<HTMLDivElement>(null);
+  // follow new lines only while the reader is at the bottom; otherwise offer a way back down
+  const pinned = useRef(true);
+  const [away, setAway] = useState(false);
+  const onScroll = () => {
+    const el = box.current;
+    if (!el) return;
+    pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+    setAway(!pinned.current);
+  };
   useEffect(() => {
-    box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" });
+    const el = box.current;
+    // first time it is shown (and each new line while pinned) sits on the newest line, with no animation
+    if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [entries.length]);
   return (
-    <div ref={box} className="flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto p-4">
+    <div className="relative flex min-h-0 flex-auto flex-col">
+    <div ref={box} onScroll={onScroll} className="flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto p-4">
       {entries.length === 0 && <span className="m-auto text-[13px] text-ink-2">아직 주고받은 내용이 없어요.</span>}
       <AnimatePresence initial={false}>
         {entries.map((e, i) => (
@@ -92,6 +104,15 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
           ))}
         </div>
       )}
+    </div>
+    {away && (
+      <button
+        onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
+        className="glass absolute bottom-3 left-1/2 min-h-[32px] -translate-x-1/2 rounded-full px-3.5 text-[12.5px] font-medium"
+      >
+        맨 아래로 ↓
+      </button>
+    )}
     </div>
   );
 }
