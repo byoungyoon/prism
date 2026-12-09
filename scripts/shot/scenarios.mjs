@@ -471,6 +471,46 @@ const SCENARIOS = {
     };
   },
 
+  // 긴 내용이 든 대화(가로 스크롤 검사용): 긴 경로·링크·영어 단어·코드 블록·표·작업 카드 여러 개 (-s longchat; 팀 둘이면 전체 대화)
+  longchat: (now) => {
+    const LONG_PATH = "/Users/demo/projects/very-long-project-name/src/components/dashboard/widgets/SpreadsheetPreviewWidgetWithFilters.tsx";
+    const LONG_URL = "https://example.com/some/really/long/path/that/never/breaks/naturally?query=abcdefghijklmnopqrstuvwxyz0123456789&other=thing";
+    const WORD = "Supercalifragilisticexpialidocious_ThisIsAnExtremelyLongIdentifierWithoutAnySpacesInIt";
+    const CODE = "```\nconst result = await someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, argumentNumberThree, { option: true });\n```";
+    const TABLE = "| 파일 | 바뀐 곳 | 설명 |\n|---|---|---|\n| " + LONG_PATH + " | 24줄 | 필터를 붙였어요 |";
+    const build = (pid, name, base) => {
+      const agents = [agent(now, `${pid}-l`, "총괄", "lead", "wait", null), agent(now, `${pid}-w1`, "W1", "worker", "work", `${base}1`)];
+      const long = { goal: "", files: [LONG_PATH] };
+      const tasks = [
+        task(now, `T-${base}1`, `${LONG_PATH} 고치기`, `${pid}-w1`, "running", `${pid}-l`, long),
+        task(now, `T-${base}2`, `${WORD} 이름 바꾸기`, `${pid}-w1`, "review", `${pid}-l`, { ...long, summary: `${LONG_PATH} 를 고쳤어요. ${WORD}`, check: "passed" }),
+        task(now, `T-${base}3`, "링크 정리", `${pid}-w1`, "done", `${pid}-l`, { summary: `${LONG_URL} 정리 끝` }),
+      ];
+      const chat = [
+        msg(1, "me", `@${name} ${LONG_PATH} 이 파일 좀 봐줘 ${WORD}`, now - 900_000 + base),
+        msg(2, "lead", `네, 이렇게 나눌게요. 경로: \`${LONG_PATH}\`\n링크: ${LONG_URL}\n${WORD}\n\n${CODE}\n\n${TABLE}`, now - 890_000 + base, { taskIds: [`T-${base}1`, `T-${base}2`, `T-${base}3`] }),
+        msg(3, "report", `T-${base}2 끝: ${LONG_PATH} ${WORD}`, now - 60_000 + base, { taskIds: [`T-${base}2`] }),
+        msg(4, "me", `${LONG_URL} 도 확인해줘`, now - 50_000 + base),
+        msg(5, "lead", `${WORD}${WORD}\n\n${CODE}`, now - 40_000 + base),
+      ];
+      return team(now, pid, name, agents, tasks, chat);
+    };
+    const projects = [project(now, "a", "데모팀"), project(now, "b", "a-really-long-team-name-without-spaces")];
+    return { prefs: prefs(), projects, teams: { a: build("a", "데모팀", 1), b: build("b", projects[1].name, 2) }, focus: "a", edit: null };
+  },
+
+  // 같은 긴 대화를 팀 하나로(팀별 대화) · Slides 팀 화면에서 (--screen slides-team)
+  "longchat-one": (now) => {
+    const d = SCENARIOS.longchat(now);
+    return { ...d, projects: [d.projects[0]], teams: { a: d.teams.a } };
+  },
+  "longchat-slides": (now) => {
+    const d = SCENARIOS["slides-team"](now);
+    const long = SCENARIOS.longchat(now).teams.a;
+    d.teams.deck = { ...d.teams.deck, chat: long.chat, tasks: [...d.teams.deck.tasks, ...long.tasks] };
+    return d;
+  },
+
   // 팀이 없을 때: 홈 화면(프로젝트 목록만)
   empty: (now) => ({
     prefs: prefs(),

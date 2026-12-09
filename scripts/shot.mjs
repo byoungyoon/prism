@@ -1192,6 +1192,28 @@ async function capture(browser, base, o, data, log) {
       saved.push(file);
     }
 
+    // 채팅 화면: 가로로 넘치는(가로 스크롤이 생기는) 영역이 있으면 알린다. 코드 블록·표는 자체 가로 스크롤이라 뺀다.
+    if (screen === "chat" || screen.startsWith("slides")) {
+      const wide = await shown.evaluate(() => {
+        const name = (el) => `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 60)}`;
+        const scrolls = [...document.querySelectorAll("*")]
+          .filter((el) => !el.closest("pre, table, .xterm") && !el.querySelector(":scope > table") && el.scrollWidth > el.clientWidth + 1 && ["auto", "scroll"].includes(getComputedStyle(el).overflowX))
+          .map((el) => `${name(el)} ${el.scrollWidth}>${el.clientWidth}`);
+        // 가로 스크롤을 막아 둔 대화 영역 안에서 오른쪽으로 삐져나가 잘린 글·카드
+        const cut = [...document.querySelectorAll("[class*='overflow-x-hidden'][class*='overflow-y-auto']")].flatMap((box) => {
+          const right = box.getBoundingClientRect().right;
+          // 말줄임(…)·자체 가로 스크롤처럼 중간에서 일부러 가린 것은 뺀다
+          const clipped = (el) => {
+            for (let p = el.parentElement; p && p !== box; p = p.parentElement) if (getComputedStyle(p).overflowX !== "visible") return true;
+            return false;
+          };
+          return [...box.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > right + 1 && !clipped(el)).map((el) => `잘림: ${name(el)}`);
+        });
+        return [...scrolls, ...cut];
+      });
+      log(wide.length ? `⚠ 가로로 넘치는 영역 ${wide.length}곳:\n  ${wide.join("\n  ")}` : "가로 넘침 없음");
+    }
+
     const stem = `${o.name || o.scenario}-${screen}-${o.width}-${o.theme}`;
     for (let i = 0; i < o.frames; i++) {
       if (i > 0) await shown.waitForTimeout(o.interval);

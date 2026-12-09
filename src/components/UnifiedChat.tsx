@@ -310,7 +310,7 @@ export function UnifiedChat() {
 
       {/* one timeline */}
       {hasReport && <ChatFilter value={view} onChange={setView} />}
-      <div ref={scrollRef} className="flex flex-auto flex-col gap-3 overflow-y-auto p-3.5">
+      <div ref={scrollRef} className="flex min-w-0 flex-auto flex-col gap-3 overflow-x-hidden overflow-y-auto p-3.5 [overflow-wrap:anywhere]">
         {items.length === 0 && (
           <p className="m-auto max-w-[240px] text-center text-[13px] leading-relaxed text-ink-2">
             총괄들에게 하고 싶은 일을 말해보세요.
@@ -352,7 +352,7 @@ export function UnifiedChat() {
                   <span className="text-[11px] text-ink-2">
                     {team.project.name} · {clock(it.at)}
                   </span>
-                  {said && <div className="glass-soft self-start rounded-[4px_14px_14px_14px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={it.m.text} /></div>}
+                  {said && <div className="glass-soft max-w-full min-w-0 self-start rounded-[4px_14px_14px_14px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={it.m.text} /></div>}
                   {view !== "chat" && <WorkCard group={work} tasks={team.team.tasks} project={team.project} leadBusy={team.team.agents.some((a) => a.role === "lead" && a.status === "work")} />}
                 </motion.div>
               );

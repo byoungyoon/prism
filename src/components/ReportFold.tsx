@@ -39,7 +39,7 @@ export function FoldCard({ id, who, failed, line, text, pill, footer }: { id?: s
   const [open, setOpen] = useState(false);
   return (
     <div
-      className="flex w-full min-w-0 flex-col rounded-xl"
+      className="flex w-full min-w-0 flex-col rounded-xl [overflow-wrap:anywhere]"
       style={{
         background: failed ? "var(--block-bg)" : "rgba(127,176,138,0.12)",
         border: `1.5px solid ${failed ? "var(--block)" : "rgba(127,176,138,0.55)"}`,
