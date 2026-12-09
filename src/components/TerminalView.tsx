@@ -148,7 +148,14 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
     const input = term.onData((d) => id != null && !preview && void pty.write(id, d));
     // previews don't own the PTY size; the full view does
     const resize = term.onResize(({ cols, rows }) => id != null && !preview && void pty.resize(id, cols, rows));
-    const observer = new ResizeObserver(() => fit.fit());
+    // a resize (or the cell changing height) keeps a reader who was at the bottom on the newest line
+    const observer = new ResizeObserver(() => {
+      const { viewportY, baseY } = term.buffer.active;
+      const wasAtBottom = viewportY >= baseY;
+      fit.fit();
+      if (wasAtBottom) term.scrollToBottom();
+      sync();
+    });
     observer.observe(host);
     if (!preview) term.focus();
 
