@@ -201,7 +201,11 @@ export function AgentScreen({ id }: { id: string }) {
           </div>
           <div
             className="mx-3 mb-3 flex items-center gap-2.5 rounded-xl py-1.5 pl-3.5 pr-1.5"
-            style={{ background: "rgba(255,248,238,0.07)", border: "1px solid rgba(255,240,220,0.14)" }}
+            style={
+              agent.structured
+                ? { background: "var(--chip)", border: "1px solid var(--line)" }
+                : { background: "rgba(255,248,238,0.07)", border: "1px solid rgba(255,240,220,0.14)" }
+            }
           >
             <span className="font-mono" style={{ color: "var(--amber)" }}>›</span>
             <input
@@ -217,7 +221,7 @@ export function AgentScreen({ id }: { id: string }) {
               disabled={!live}
               placeholder={parent ? `직접 지시하기 — 입력하면 ${catName(parent)}에게도 기록돼요` : "메시지 보내기"}
               className="min-h-[34px] min-w-0 flex-auto border-0 bg-transparent font-mono text-[13px] outline-none"
-              style={{ color: "#f3ece2" }}
+              style={{ color: agent.structured ? "var(--text)" : "#f3ece2" }}
             />
             <button
               onClick={send}
