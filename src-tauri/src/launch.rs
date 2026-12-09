@@ -53,21 +53,12 @@ pub struct Launch {
     pub fallback_models: Vec<String>,
 }
 
-/// Commands agents need for the commit → report → merge loop; nothing that leaves the machine.
-pub const SAFE_TOOLS: &[&str] = &[
-    "mcp__prism",
-    "Bash(git status:*)", "Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)",
-    "Bash(git add:*)", "Bash(git commit:*)", "Bash(git merge:*)", "Bash(git branch:*)",
-    "Bash(git checkout:*)", "Bash(git switch:*)", "Bash(git rev-parse:*)", "Bash(git stash:*)",
-    "Bash(ls:*)", "Bash(cat:*)", "Bash(pwd)", "Bash(mkdir:*)", "Bash(head:*)", "Bash(tail:*)", "Bash(wc:*)",
-    "Bash(touch:*)", "Bash(cp:*)", "Bash(find:*)", "Bash(grep:*)", "Bash(rg:*)", "Bash(echo:*)", "Bash(which:*)",
-    // building, testing and running the project the team is making
-    "Bash(npm install:*)", "Bash(npm i:*)", "Bash(npm ci:*)", "Bash(npm run:*)", "Bash(npm test:*)", "Bash(npx:*)",
-    "Bash(pnpm install:*)", "Bash(pnpm add:*)", "Bash(pnpm run:*)", "Bash(pnpm test:*)", "Bash(pnpm build:*)", "Bash(pnpm dev:*)", "Bash(pnpm exec:*)",
-    "Bash(yarn:*)", "Bash(bun:*)", "Bash(node:*)", "Bash(tsc:*)",
-    "Bash(python:*)", "Bash(python3:*)", "Bash(pip install:*)", "Bash(pip3 install:*)", "Bash(pytest:*)", "Bash(uv:*)",
-    "Bash(cargo build:*)", "Bash(cargo test:*)", "Bash(cargo run:*)", "Bash(cargo check:*)", "Bash(go build:*)", "Bash(go test:*)", "Bash(go run:*)",
-];
+/// Tools the CLI lets through without asking. Only Prism's own tools: every shell command (and every
+/// other tool that needs a say) goes to `mcp__prism__approve`, where `team.rs` decides by rule — the
+/// safe list passes at once with no 총괄 turn, and installs, stash, checkout, push, deletes and
+/// anything unknown still go to the 총괄 (then the user). A pre-allowed prefix such as `Bash(npx:*)`
+/// or `Bash(git checkout:*)` would skip that check, so none are listed here.
+pub const SAFE_TOOLS: &[&str] = &["mcp__prism"];
 
 impl Ctx<'_> {
     fn mcp_url(&self) -> String {
@@ -663,6 +654,13 @@ mod deckcraft_tests {
     #[test]
     fn deckcraft_is_not_a_safe_tool() {
         assert!(!SAFE_TOOLS.iter().any(|t| t.contains("deckcraft")));
+    }
+
+    #[test]
+    fn shell_commands_are_not_preallowed_so_the_rule_gate_decides() {
+        // the rule gate (team.rs is_safe_bash) passes the safe list and asks for the rest
+        assert!(SAFE_TOOLS.iter().all(|t| !t.starts_with("Bash")));
+        assert!(SAFE_TOOLS.contains(&"mcp__prism"));
     }
 }
 

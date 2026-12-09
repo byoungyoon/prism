@@ -759,10 +759,16 @@ fn has_flag(args: &[&str], flags: &[&str]) -> bool {
 fn is_safe_simple(cmd: &Simple, workspace: &str, project: &str) -> bool {
     let heredoc = cmd.heredoc.as_deref();
     let mut words: Vec<&Word> = cmd.words.iter().collect();
-    // `CARGO_TARGET_DIR=<the team's shared build folder> cargo …`: the only variable allowed in front
-    let cache = crate::launch::build_cache_dir(project).to_string_lossy().into_owned();
+    // a polling loop's keywords (`until grep -q DONE log; do sleep 5; done`): the words inside are checked alone
+    while words.first().is_some_and(|w| matches!(w.text.as_str(), "while" | "until" | "do" | "done")) {
+        words.remove(0);
+    }
+    if words.is_empty() {
+        return cmd.writes.is_empty() && cmd.heredoc.is_none();
+    }
+    // `CARGO_TARGET_DIR=<a build folder> cargo …`: the only variable allowed in front
     while let Some(value) = words.first().and_then(|w| w.text.strip_prefix("CARGO_TARGET_DIR=")) {
-        if !path_within(value, workspace, &[cache.as_str()]) {
+        if !cargo_target_ok(value, workspace, project) {
             return false;
         }
         words.remove(0);
@@ -1116,6 +1122,19 @@ fn python_reads_only(code: &str) -> bool {
 
 /// `cargo build|test|check|clippy` and `cargo fmt --check`; nothing that moves output elsewhere,
 /// rewrites sources (`clippy --fix`), or swaps in another config.
+/// `CARGO_TARGET_DIR=…` in front of a cargo command: the project's shared build cache, a folder inside
+/// the member's own folder, or a team folder's `target` under `.prism/worktrees` (build output only).
+fn cargo_target_ok(value: &str, workspace: &str, project: &str) -> bool {
+    let cache = crate::launch::build_cache_dir(project).to_string_lossy().into_owned();
+    if path_within(value, workspace, &[cache.as_str()]) {
+        return true;
+    }
+    let worktrees = format!("{project}/.prism/worktrees");
+    let in_own_folder = shell_path_ok_in(value, workspace, &[workspace]) && write_path_ok(value, workspace);
+    let team_target = value.ends_with("/target") && !value.split('/').any(|c| c == ".git") && path_within(value, workspace, &[worktrees.as_str()]);
+    in_own_folder || team_target
+}
+
 fn is_safe_cargo(args: &[&str], workspace: &str) -> bool {
     let Some((&sub, rest)) = args.split_first() else { return false };
     let sub_ok = match sub {
@@ -1921,7 +1940,15 @@ mod auto_allow_tests {
             "cargo test token",
             "cargo build",
             "cargo check",
+            "cargo clippy",
+            "cargo clippy --all-targets -- -D warnings",
+            "CARGO_TARGET_DIR=target cargo check",
             "node scripts/shot.mjs --screen settings",
+            // waiting for a build or a log line
+            "sleep 30",
+            "until grep -q DONE /tmp/build.log; do sleep 5; done",
+            "while true; do sleep 10; done",
+            "npx tsc --noEmit; echo done > /tmp/t255.txt",
             // keeping its own work
             "git add src && git commit -m \"T-96: 안전한 허락 (자동); push | rm 설명\"",
             "git commit -m 'deploy 버튼 > 고침' -m \"Co-Authored-By: A <a@b.c>\"",
@@ -1938,6 +1965,10 @@ mod auto_allow_tests {
             format!("cd {project} && git log --oneline -3"),
             format!("cd {project} && grep -rn foo src | head"),
             format!("git -C {project} status"),
+            // the team folder's build output, and linking the team's node_modules
+            format!("CARGO_TARGET_DIR={project}/.prism/worktrees/team-c217/target cargo check"),
+            format!("ln -sfn {project}/.prism/worktrees/team-c217/node_modules node_modules"),
+            format!("ls -la; ln -sfn {project}/.prism/worktrees/team-c217/node_modules node_modules && ls node_modules"),
         ])
         .collect();
         for cmd in &table {
@@ -1969,6 +2000,23 @@ mod auto_allow_tests {
             "npx cowsay hi",
             "npx -y tsc",
             "npx --yes vite build",
+            // stash, branch switching, merging: the 총괄 decides
+            "git stash",
+            "git checkout main",
+            "git switch -c x",
+            "git merge prism/c217/t-1",
+            "git reset --hard HEAD~1",
+            // a polling loop with a risky body, or cargo's own writes elsewhere
+            "until false; do rm -rf x; done",
+            "while true; do npm install left-pad; done",
+            "cargo clippy --fix --allow-dirty",
+            "CARGO_TARGET_DIR=/usr/local/target cargo check",
+            "CARGO_TARGET_DIR=/tmp/shared/target cargo check",
+            "CARGO_TARGET_DIR=$HOME/target cargo check",
+            "CARGO_TARGET_DIR=../x/target cargo check",
+            "ln -sfn /usr/lib/x node_modules",
+            "ln -sfn /Users/byoungyoonlee/orca/projects/myOrca/node_modules node_modules/x",
+            "sleep 10 && rm -rf node_modules",
             // deleting, moving, processes, root, network
             "rm a.txt",
             "mv a.txt b.txt",
