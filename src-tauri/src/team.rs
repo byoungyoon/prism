@@ -2648,6 +2648,8 @@ pub struct TeamManager {
     tokens: Mutex<crate::tokens::Ledger>,
     /// "project/agent" whose long conversation is being handed over to a new one (mid-card) → its state
     handovers: Mutex<HashMap<String, Handover>>,
+    /// 총괄 whose model was changed while it was answering: its new conversation starts after that answer.
+    model_renew_pending: Mutex<HashSet<String>>,
     /// notices already sent (or about to be): "project/agent" for a broken member, "project/perm/id"
     /// for a request left waiting. Cleared when the member shows life or starts again (see `faults`)
     told: Mutex<HashSet<String>>,
@@ -3344,6 +3346,41 @@ fn start_fresh_conversation(a: &mut Agent, note: String) {
     a.stuck = None;
 }
 
+/// The session is cleared for a new model: the next conversation is new. The card, folder, branch and status stay.
+fn clear_session_for_model(a: &mut Agent) {
+    a.session_id.clear();
+    a.context = 0;
+    a.activity.clear();
+    a.thought = None;
+    a.pending.clear();
+}
+
+/// How a 작업자's model change is carried out (see `set_model`).
+#[derive(Debug, PartialEq, Eq)]
+enum SwitchPlan {
+    /// no card in progress (resting, or clocked out): the session is just cleared
+    Rest,
+    /// mid-turn on a card: the turn is stopped, then the summary, then a new conversation
+    Turn,
+    /// idle on a card: the summary is asked right away, then a new conversation
+    Between,
+    /// blocked on a card: a new conversation carries on the card alone (no summary)
+    Card,
+}
+
+fn switch_plan(a: &Agent, tasks: &[Task]) -> SwitchPlan {
+    let running = a.task_id.as_deref().and_then(|t| tasks.iter().find(|x| x.id == t)).is_some_and(|t| t.stage == "running");
+    if !running {
+        return SwitchPlan::Rest;
+    }
+    match a.status.as_str() {
+        "work" => SwitchPlan::Turn,
+        "wait" => SwitchPlan::Between,
+        "off" | "done" => SwitchPlan::Rest,
+        _ => SwitchPlan::Card,
+    }
+}
+
 fn short(s: &str, n: usize) -> String {
     let s = s.trim();
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
@@ -3458,7 +3495,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), model_renew_pending: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -4494,7 +4531,14 @@ impl TeamManager {
                     return;
                 }
                 // a conversation grown too big is carried along (and paid for) every turn: after this turn, hand over
-                let auto_renew = role == "lead" && !error && team.agent(aid).is_some_and(|a| a.context >= RENEW_CONTEXT);
+                // the 총괄's model was changed while it answered (see `set_model`): its new conversation starts now
+                let model_renew = role == "lead" && self.model_renew_pending.lock().unwrap().remove(pid);
+                if model_renew {
+                    if let Err(e) = self.start_renew(team, false) {
+                        team.log(format!("총괄 새 대화 시작을 못 했어요: {e}"), Some("block"));
+                    }
+                }
+                let auto_renew = role == "lead" && !error && !model_renew && team.agent(aid).is_some_and(|a| a.context >= RENEW_CONTEXT);
                 // a turn that doesn't need shrinking ends the spell of a compaction: the next big one is handled afresh
                 if role == "lead" && !auto_renew {
                     self.compacted.lock().unwrap().remove(pid);
@@ -4537,7 +4581,8 @@ impl TeamManager {
                 self.tokens.lock().unwrap().note_context(pid, aid, n);
                 // a worker's card grown too big: hand it over to a new conversation (mid-turn is fine: it's stopped)
                 if team.agent(aid).is_some_and(|a| handover_due(a, &team.tasks)) && !self.handovers.lock().unwrap().contains_key(&format!("{pid}/{aid}")) {
-                    self.begin_handover(team, aid);
+                    let why = format!("{}의 대화가 길어져 새 대화로 이어간다.", team.name_of(aid));
+                    self.begin_handover(team, aid, why);
                     self.emit(team);
                 }
                 return; // nothing to show: no need to wake the screen
@@ -5026,13 +5071,12 @@ impl TeamManager {
     /// A 작업자·팀장 whose conversation grew past `WORKER_CONTEXT` on its card: its turn is stopped (the
     /// folder and branch stay), it writes a summary, and a new conversation takes over the card. The
     /// member stays "작업 중" on the board the whole time.
-    fn begin_handover(&self, team: &mut Team, aid: &str) {
+    fn begin_handover(&self, team: &mut Team, aid: &str, why: String) {
         let pid = team.project.id.clone();
         let key = format!("{pid}/{aid}");
         let started = now_ms();
         self.handovers.lock().unwrap().insert(key.clone(), Handover { phase: HandoverPhase::Stopping, started });
-        let name = team.name_of(aid);
-        team.log(format!("{name}의 대화가 길어져 새 대화로 이어간다."), None);
+        team.log(why, None);
         let driver = self.drivers.lock().unwrap().get(&key).cloned();
         if let Some(d) = driver {
             d.cancel(); // ends the turn it's on; the end is handled in `handover_turn_end`
@@ -5311,19 +5355,97 @@ impl TeamManager {
         }
     }
 
+    /// A model change starts a new conversation (the old session is never continued on another model).
+    /// 작업자·팀장: a card in progress carries on in a new conversation (its summary comes along); a
+    /// resting one just starts fresh next time. 총괄: a new conversation with the hand-over memo, after
+    /// its current answer if it is busy.
     pub fn set_model(&self, pid: &str, aid: &str, model: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("no team")?;
-        let a = team.agent_mut(aid).ok_or("no agent")?;
+        let a = team.agent(aid).ok_or("no agent")?;
         if a.kind != "claude" {
             return Err("실행 중 모델 변경은 Claude 에이전트만 돼요".into());
         }
-        a.model = model.clone();
-        let name = a.name.clone();
-        team.log(format!("{name}의 모델을 {model}(으)로 바꿨다."), None);
-        self.inject(team, aid, format!("/model {model}"));
+        if aid == "lead" && self.compacting.lock().unwrap().contains_key(pid) {
+            return Err("총괄 대화를 요약하는 중이에요. 잠시 뒤에 다시 눌러 주세요.".into());
+        }
+        let msg = if aid == "lead" { self.switch_lead_model(team, &model)? } else { self.switch_worker_model(team, aid, &model) };
+        team.log(msg, None);
         self.emit(team);
         Ok(())
+    }
+
+    /// 총괄 on a new model: a new conversation with the hand-over memo (`start_renew`), or after its
+    /// answer when busy. Returns the chat line.
+    fn switch_lead_model(&self, team: &mut Team, model: &str) -> Result<String, String> {
+        let pid = team.project.id.clone();
+        let lead = team.agent("lead").cloned().ok_or("총괄이 없어요")?;
+        if let Some(a) = team.agent_mut("lead") {
+            a.model = model.to_string();
+        }
+        if lead.status == "off" {
+            // not on duty: the next 출근 starts the new conversation
+            if let Some(a) = team.agent_mut("lead") {
+                clear_session_for_model(a);
+            }
+            return Ok(format!("총괄 모델을 {model}로 바꿨어요. 다음 출근부터 새 대화로 시작해요."));
+        }
+        // its memo is being written: the conversation starts on the new model when it comes in
+        if self.renewing.lock().unwrap().contains_key(&pid) {
+            return Ok(format!("총괄 모델을 {model}로 바꾸고 새 대화로 시작했어요."));
+        }
+        let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/lead"));
+        if alive && lead.stuck.is_none() && matches!(lead.status.as_str(), "work" | "block") {
+            self.model_renew_pending.lock().unwrap().insert(pid);
+            return Ok(format!("총괄 모델을 {model}로 바꿨어요. 지금 답을 마치면 새 대화로 시작해요."));
+        }
+        self.start_renew(team, false)?;
+        Ok(format!("총괄 모델을 {model}로 바꾸고 새 대화로 시작했어요."))
+    }
+
+    /// 작업자·팀장 on a new model: the next conversation is new. A card in progress is handed over
+    /// (see `switch_plan`). Returns the chat line.
+    fn switch_worker_model(&self, team: &mut Team, aid: &str, model: &str) -> String {
+        let pid = team.project.id.clone();
+        let key = format!("{pid}/{aid}");
+        let name = team.name_of(aid);
+        let plan = team.agent(aid).map(|a| switch_plan(a, &team.tasks)).unwrap_or(SwitchPlan::Rest);
+        if let Some(a) = team.agent_mut(aid) {
+            a.model = model.to_string();
+        }
+        let done = format!("{name} 모델을 {model}로 바꾸고 새 대화로 시작했어요.");
+        match plan {
+            SwitchPlan::Rest => {
+                if team.agent(aid).is_some_and(|a| a.status != "work") {
+                    self.kill_driver(&pid, aid);
+                }
+                if let Some(a) = team.agent_mut(aid) {
+                    clear_session_for_model(a);
+                }
+                format!("{name} 모델을 {model}로 바꿨어요. 다음 일부터 새 대화로 시작해요.")
+            }
+            SwitchPlan::Turn => {
+                // mid-turn: stop it, ask for its summary, then the new conversation takes over the card
+                self.begin_handover(team, aid, format!("{name} 모델을 바꿔 새 대화로 이어간다."));
+                done
+            }
+            SwitchPlan::Between => {
+                // idle on its card: ask for the summary right away
+                let started = now_ms();
+                self.handovers.lock().unwrap().insert(key, Handover { phase: HandoverPhase::Summarizing, started });
+                if self.inject(team, aid, prompts::worker_handover_request()) {
+                    self.arm_handover_timeout(&pid, aid, started);
+                } else {
+                    self.finish_handover(team, aid, None);
+                }
+                done
+            }
+            SwitchPlan::Card => {
+                // blocked or otherwise stuck on its card: no summary, the card alone carries on
+                self.finish_handover(team, aid, None);
+                done
+            }
+        }
     }
 
     /// Stop a member's process. It leaves the driver map right away, so a relaunch can follow
@@ -9472,6 +9594,32 @@ mod handover_tests {
             progress: None,
         };
         (agent, vec![task])
+    }
+
+    #[test]
+    fn a_model_change_picks_the_hand_over_by_what_the_worker_is_doing() {
+        let (a, tasks) = worker("worker", "work", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Turn, "mid-turn on a card: stop, summarize, new conversation");
+        let (a, tasks) = worker("worker", "wait", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Between, "idle on a card: summary asked right away");
+        let (a, tasks) = worker("worker", "block", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Card, "blocked on a card: the card alone");
+        let (a, tasks) = worker("worker", "wait", "done", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Rest, "its card isn't running: only the session is cleared");
+        let (a, tasks) = worker("worker", "off", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Rest, "clocked out: only the session is cleared");
+    }
+
+    #[test]
+    fn a_model_change_clears_the_session_and_keeps_the_card() {
+        let (mut a, _) = worker("worker", "wait", "running", 5);
+        clear_session_for_model(&mut a);
+        assert!(a.session_id.is_empty(), "the next conversation is new");
+        assert_eq!(a.context, 0);
+        assert_eq!(a.task_id.as_deref(), Some("t-1"));
+        assert_eq!(a.cwd, "/work/t-1");
+        assert_eq!(a.branch.as_deref(), Some("prism/run/t-1"));
+        assert_eq!(a.status, "wait");
     }
 
     #[test]
