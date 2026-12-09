@@ -19,7 +19,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { buildScenario, SCENARIO_NAMES, GACHA_INFO, dashMock } from "./shot/scenarios.mjs";
+import { buildScenario, SCENARIO_NAMES, GACHA_INFO, ENHANCE_INFO, dashMock } from "./shot/scenarios.mjs";
 import { PERF_INIT, runPerf } from "./shot/perf.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -79,6 +79,10 @@ const SCREENS = {
   "shop-new": "뽑기 결과: 새 고양이 (-s gacha --wait 2600)",
   "shop-dup": "뽑기 결과: 이미 가진 고양이 (-s gacha-dup --wait 2600)",
   "shop-earn": "상점에서 '더 받으려면?'을 눌러 뜬 츄르 받는 법 말풍선",
+  "shop-enhance": "상점 강화 탭: 고른 고양이(+2) 큰 그림·칭호·장식·강화 버튼, 아래에 +0~+5 고양이 목록 (-s enhance)",
+  "shop-enhance-ok": "강화하기를 누른 결과: 성공해서 +3 고양이 왕 (-s enhance)",
+  "shop-enhance-fail": "강화하기를 누른 결과: 실패, 단계 그대로 (-s enhance-fail)",
+  "shop-enhance-max": "강화 탭에서 +5 전설의 고양이신(젖소)을 고른 모습 (-s enhance)",
   "shop-items": "상점 소품 탭: 물건 카드 격자 (-s gacha-poor: 츄르 120·소품 없음, -s demo: 전부 보유)",
   reward: "츄르를 받은 순간: 잔액 옆에 '+N 출석' 표시",
   gift: "업데이트 보상을 받은 순간: 잔액 옆 '+250 업데이트 보상'과 안내 문구",
@@ -343,6 +347,20 @@ function fakeApi(cmd, args, data) {
     }
     case "gacha_info":
       return GACHA_INFO;
+    case "enhance_info":
+      return ENHANCE_INFO;
+    case "enhance_cat": {
+      // 실제 규칙을 흉내 낸다: 최고 단계·잔액 부족이면 거절, 아니면 그 단계 가격을 뺀다. 결과는 시나리오의 enhanceNext
+      const p = data.prefs;
+      const from = p.enhance?.[args.coat] ?? 0;
+      const step = ENHANCE_INFO.steps[from];
+      if (!step) throw new Error("이미 최고 단계예요");
+      if (p.churu < step.price) throw new Error(`츄르가 ${step.price - p.churu}개 모자라요 (강화 ${step.price}츄르, 있는 츄르 ${p.churu}개)`);
+      const success = (data.enhanceNext ?? "success") === "success";
+      const to = success ? from + 1 : from;
+      data.prefs = { ...p, churu: p.churu - step.price, enhance: { ...p.enhance, [args.coat]: to } };
+      return { coat: args.coat, success, from, to, price: step.price, prefs: data.prefs };
+    }
     case "gacha_pull": {
       // 실제 뽑기 규칙을 흉내 낸다: 다 모았으면 거절, 잔액이 모자라면 거절, 아니면 25츄르 차감 (중복 환급 없음)
       const p = data.prefs;
@@ -1087,6 +1105,14 @@ async function openScreen(page, screen, o, data) {
     if (screen === "shop-earn") await page.getByRole("button", { name: "더 받으려면?" }).click();
     if (screen === "shop-items") await page.getByRole("tab", { name: "소품" }).click();
     if (["shop-roll", "shop-new", "shop-dup"].includes(screen)) await page.getByRole("button", { name: /고양이 뽑기/ }).click();
+    if (screen.startsWith("shop-enhance")) {
+      await page.getByRole("tab", { name: "강화" }).click();
+      if (screen === "shop-enhance-max") await page.getByRole("button", { name: /\+5$/ }).click();
+      if (screen === "shop-enhance-ok" || screen === "shop-enhance-fail") {
+        await page.getByRole("button", { name: /^강화하기/ }).click();
+        await page.getByRole("status").filter({ hasText: /성공|실패/ }).waitFor({ timeout: 5000 }).catch(() => {});
+      }
+    }
   }
   if (screen === "reward") await page.evaluate(() => window.__app.getState().showReward({ kind: "attend", amount: 80, streak: 7 }));
   if (screen === "gift") {
