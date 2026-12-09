@@ -14,7 +14,6 @@ import { pickLine } from "./chatter";
 import { ensurePixelOffice } from "./pixelOffice";
 import { Playroom } from "./Playroom";
 import { DeskTag, deskLine, type TagMood } from "./DeskTag";
-import { WaitStrip } from "./WaitStrip";
 import { rowCols } from "./deskRows";
 import "./office.css";
 import "./officeGlance.css";
@@ -920,7 +919,6 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
   return (
     <div className="of-room" aria-label="사무실: 팀원들이 일하는 모습" onPointerDown={onRoomDown} onClickCapture={onRoomClick}>
       <div ref={content} className="of-content">
-        <WaitStrip shown={shown} working={deskMembers.filter((m) => m.agent.status === "work").length} resting={waitingAll.length} />
         <div className="of-wall" aria-hidden="true">
           <span className="of-window px-window" />
           <span className="of-window px-window" />
