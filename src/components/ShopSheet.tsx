@@ -1,12 +1,12 @@
-// 상점: 고양이 탭은 츄르로 '뽑기'(확률표·보유 목록·뽑기 연출), 소품 탭은 물건마다 그림·이름·가격과 [사기]/[보유]. 츄르 받는 법은 '더 받으려면?' 말풍선으로만.
+// 상점: 고양이 탭은 츄르로 '뽑기'(확률표·보유 목록·뽑기 연출), 강화 탭은 가진 고양이 강화(EnhancePanel), 소품 탭은 물건마다 그림·이름·가격과 [사기]/[보유]. 츄르 받는 법은 '더 받으려면?' 말풍선으로만.
 import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import { useApp } from "../store";
 import { api, type GachaInfo } from "../lib/api";
 import { EARN, RARITY_CLASS, SHOP, type ShopEntry } from "../lib/shop";
 import { COATS, type Coat } from "./critters/pixel/coats";
-import { FH, FW, K } from "./critters/pixel/art";
-import { strip } from "./critters/pixel/render";
+import { frameSize, strip } from "./critters/pixel/render";
+import { EnhancePanel } from "./EnhancePanel";
 import { ART_SIZE, shopArt } from "./shopArt";
 
 const spring = { type: "spring" as const, stiffness: 320, damping: 30 };
@@ -29,20 +29,30 @@ function ItemPicture({ e }: { e: ShopEntry }) {
   );
 }
 
-/** 사무실과 같은 도트 고양이가 앉은 모습. silhouette면 털색 없이 회색 그림자 (아직 못 얻은 고양이) */
-export function CatPicture({ coat, silhouette = false }: { coat: Coat; silhouette?: boolean }) {
-  // 그림 한 칸(FW·K × FH·K)에서 위쪽 빈 곳(감정 표시 자리)은 잘라내고 보여준다. 그림자 모양은 흰 고양이로 통일
-  const url = strip(silhouette ? COATS[0] : coat, "look", [1], "plain");
+/** 사무실과 같은 도트 고양이가 앉은 모습. silhouette면 털색 없이 회색 그림자 (아직 못 얻은 고양이). level이면 강화 장식까지 */
+export function CatPicture({ coat, silhouette = false, level = 0 }: { coat: Coat; silhouette?: boolean; level?: number }) {
+  // 그림 한 칸에서 위쪽 빈 곳(감정 표시 자리)은 잘라내고, 발은 칸 아래 같은 자리에 둔다. 장식이 있으면 칸에 맞게 줄인다.
+  // 그림자 모양은 흰 고양이로 통일
+  const lv = silhouette ? 0 : level;
+  const url = strip(silhouette ? COATS[0] : coat, "look", [1], "plain", lv);
+  const { fw, fh } = frameSize(lv);
+  const fit = lv > 0 ? Math.min(56 / fw, 49 / fh) : 1;
   return (
     <span aria-hidden="true" className="relative block size-14 shrink-0 overflow-hidden rounded-[12px]" style={{ background: "var(--chip)" }}>
       <img
         src={url}
-        width={FW * K}
-        height={FH * K}
+        width={fw * fit}
+        height={fh * fit}
         alt=""
         draggable={false}
-        className="absolute top-[-7px] left-[4px] max-w-none"
-        style={{ imageRendering: "pixelated", filter: silhouette ? "brightness(0) invert(0.5)" : undefined, opacity: silhouette ? 0.35 : 1 }}
+        className="absolute max-w-none"
+        style={{
+          left: (56 - fw * fit) / 2,
+          top: 49 - fh * fit,
+          imageRendering: "pixelated",
+          filter: silhouette ? "brightness(0) invert(0.5)" : undefined,
+          opacity: silhouette ? 0.35 : 1,
+        }}
       />
     </span>
   );
@@ -183,7 +193,7 @@ export function ShopSheet() {
   const startGacha = useApp((s) => s.startGacha);
   const releaseGacha = useApp((s) => s.releaseGacha);
   const reduce = useReducedMotion();
-  const [tab, setTab] = useState<"cat" | "item">("cat");
+  const [tab, setTab] = useState<"cat" | "enhance" | "item">("cat");
   /** '더 받으려면?' 말풍선이 열려 있는지 */
   const [earnOpen, setEarnOpen] = useState(false);
   const earnRef = useRef<HTMLDivElement>(null);
@@ -324,7 +334,7 @@ export function ShopSheet() {
           >
             <div className="flex flex-col gap-0.5">
               <span className="text-[17px] font-semibold">츄르 상점</span>
-              <span className="text-[12px] text-ink-2">고양이는 뽑기로, 휴게실·놀이방 물건은 상점에서 얻어요</span>
+              <span className="text-[12px] text-ink-2">고양이는 뽑기로 얻고 강화로 꾸며요. 휴게실·놀이방 물건은 상점에서 얻어요</span>
             </div>
 
             {/* 내 츄르: 크게 */}
@@ -360,6 +370,7 @@ export function ShopSheet() {
               {(
                 [
                   ["cat", "고양이"],
+                  ["enhance", "강화"],
                   ["item", "소품"],
                 ] as const
               ).map(([k, label]) => (
@@ -464,6 +475,8 @@ export function ShopSheet() {
                   </ul>
                 </div>
               </div>
+            ) : tab === "enhance" ? (
+              <EnhancePanel />
             ) : (
               <ul aria-label="소품" className="m-0 grid min-h-0 list-none content-start grid-cols-3 gap-2 overflow-y-auto p-0 pr-1 max-[480px]:grid-cols-2">
                 {list.map((e) => (

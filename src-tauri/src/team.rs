@@ -2867,9 +2867,10 @@ fn handoff_note(prev: Option<&Task>) -> Option<String> {
 }
 
 /// A resting 작업자 takes card `tid`: back to work in a fresh session (empty session id = new) in the
-/// card's own folder, with a short note about the previous card.
-fn wake_agent(a: &mut Agent, tid: &str, cwd: String, branch: Option<String>, handoff: Option<String>, now: u64) {
+/// card's own folder, with a short note about the previous card, on `model` (the new card's).
+fn wake_agent(a: &mut Agent, tid: &str, cwd: String, branch: Option<String>, handoff: Option<String>, model: String, now: u64) {
     a.task_id = Some(tid.into());
+    a.model = model;
     a.status = "work".into();
     a.rest_since = None;
     a.session_id = String::new();
@@ -3931,7 +3932,8 @@ impl TeamManager {
             }
         };
         let task = task_id.as_deref().and_then(|t| team.tasks.iter().find(|x| x.id == t)).cloned();
-        let model = task.as_ref().and_then(|t| t.model.clone()).unwrap_or(model);
+        // a card may lower the team's model for its member, never raise it (see `capped_model`)
+        let model = crate::launch::capped_model(task.as_ref().and_then(|t| t.model.as_deref()), &model);
 
         let (cwd, branch) = work_dir(team, role, task.as_ref(), parent.as_deref())?;
 
@@ -3985,8 +3987,11 @@ impl TeamManager {
         let (cwd, branch) = work_dir(team, "worker", Some(&task), parent.as_deref())?;
         let note = handoff_note(prev_card.as_deref().and_then(|p| team.tasks.iter().find(|t| t.id == p)));
         let now = now_ms();
+        // the model comes from the new card and today's team setting, not from the previous card
+        // (which may have had its own model)
+        let model = crate::launch::capped_model(task.model.as_deref(), &team.project.team.workers.model);
         if let Some(a) = team.agent_mut(aid) {
-            wake_agent(a, tid, cwd, branch, note, now);
+            wake_agent(a, tid, cwd, branch, note, model, now);
         }
         // its old copy is no longer its folder: clear it if its work has landed
         self.sweep_copies(team);
@@ -4082,6 +4087,8 @@ impl TeamManager {
             design_tools,
         })?;
 
+        // which model each start really asks for (restarts and resumes included), for checking later
+        eprintln!("[prism] {pid}/{aid} 시작: {} model={} {}", a.kind, if a.model.is_empty() { "(기본값)" } else { &a.model }, if resume.is_some() { "이어서" } else { "새 대화" });
         let env: Vec<(String, String)> = [("PRISM_AGENT".to_string(), aid.to_string()), ("PRISM_PROJECT".to_string(), pid.clone())]
             .into_iter()
             .chain(launch.env)
@@ -4429,8 +4436,15 @@ impl TeamManager {
             }
             Event::Tokens { model, input, output, cache_read, cache_write, context } => {
                 // a model the CLI didn't name is the member's own
-                if let Some(a) = team.agent(aid) {
+                if let Some(a) = team.agent(aid).cloned() {
                     let model = if model.is_empty() { a.model.clone() } else { model };
+                    // the CLI names the model each turn really used: one stronger than the member's
+                    // own is written in the team log (once per member and model), so it shows
+                    if crate::launch::above_model(&model, &a.model) && self.told.lock().unwrap().insert(format!("{pid}/model/{aid}/{model}")) {
+                        let line = format!("⚠ {}이(가) 설정된 모델({})보다 높은 모델({model})을 썼다.", a.name, a.model);
+                        eprintln!("[prism] {line}");
+                        team.log(line, Some("block"));
+                    }
                     let b = crate::tokens::Bucket { input, output, cache_read, cache_write };
                     self.tokens.lock().unwrap().add(pid, aid, &a.name, a.task_id.as_deref(), &model, b, context);
                 }
@@ -5862,7 +5876,7 @@ impl TeamManager {
                 "goal": { "type": "string", "description": "무엇을 해야 하는지 구체적으로" },
                 "to": { "type": "string", "enum": to_enum },
                 "files": strs, "done_when": strs,
-                "model": { "type": "string", "description": "이 카드만 다른 모델로 (opus/sonnet/haiku). 보통 생략" },
+                "model": { "type": "string", "description": "이 카드만 더 싼 모델로 (sonnet/haiku). 보통 생략. 팀 설정보다 높은 모델은 무시된다" },
                 "follow_up": { "type": "string", "description": "이미 있는 카드의 추가·수정 작업이면 그 카드 ID (예: T-1). 같은 담당자가 맥락을 이어서 맡는다. 새 일이면 생략" }
             }, "required": ["title", "goal", "to"] }
         });
@@ -8789,8 +8803,12 @@ mod rest_tests {
         assert!(note.contains("T-1") && note.contains("표 만들기") && note.contains("표 컴포넌트"), "{note}");
         assert!(!note.contains("아주 긴 목표"), "the old card's goal (long context) is not carried");
         assert!(note.chars().count() < 300);
-        wake_agent(&mut agents[0], "T-2", "/w/t-2".into(), Some("prism/r/t-2".into()), Some(note), 2_000);
+        // the last card ran on its own (opus) model; the new one goes back to the team's haiku
+        agents[0].model = "opus".into();
+        let model = crate::launch::capped_model(None, "haiku");
+        wake_agent(&mut agents[0], "T-2", "/w/t-2".into(), Some("prism/r/t-2".into()), Some(note), model, 2_000);
         let a = &agents[0];
+        assert_eq!(a.model, "haiku", "the previous card's model doesn't carry over");
         assert_eq!((a.name.as_str(), a.id.as_str()), ("W1", "W7"), "same name, same cat");
         assert_eq!(a.task_id.as_deref(), Some("T-2"));
         assert_eq!(a.status, "work");

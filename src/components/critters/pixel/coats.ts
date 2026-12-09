@@ -1,3 +1,5 @@
+import { clampEnhance } from "../../../lib/enhance.ts";
+
 // Eighteen coats for the pixel cat: white, grey, cream, ginger, grey-and-white, silver tabby, black,
 // calico, brown tabby, siamese, pale pink, tuxedo, then ginger-and-white, cow (black patches on white),
 // russian blue, tortoiseshell, bengal, ragdoll. New coats go at the end so earlier picks keep their place. A coat colours the letters of art.ts; stripes
@@ -57,6 +59,16 @@ let OWNED: Coat[] = [COATS[0]];
 export function setOwnedCoats(ids: string[]) {
   const pool = COATS.filter((c) => ids.includes(`cat:${c.id}`));
   OWNED = pool.length ? pool : [COATS[0]];
+}
+
+/** 털색마다 현재 강화 단계 (털색 id → 0~ENHANCE_MAX, Prefs.enhance). 강화는 털색 단위다 */
+let ENHANCE: Record<string, number> = {};
+export function setEnhanceLevels(levels: Record<string, number>) {
+  ENHANCE = levels;
+}
+/** 이 털색의 현재 강화 단계 (없으면 0) */
+export function enhanceLevelOf(coatId: string): number {
+  return clampEnhance(ENHANCE[coatId] ?? 0);
 }
 
 /** 사용자가 팀원마다 직접 고른 털색 (Prefs.coats) */

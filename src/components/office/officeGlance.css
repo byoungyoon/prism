@@ -1,116 +1,5 @@
-/* T-237: 한눈에 보이는 사무실 — 맨 위 "나를 기다려요" 띠, 책상 앞 이름표(누가·무슨 일·얼마나 남았는지),
+/* T-237: 한눈에 보이는 사무실 — 책상 앞 이름표(누가·무슨 일·얼마나 남았는지),
    줄·칸 맞춘 책상 배치, 둥근 모서리와 부드러운 색. office.css 뒤에 읽혀 그 위에 덧씌운다. */
-
-/* ── 맨 위 띠: 일하는/쉬는 수 + 나를 기다리는 것 (스크롤해도 위에 붙어 있다) ── */
-.of-strip {
-  position: sticky;
-  top: 0;
-  z-index: 7;
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px 12px;
-  padding: 8px 12px;
-  background: color-mix(in srgb, var(--bg2) 88%, transparent);
-  backdrop-filter: blur(6px);
-  border-bottom: 1px solid var(--line);
-  image-rendering: auto;
-  font-size: 12px;
-  color: var(--text);
-}
-.of-strip-count,
-.of-strip-waits {
-  display: flex;
-  flex-wrap: nowrap;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-.of-strip-count {
-  flex: none;
-}
-/* 기다리는 것이 많아도 한 줄: 넘치면 옆으로 밀어 본다 */
-.of-strip-waits {
-  flex: 1 1 auto;
-  overflow-x: auto;
-  scrollbar-width: none;
-  padding: 3px 2px;
-  margin: -3px 0;
-}
-.of-strip-waits::-webkit-scrollbar {
-  display: none;
-}
-.of-wait {
-  flex: none;
-}
-.of-strip-pill {
-  padding: 2px 9px;
-  border-radius: 999px;
-  background: var(--chip);
-  color: var(--text2);
-  font-weight: 600;
-  white-space: nowrap;
-}
-.of-strip-work {
-  background: color-mix(in srgb, var(--work) 22%, transparent);
-  color: var(--work-ink);
-}
-.of-strip-label {
-  font-weight: 700;
-  color: var(--wait-ink);
-  white-space: nowrap;
-}
-.of-strip-calm,
-.of-strip-more {
-  color: var(--text2);
-  white-space: nowrap;
-}
-.of-wait {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  max-width: 260px;
-  min-height: 26px;
-  padding: 0 10px;
-  border-radius: 999px;
-  border: 1px solid color-mix(in srgb, var(--wait) 70%, transparent);
-  background: color-mix(in srgb, var(--wait) 16%, var(--bg2));
-  color: var(--text);
-  font-size: 12px;
-  cursor: pointer;
-  transition: background 0.15s ease;
-}
-.of-wait:hover,
-.of-wait:focus-visible {
-  background: color-mix(in srgb, var(--wait) 32%, var(--bg2));
-}
-.of-wait-check {
-  border-color: var(--line);
-  background: var(--tile);
-}
-.of-wait-check:hover,
-.of-wait-check:focus-visible {
-  background: var(--chip);
-}
-.of-wait > b {
-  flex: none;
-  font-weight: 700;
-}
-.of-wait-what {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--text2);
-}
-/* 허락 요청 띠는 살짝 숨 쉰다: 멈춰 선 팀원이 있다는 표시 */
-.of-wait-ask {
-  animation: of-glance-breathe 2.4s ease-in-out infinite;
-}
-@keyframes of-glance-breathe {
-  50% {
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--wait) 30%, transparent);
-  }
-}
 
 /* ── 팀 구역: 점선 대신 둥글고 부드러운 칸, 가운데 정렬 ── */
 .of-pods {
@@ -366,23 +255,15 @@
   .of-row-ask {
     margin-top: 78px;
   }
-  .of-strip {
-    padding: 6px 8px;
-  }
-  .of-wait {
-    max-width: 200px;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .of-wait-ask,
   .of-tag-work .of-tag-dot,
   .of-tag-ask .of-tag-dot {
     animation: none;
   }
   .of-tag,
-  .of-tag-bar > span,
-  .of-wait {
+  .of-tag-bar > span {
     transition: none;
   }
 }

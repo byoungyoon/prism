@@ -708,7 +708,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
 
       {longChat && projectId && <LongChatBar projectId={projectId} />}
       {!pptx && chat.some((m) => m.kind === "report") && <ChatFilter value={view} onChange={setView} />}
-      <div ref={scrollRef} className="flex flex-auto flex-col gap-3 overflow-y-auto p-3.5">
+      <div ref={scrollRef} className="flex min-w-0 flex-auto flex-col gap-3 overflow-x-hidden overflow-y-auto p-3.5 [overflow-wrap:anywhere]">
         {chat.length === 0 && (
           <p className="m-auto max-w-[220px] text-center text-[13px] leading-relaxed text-ink-2">
             {pptx ? "만들고 싶은 발표 자료를 말해보세요." : "총괄에게 하고 싶은 일을 말해보세요."}
@@ -751,7 +751,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
                 const fresh = (flow.chips.get(m.id) ?? []).filter((id) => !work.cards.includes(id));
                 return (
                   <motion.div key={m.id} {...bubbleIn} className="flex w-full max-w-[92%] flex-col gap-2">
-                    {said && <div className="glass-soft self-start rounded-[14px_14px_14px_4px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={m.text} /></div>}
+                    {said && <div className="glass-soft max-w-full min-w-0 self-start rounded-[14px_14px_14px_4px] px-[13px] py-[9px] leading-normal select-text"><Markdown text={m.text} /></div>}
                     {view !== "chat" && <WorkCard group={work} tasks={team.tasks} project={project} leadBusy={lead?.status === "work"} />}
                     {fresh.length > 0 && <Chips ids={fresh} team={team} onPick={pickCard} />}
                   </motion.div>

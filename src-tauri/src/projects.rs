@@ -153,6 +153,9 @@ pub struct Settings {
     /// 토큰 말고 츄르를 받은 기록 (같은 보상을 두 번 주지 않으려고 날짜·카드를 적어 둔다)
     #[serde(default)]
     pub rewards: RewardLog,
+    /// 고양이 강화 단계: 털색 id("grey" 등, "cat:" 없음) → 0..=ENHANCE_MAX. 없으면 0
+    #[serde(default)]
+    pub enhance: BTreeMap<String, u8>,
     /// Prism Slides만 쓴다: 총괄·작업자가 쓸 AI. 없으면 각 팀의 설정을 그대로 쓴다. Prism 본체는 무시한다
     #[serde(default)]
     pub slides_ai: Option<SlidesAi>,
@@ -264,6 +267,7 @@ impl Default for Settings {
             cat_names: BTreeMap::new(),
             churu_rest: 0,
             rewards: RewardLog::default(),
+            enhance: BTreeMap::new(),
             slides_ai: None,
             recent_folders: Vec::new(),
         }
@@ -542,16 +546,21 @@ pub struct GachaPulled {
     pub prefs: Settings,
 }
 
+/// 0..n 사이의 값을 치우침 없이 고른다 (나누어떨어지지 않는 구간의 난수는 버리고 다시 뽑는다).
+pub fn roll_mod(n: u32, rand: &mut dyn FnMut() -> u32) -> u32 {
+    let limit = u32::MAX - u32::MAX % n;
+    loop {
+        let x = rand();
+        if x < limit {
+            return x % n;
+        }
+    }
+}
+
 /// 뽑기 1회 난수 `rand`(0..=u32::MAX)로 고양이 id를 고른다. 가중치대로, 치우침 없이 (범위 밖 값은 버리고 다시 뽑는다).
 pub fn pick_cat(rand: &mut dyn FnMut() -> u32) -> &'static str {
     let total: u32 = GACHA_CATS.iter().map(|c| c.2).sum();
-    let limit = u32::MAX - u32::MAX % total;
-    let r = loop {
-        let x = rand();
-        if x < limit {
-            break x % total;
-        }
-    };
+    let r = roll_mod(total, rand);
     let mut acc = 0;
     for (id, _, w) in GACHA_CATS {
         acc += w;
@@ -608,7 +617,132 @@ pub fn gacha_info_value() -> GachaInfo {
     }
 }
 
-/// 난수 한 개 (uuid v4의 앞 4바이트). 뽑기 명령만 쓴다.
+// ── 고양이 강화 ──
+
+/// 강화 최고 단계 (+20: 전설의 고양이신)
+pub const ENHANCE_MAX: u8 = 20;
+
+/// 강화표. 인덱스 = 지금 단계 L (L → L+1 시도). (가격 츄르, 성공%, 하락%, 초기화%). 나머지%는 '유지'(단계 그대로).
+/// 츄르는 결과와 상관없이 낸다 (뽑기처럼 환급 없음).
+///   +1~+5   : 성공 90%→70%, 실패해도 그대로
+///   +6~+10  : 실패하면 일부 확률로 1단계 하락
+///   +11~+15 : 하락이 커지고, 낮은 확률로 +0 초기화
+///   +16~+20 : 성공 14%→5%, 하락·초기화가 더 큼
+/// 가격은 소품(20~200)·뽑기(25)에서 시작해 단계마다 늘어난다 (+20 시도 600츄르).
+pub const ENHANCE_STEPS: [(u64, u32, u32, u32); ENHANCE_MAX as usize] = [
+    (20, 90, 0, 0),
+    (30, 85, 0, 0),
+    (40, 80, 0, 0),
+    (50, 75, 0, 0),
+    (60, 70, 0, 0),
+    (80, 60, 10, 0),
+    (100, 55, 13, 0),
+    (120, 50, 16, 0),
+    (140, 45, 19, 0),
+    (160, 40, 22, 0),
+    (200, 35, 30, 2),
+    (240, 30, 33, 3),
+    (280, 26, 36, 4),
+    (320, 22, 39, 5),
+    (360, 18, 42, 6),
+    (400, 14, 45, 8),
+    (450, 11, 47, 10),
+    (500, 9, 48, 12),
+    (550, 7, 49, 14),
+    (600, 5, 50, 15),
+];
+
+/// 강화 결과 (Rust enhance_cat). from·to는 강화 전후 단계. outcome은 "success" | "keep" | "drop" | "reset"
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Enhanced {
+    pub coat: String,
+    pub success: bool,
+    pub outcome: &'static str,
+    pub from: u8,
+    pub to: u8,
+    pub price: u64,
+    pub prefs: Settings,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnhanceStep {
+    /// 지금 단계 (이 단계에서 +1 시도)
+    pub level: u8,
+    pub price: u64,
+    pub success: u32,
+    pub keep: u32,
+    pub drop: u32,
+    pub reset: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnhanceInfo {
+    pub max_level: u8,
+    pub steps: Vec<EnhanceStep>,
+}
+
+pub fn enhance_info_value() -> EnhanceInfo {
+    EnhanceInfo {
+        max_level: ENHANCE_MAX,
+        steps: ENHANCE_STEPS
+            .iter()
+            .enumerate()
+            .map(|(i, (price, success, drop, reset))| EnhanceStep {
+                level: i as u8,
+                price: *price,
+                success: *success,
+                keep: 100 - success - drop - reset,
+                drop: *drop,
+                reset: *reset,
+            })
+            .collect(),
+    }
+}
+
+/// 난수 r(0..100)로 결과를 정한다: [0, 성공) 성공 · [성공, +하락) 하락 · [.., +초기화) 초기화 · 나머지 유지.
+/// `(결과, 후 단계)`. 하락은 1단계 (0 밑으로는 안 내려간다), 초기화는 +0.
+pub fn enhance_outcome(from: u8, r: u32) -> (&'static str, u8) {
+    let (_, success, drop, reset) = ENHANCE_STEPS[from.min(ENHANCE_MAX - 1) as usize];
+    if r < success {
+        ("success", from + 1)
+    } else if r < success + drop {
+        ("drop", from.saturating_sub(1))
+    } else if r < success + drop + reset {
+        ("reset", 0)
+    } else {
+        ("keep", from)
+    }
+}
+
+/// 강화 한 번 (순수 계산). `(결과, 전 단계, 후 단계, 낸 츄르)`.
+/// Err (차감·변경 없음): 없는 털색 · 아직 없는 고양이 · 이미 최고 단계 · 츄르 모자람.
+/// 통과하면 그 단계 가격을 빼고 난수 한 번으로 성공/유지/하락/초기화를 정한다.
+pub fn enhance_roll(s: &mut Settings, coat: &str, rand: &mut dyn FnMut() -> u32) -> Result<(&'static str, u8, u8, u64), String> {
+    let known = coat == "white" || GACHA_CATS.iter().any(|c| c.0 == coat);
+    if !known {
+        return Err("없는 고양이예요".into());
+    }
+    if !s.owned.iter().any(|x| *x == format!("cat:{coat}")) {
+        return Err("아직 없는 고양이예요. 뽑기로 먼저 데려와 주세요".into());
+    }
+    let from = s.enhance.get(coat).copied().unwrap_or(0).min(ENHANCE_MAX);
+    if from >= ENHANCE_MAX {
+        return Err("이미 최고 단계예요".into());
+    }
+    let price = ENHANCE_STEPS[from as usize].0;
+    if s.churu < price {
+        return Err(format!("츄르가 {}개 모자라요 (강화 {}츄르, 있는 츄르 {}개)", price - s.churu, price, s.churu));
+    }
+    s.churu -= price;
+    let (outcome, to) = enhance_outcome(from, roll_mod(100, rand));
+    s.enhance.insert(coat.to_string(), to);
+    Ok((outcome, from, to, price))
+}
+
+/// 난수 한 개 (uuid v4의 앞 4바이트). 뽑기·강화 명령만 쓴다.
 fn random_u32() -> u32 {
     let b = uuid::Uuid::new_v4();
     let a = b.as_bytes();
@@ -826,6 +960,17 @@ impl Projects {
         };
         self.save_prefs();
         Ok(GachaPulled { cat, is_new, prefs: snap })
+    }
+
+    /// 고양이 강화 한 번. 계산·차감·단계 변경·저장을 한 잠금 안에서 하고, 결과를 돌려준다. 거절되면 아무것도 안 바뀐다.
+    pub fn enhance(&self, coat: &str, rand: &mut dyn FnMut() -> u32) -> Result<Enhanced, String> {
+        let (outcome, from, to, price, snap) = {
+            let mut p = self.prefs.lock().unwrap();
+            let (outcome, from, to, price) = enhance_roll(&mut p, coat, rand)?;
+            (outcome, from, to, price, p.clone())
+        };
+        self.save_prefs();
+        Ok(Enhanced { coat: coat.to_string(), success: outcome == "success", outcome, from, to, price, prefs: snap })
     }
 
     fn save_prefs(&self) {
@@ -1227,6 +1372,20 @@ pub fn gacha_info() -> GachaInfo {
     gacha_info_value()
 }
 
+/// 고양이 강화표 (최고 단계·단계별 가격·성공/유지/하락/초기화%)
+#[tauri::command]
+pub fn enhance_info() -> EnhanceInfo {
+    enhance_info_value()
+}
+
+/// 고양이 강화 1회 (`coat`는 털색 id, 예 "grey"). 결과와 저장된 Settings를 돌려주고 "prefs" 이벤트를 보낸다.
+#[tauri::command]
+pub fn enhance_cat(app: AppHandle, projects: State<'_, Projects>, coat: String) -> Result<Enhanced, String> {
+    let r = projects.enhance(&coat, &mut random_u32)?;
+    let _ = app.emit("prefs", &r.prefs);
+    Ok(r)
+}
+
 #[tauri::command]
 pub fn prefs_clear_restart(projects: State<'_, Projects>) -> Settings {
     projects.prefs.lock().unwrap().restart = None;
@@ -1309,6 +1468,102 @@ mod churu_tests {
 
     fn fresh() -> Settings {
         Settings::default()
+    }
+
+    #[test]
+    fn enhance_table_has_twenty_steps_by_the_rules() {
+        let info = enhance_info_value();
+        assert_eq!((info.max_level, info.steps.len()), (20, 20));
+        for st in &info.steps {
+            let target = st.level + 1;
+            assert_eq!(st.success + st.keep + st.drop + st.reset, 100, "+{target}");
+            match target {
+                1..=5 => assert_eq!((st.drop, st.reset), (0, 0), "+{target}: 실패해도 그대로"),
+                6..=10 => assert!(st.drop > 0 && st.reset == 0, "+{target}: 하락만"),
+                _ => assert!(st.drop > 0 && st.reset > 0, "+{target}: 하락·초기화"),
+            }
+        }
+        let s: Vec<u32> = info.steps.iter().map(|s| s.success).collect();
+        assert_eq!((s[0], s[4], s[19]), (90, 70, 5));
+        // 성공은 계속 낮아지고, 가격·하락·초기화는 줄지 않는다
+        for w in info.steps.windows(2) {
+            assert!(w[1].success < w[0].success);
+            assert!(w[1].price > w[0].price);
+            assert!(w[1].drop >= w[0].drop && w[1].reset >= w[0].reset);
+        }
+        // +16~+20 구간은 +11~+15 구간보다 하락+초기화가 크다
+        assert!(info.steps[15..].iter().all(|a| info.steps[10..15].iter().all(|b| a.drop + a.reset > b.drop + b.reset)));
+    }
+
+    #[test]
+    fn enhance_outcome_counts_match_the_table() {
+        // 난수 0..100을 모두 넣어 보면 결과 개수가 표의 %와 같다
+        for (from, (_, success, drop, reset)) in ENHANCE_STEPS.iter().enumerate() {
+            let from = from as u8;
+            let mut n = std::collections::HashMap::new();
+            for r in 0..100 {
+                let (o, to) = enhance_outcome(from, r);
+                let want = match o {
+                    "success" => from + 1,
+                    "drop" => from - 1,
+                    "reset" => 0,
+                    _ => from,
+                };
+                assert_eq!(to, want);
+                *n.entry(o).or_insert(0u32) += 1;
+            }
+            let g = |k| n.get(k).copied().unwrap_or(0);
+            assert_eq!((g("success"), g("drop"), g("reset"), g("keep")), (*success, *drop, *reset, 100 - success - drop - reset), "+{from}");
+        }
+        // 경계: +10 → +11 (성공 35, 하락 30, 초기화 2)
+        assert_eq!(enhance_outcome(10, 34), ("success", 11));
+        assert_eq!(enhance_outcome(10, 35), ("drop", 9));
+        assert_eq!(enhance_outcome(10, 64), ("drop", 9));
+        assert_eq!(enhance_outcome(10, 65), ("reset", 0));
+        assert_eq!(enhance_outcome(10, 67), ("keep", 10));
+    }
+
+    #[test]
+    fn enhance_refuses_without_change() {
+        let mut s = fresh();
+        s.churu = 19;
+        assert!(enhance_roll(&mut s, "없는털", &mut || 0).unwrap_err().contains("없는 고양이"));
+        assert!(enhance_roll(&mut s, "grey", &mut || 0).unwrap_err().contains("아직 없는"));
+        assert!(enhance_roll(&mut s, "white", &mut || 0).unwrap_err().contains("1개 모자라요"));
+        assert_eq!(s.churu, 19);
+        assert!(s.enhance.is_empty());
+        s.churu = 1_000;
+        s.enhance.insert("white".into(), 20);
+        assert!(enhance_roll(&mut s, "white", &mut || 0).unwrap_err().contains("최고 단계"));
+        assert_eq!(s.churu, 1_000);
+    }
+
+    #[test]
+    fn enhance_charges_the_step_price_for_every_outcome() {
+        let mut s = fresh();
+        s.churu = 2_000;
+        // +0 → +1: 성공 90% → 난수 0~89 성공, 90~99 유지
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 90).unwrap(), ("keep", 0, 0, 20));
+        assert_eq!(s.churu, 1_980);
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 89).unwrap(), ("success", 0, 1, 20));
+        assert_eq!(s.enhance["white"], 1);
+        // +7에서 하락 → +6, 초기화 구간(+12)에서 초기화 → +0
+        s.enhance.insert("white".into(), 7);
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 55).unwrap(), ("drop", 7, 6, 120));
+        s.enhance.insert("white".into(), 12);
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 26 + 36).unwrap(), ("reset", 12, 0, 280));
+        assert_eq!(s.enhance["white"], 0);
+        assert_eq!(s.churu, 1_980 - 20 - 120 - 280);
+    }
+
+    #[test]
+    fn enhance_old_saved_levels_stay_and_can_go_on() {
+        let s: Settings = serde_json::from_str(r#"{"churu":5,"owned":["cat:white"]}"#).unwrap();
+        assert!(s.enhance.is_empty());
+        // 예전(최고 +5) 저장값은 그대로 읽히고, 이제 +6으로 더 올릴 수 있다
+        let mut s: Settings = serde_json::from_str(r#"{"churu":500,"owned":["cat:white","cat:grey"],"enhance":{"white":5,"grey":3}}"#).unwrap();
+        assert_eq!((s.enhance["white"], s.enhance["grey"]), (5, 3));
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 0).unwrap(), ("success", 5, 6, 80));
     }
 
     #[test]

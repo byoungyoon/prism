@@ -96,7 +96,7 @@ function Row({ task, phase, report, project }: { task: Task; phase: Phase; repor
         {canOpen && <ChevronDown size={13} className="shrink-0 text-ink-2" style={{ transform: open ? "rotate(180deg)" : undefined, transition: "transform 160ms" }} />}
       </button>
       {open && (
-        <div className="flex flex-col gap-2 px-3 pb-2.5">
+        <div className="flex min-w-0 flex-col gap-2 px-3 pb-2.5">
           {(task.check || (task.shots?.length ?? 0) > 0) && (
             <div className="flex flex-wrap items-center gap-2">
               {task.check && <CheckBadge check={task.check} />}
@@ -137,7 +137,7 @@ export function WorkCard({ group, tasks, project, leadBusy }: { group: WorkGroup
   const tint = head.tone === "fail" || head.tone === "ask";
   const showRows = !head.folded || open;
   return (
-    <div className="flex w-full min-w-0 flex-col gap-1.5">
+    <div className="flex w-full min-w-0 flex-col gap-1.5 [overflow-wrap:anywhere]">
       <div
         className="flex w-full min-w-0 flex-col rounded-xl"
         style={{
@@ -153,7 +153,7 @@ export function WorkCard({ group, tasks, project, leadBusy }: { group: WorkGroup
           onClick={() => setOpen((v) => !v)}
           className="flex min-h-9 w-full min-w-0 items-center gap-2 border-0 bg-transparent px-3 py-2 text-left disabled:cursor-default"
         >
-          <span className="text-[12.5px] font-semibold" style={{ color: head.folded ? "var(--work-ink)" : undefined }}>
+          <span className="min-w-0 text-[12.5px] font-semibold" style={{ color: head.folded ? "var(--work-ink)" : undefined }}>
             {head.folded ? `✓ ${head.text}` : head.text}
           </span>
           {head.folded ? (

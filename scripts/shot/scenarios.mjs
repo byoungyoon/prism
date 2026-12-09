@@ -199,6 +199,21 @@ export const GACHA_INFO = {
   ],
 };
 
+/** 고양이 강화표 (Rust ENHANCE_STEPS 와 같다, scripts/test/enhance.test.mjs가 확인): 단계마다 [가격, 성공%, 하락%, 초기화%], 나머지는 유지 */
+const ENHANCE_ROWS = [
+  [20, 90, 0, 0], [30, 85, 0, 0], [40, 80, 0, 0], [50, 75, 0, 0], [60, 70, 0, 0],
+  [80, 60, 10, 0], [100, 55, 13, 0], [120, 50, 16, 0], [140, 45, 19, 0], [160, 40, 22, 0],
+  [200, 35, 30, 2], [240, 30, 33, 3], [280, 26, 36, 4], [320, 22, 39, 5], [360, 18, 42, 6],
+  [400, 14, 45, 8], [450, 11, 47, 10], [500, 9, 48, 12], [550, 7, 49, 14], [600, 5, 50, 15],
+];
+export const ENHANCE_INFO = {
+  maxLevel: 20,
+  steps: ENHANCE_ROWS.map(([price, success, drop, reset], level) => ({ level, price, success, keep: 100 - success - drop - reset, drop, reset })),
+};
+
+/** 강화 시연: 털색별 단계 (장식이 붙는 단계와 사이 단계가 고루 보이게). 강화 탭은 흰 고양이(+6)를 먼저 고른다 */
+const ENHANCE_LEVELS = { white: 6, grey: 0, cream: 2, ginger: 10, silver: 14, cow: 20, russian: 12, bengal: 18 };
+
 /** 뽑기 시연용: 고양이 탭에 일부만 가진 상태 (흰·회색·치즈·고등어·은색 고등어·젖소·러시안 블루·벵갈) */
 const PARTIAL_OWNED = ["cat:white", "cat:grey", "cat:cream", "cat:ginger", "cat:silver", "cat:cow", "cat:russian", "cat:bengal"];
 
@@ -448,6 +463,12 @@ const SCENARIOS = {
   "gacha": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:calico" }),
   "gacha-dup": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:grey" }),
   "gacha-legend": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:siamese" }),
+  // 고양이 강화 시연 (fresh 사무실 위에): enhanceNext = 다음 강화 결과 (success·keep·drop·reset)
+  "enhance": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, PARTIAL_OWNED), enhance: ENHANCE_LEVELS }, enhanceNext: "success" }),
+  "enhance-fail": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, PARTIAL_OWNED), enhance: ENHANCE_LEVELS }, enhanceNext: "drop" }),
+  "enhance-reset": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, PARTIAL_OWNED), enhance: { ...ENHANCE_LEVELS, white: 12 } }, enhanceNext: "reset" }),
+  // 강화 단계가 사무실·휴게실 고양이 그림에 보이는 모습
+  "enhance-office": (now) => ({ ...SCENARIOS.demo(now), prefs: { ...prefs(0, ALL_OWNED), enhance: { white: 3, grey: 7, cream: 11, ginger: 15, bicolor: 20, silver: 19, black: 9, calico: 13, brown: 5, siamese: 17, pink: 1, tuxedo: 16 } } }),
   "gacha-poor": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(120, PARTIAL_OWNED), gachaNext: "cat:calico" }),
 
   // Prism Slides 팀 작업 화면: 총괄 대화(작업 카드 칩·보고) + 작업자 J1·J2가 각자 다른 장을 맡아 편집 중 (-s slides-team)
@@ -469,6 +490,46 @@ const SCENARIOS = {
       leadFile: "shots/fixtures/발표자료.pptx",
       results: {},
     };
+  },
+
+  // 긴 내용이 든 대화(가로 스크롤 검사용): 긴 경로·링크·영어 단어·코드 블록·표·작업 카드 여러 개 (-s longchat; 팀 둘이면 전체 대화)
+  longchat: (now) => {
+    const LONG_PATH = "/Users/demo/projects/very-long-project-name/src/components/dashboard/widgets/SpreadsheetPreviewWidgetWithFilters.tsx";
+    const LONG_URL = "https://example.com/some/really/long/path/that/never/breaks/naturally?query=abcdefghijklmnopqrstuvwxyz0123456789&other=thing";
+    const WORD = "Supercalifragilisticexpialidocious_ThisIsAnExtremelyLongIdentifierWithoutAnySpacesInIt";
+    const CODE = "```\nconst result = await someVeryLongFunctionName(argumentNumberOne, argumentNumberTwo, argumentNumberThree, { option: true });\n```";
+    const TABLE = "| 파일 | 바뀐 곳 | 설명 |\n|---|---|---|\n| " + LONG_PATH + " | 24줄 | 필터를 붙였어요 |";
+    const build = (pid, name, base) => {
+      const agents = [agent(now, `${pid}-l`, "총괄", "lead", "wait", null), agent(now, `${pid}-w1`, "W1", "worker", "work", `${base}1`)];
+      const long = { goal: "", files: [LONG_PATH] };
+      const tasks = [
+        task(now, `T-${base}1`, `${LONG_PATH} 고치기`, `${pid}-w1`, "running", `${pid}-l`, long),
+        task(now, `T-${base}2`, `${WORD} 이름 바꾸기`, `${pid}-w1`, "review", `${pid}-l`, { ...long, summary: `${LONG_PATH} 를 고쳤어요. ${WORD}`, check: "passed" }),
+        task(now, `T-${base}3`, "링크 정리", `${pid}-w1`, "done", `${pid}-l`, { summary: `${LONG_URL} 정리 끝` }),
+      ];
+      const chat = [
+        msg(1, "me", `@${name} ${LONG_PATH} 이 파일 좀 봐줘 ${WORD}`, now - 900_000 + base),
+        msg(2, "lead", `네, 이렇게 나눌게요. 경로: \`${LONG_PATH}\`\n링크: ${LONG_URL}\n${WORD}\n\n${CODE}\n\n${TABLE}`, now - 890_000 + base, { taskIds: [`T-${base}1`, `T-${base}2`, `T-${base}3`] }),
+        msg(3, "report", `T-${base}2 끝: ${LONG_PATH} ${WORD}`, now - 60_000 + base, { taskIds: [`T-${base}2`] }),
+        msg(4, "me", `${LONG_URL} 도 확인해줘`, now - 50_000 + base),
+        msg(5, "lead", `${WORD}${WORD}\n\n${CODE}`, now - 40_000 + base),
+      ];
+      return team(now, pid, name, agents, tasks, chat);
+    };
+    const projects = [project(now, "a", "데모팀"), project(now, "b", "a-really-long-team-name-without-spaces")];
+    return { prefs: prefs(), projects, teams: { a: build("a", "데모팀", 1), b: build("b", projects[1].name, 2) }, focus: "a", edit: null };
+  },
+
+  // 같은 긴 대화를 팀 하나로(팀별 대화) · Slides 팀 화면에서 (--screen slides-team)
+  "longchat-one": (now) => {
+    const d = SCENARIOS.longchat(now);
+    return { ...d, projects: [d.projects[0]], teams: { a: d.teams.a } };
+  },
+  "longchat-slides": (now) => {
+    const d = SCENARIOS["slides-team"](now);
+    const long = SCENARIOS.longchat(now).teams.a;
+    d.teams.deck = { ...d.teams.deck, chat: long.chat, tasks: [...d.teams.deck.tasks, ...long.tasks] };
+    return d;
   },
 
   // 팀이 없을 때: 홈 화면(프로젝트 목록만)

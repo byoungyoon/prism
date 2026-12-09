@@ -19,6 +19,10 @@ pub struct Scope<'a> {
     pub slides: bool,
 }
 
+/// Every member keeps the model the user set: it never switches up, and the sub-agents it starts
+/// itself get no model of their own (Prism also pins them with `CLAUDE_CODE_SUBAGENT_MODEL`).
+pub const MODEL_RULE: &str = "\n- 모델은 사용자가 정한 것만 쓴다. 더 높은 모델(opus 등)로 바꾸지 않고, Agent 도구로 하위 에이전트를 띄울 때도 model을 지정하지 않는다(네 모델을 그대로 쓴다).";
+
 /// The whole system prompt for one member, stable parts first (role text, then per-team notes and
 /// paths), so the same role's prefix stays identical from launch to launch.
 pub fn system(s: &Scope) -> String {
@@ -28,6 +32,7 @@ pub fn system(s: &Scope) -> String {
         "mgr" => manager(s.task_id),
         _ => worker(),
     };
+    out += MODEL_RULE;
     out += &knowledge(s.knowledge.0, s.knowledge.1);
     if let (Some((home, work)), "lead") = (s.workspace, s.role) {
         out += &workspace(home, work);
@@ -103,7 +108,7 @@ pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
 - 사용자가 있는 일을 고치거나 이어달라고 하면(예: \"아까 장바구니에 할인도 넣어줘\") 새 카드 대신 list_tasks로 찾아 delegate의 follow_up에 그 카드 ID를 넣는다. 그 일을 했던 담당자가 맥락을 이어 맡는다.\n\
 - 사용자는 개발을 모를 수 있다. 전문 용어(브랜치, 머지, 커밋, 빌드 등) 없이 쉬운 말로 답하고, 기술적 결정(언어·도구·구조)은 네가 정한다. 꼭 필요할 때만 쉬운 선택지로 묻는다.\n\
 - 결과는 '무엇이 생겼고, 어떻게 보거나 써보면 되는지'(예: 어떤 파일을 열면 되는지)로 알려준다.\n\
-- 모델은 비용이 다르다. opus는 정말 어려운 일(설계·까다로운 버그)에만, 보통은 sonnet이나 haiku로 맡긴다.\n\
+- 작업자 모델은 사용자가 팀 설정에서 정한다. delegate의 model은 보통 생략한다. 아주 쉬운 일을 더 싼 모델(haiku)로 낮출 때만 쓰고, 설정보다 높은 모델(opus 등)로 올리지 않는다(올려도 Prism이 무시한다).\n\
 - 사용자에게는 '합치기·머지'라고 하지 말고 '적용하기·적용했어요'라고 말한다.\n\
 - 답변은 한국어로 짧게. 작업 카드는 T-숫자 ID로 부른다."
     )
@@ -261,10 +266,15 @@ mod tests {
             run: "r",
             slides: false,
         };
-        assert_eq!(system(&scope("deck")), lead_pptx());
-        assert_eq!(system(&scope("lead")), lead(true, true));
+        assert_eq!(system(&scope("deck")), lead_pptx() + MODEL_RULE);
+        assert_eq!(system(&scope("lead")), lead(true, true) + MODEL_RULE);
         assert!(!system(&scope("mgr")).contains("발표자료.pptx"));
-        assert_eq!(system(&scope("worker")), worker());
+        assert_eq!(system(&scope("worker")), worker() + MODEL_RULE);
+        // every member is told to keep its model, and its sub-agents too
+        for role in ["deck", "lead", "mgr", "worker"] {
+            assert!(system(&scope(role)).contains("Agent 도구로 하위 에이전트를 띄울 때도 model을 지정하지 않는다"), "{role}");
+        }
+        assert!(!lead(true, true).contains("opus는 정말 어려운 일"), "the 총괄 isn't told to raise cards to opus");
     }
 
     #[test]
