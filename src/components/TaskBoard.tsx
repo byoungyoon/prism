@@ -4,11 +4,12 @@
 // Below: 진행 기록 — the finished cards (each opens its results and 이어서 시키기) and one merged progress log.
 import { useState, type ReactNode } from "react";
 import { useApp, useBoardTeams, waitsForMe } from "../store";
-import type { Agent, Project, Role, TeamSnapshot } from "../lib/api";
+import type { Agent, Project, Role, Task, TeamSnapshot } from "../lib/api";
 import { clock } from "../data/types";
 import { modelLabel } from "../data/models";
 import { ChevronDown } from "./icons";
 import { currentCard, finishedCrew, isBroken, liveCrew, useDismissed, waitingWord } from "../lib/crew";
+import { isStale, supersededIds, waiterOf, type Waiter } from "../lib/boardFlow";
 import { MergeActions, MergeAllButton, redoOf } from "./MergeActions";
 import { RestartButton } from "./RestartButton";
 import { ResultLinks, ResultWindow } from "./TaskResult";
@@ -26,7 +27,7 @@ const FLOORS: { role: Role; name: string }[] = [
 const WORD: Record<string, string> = { queued: "대기", running: "진행 중", review: "적용 대기", done: "완료", failed: "실패" };
 
 /** What a member is on, in plain words; only problems get color. */
-function stateOf(a: Agent, team: TeamSnapshot) {
+function stateOf(a: Agent, team: TeamSnapshot, auto = false): { task: Task | undefined; word: string; problem: boolean; waiter?: Waiter } {
   // its card now (a card that is already over is not shown next to a member still at work)
   const task = currentCard(team, a);
   if (a.restSince) return { task: undefined, word: "휴게실", problem: false };
@@ -36,13 +37,20 @@ function stateOf(a: Agent, team: TeamSnapshot) {
   if (a.status === "block") return { task, word: "막힘", problem: true };
   if (task?.stage === "failed") return { task, word: "실패", problem: true };
   if (a.role === "lead") return { task, word: a.status === "work" ? "지시를 나누는 중" : a.status === "off" ? "퇴근" : "지시를 기다려요", problem: false };
-  if (task) return { task, word: a.status === "done" && task.stage === "review" ? "보고함" : WORD[task.stage], problem: false };
+  if (task?.stage === "review") {
+    // a report: 나 (the user decides) or 총괄 (it applies the card itself)
+    const waiter = waiterOf(task, auto);
+    return { task, word: waiter === "me" ? "보고함" : "총괄이 적용하는 중", problem: false, waiter };
+  }
+  if (task) return { task, word: WORD[task.stage], problem: false };
   return { task, word: a.status === "done" ? "끝남" : a.status === "work" ? "작업 중" : "대기", problem: false };
 }
 
 function MemberRow({ a, team, project, multi, tree }: { a: Agent; team: TeamSnapshot; project: Project; multi: boolean; tree?: boolean }) {
   const openIn = useApp((s) => s.openIn);
-  const st = stateOf(a, team);
+  const st = stateOf(a, team, project.team.autoMerge);
+  // a card nobody needs to look at yet fades; only 나를 기다리는 카드 stands out
+  const quiet = !!st.task && !st.problem && st.waiter !== undefined && st.waiter !== "me";
   const waiting = a.role === "lead" ? team.chat.filter(waitsForMe).length : 0;
   // 팀이 여럿이면 총괄 줄이 팀 제목이다: 제목은 팀 이름 그대로, 지어 준 고양이 이름은 그 옆에 따로 적는다
   const isTitle = a.role === "lead" && multi;
@@ -54,6 +62,7 @@ function MemberRow({ a, team, project, multi, tree }: { a: Agent; team: TeamSnap
       onClick={() => openIn(project.id, { name: "agent", id: a.id })}
       title={`${catName(a)} 작업 화면 · ${modelLabel(a.model)}`}
       className="flex min-h-8 w-full items-center gap-2 rounded-lg border-0 bg-transparent px-2 text-left text-[12.5px] hover:bg-[var(--chip)]"
+      style={quiet ? { opacity: 0.6 } : undefined}
     >
       {/* in the tree the indent already takes width, so the name takes only what it needs */}
       <span className={`${tree ? "max-w-[68px]" : "w-[68px]"} shrink-0 truncate font-medium`}>{isTitle ? project.name : catName(a)}</span>
@@ -212,7 +221,18 @@ export function TaskBoard() {
     .filter((g) => g.list.length);
   const doneN = doneGroups.reduce((k, g) => k + g.list.length, 0);
   // reports waiting in the 보고함: each one can be applied (적용하기) or closed (완료) right here
-  const reports = shown.flatMap(({ project, team }) => team.tasks.filter((t) => t.stage === "review" && !isDismissed(reportKey(project.id, t))).map((t) => ({ t, project })));
+  // a report whose card was taken over by a follow-up ("다시 하기") is not listed here: the new card carries it
+  // who it waits on: 나 → 보고함 (the user decides); 총괄 → one quiet line (it applies the card itself)
+  const reviewing = shown.flatMap(({ project, team }) => {
+    const superseded = supersededIds(team.tasks);
+    return team.tasks
+      .filter((t) => t.stage === "review" && !superseded.has(t.id) && !isDismissed(reportKey(project.id, t)))
+      .map((t) => ({ t, project, waiter: waiterOf(t, project.team.autoMerge) }));
+  });
+  const reports = reviewing.filter((r) => r.waiter === "me");
+  const leadApplying = reviewing.filter((r) => r.waiter === "lead");
+  const nowMs = Date.now();
+  const staleLead = leadApplying.filter((r) => isStale(r.t, nowMs));
   const unassigned = shown.flatMap(({ project, team }) => team.tasks.filter((t) => t.stage === "queued").map((t) => ({ t, project, team })));
   const events = shown
     .flatMap(({ project, team }) => team.events.map((e) => ({ ...e, project })))
@@ -230,7 +250,12 @@ export function TaskBoard() {
         <h2 className="m-0 text-sm font-semibold">작업 보드</h2>
         <span className="text-[11.5px] text-ink-2">
           진행 <b className="font-semibold text-[var(--text)]">{count("running")}</b>
-          {count("review") > 0 && <> · 적용 대기 <b className="font-semibold text-[var(--text)]">{count("review")}</b></>}
+          {reports.length > 0 && (
+            <>
+              {" "}· <b className="font-semibold" style={{ color: "var(--block-ink)" }}>적용 대기 {reports.length}</b>
+            </>
+          )}
+          {leadApplying.length > 0 && reports.length === 0 && <span className="text-ink-2"> · 총괄 적용 {leadApplying.length}</span>}
           {count("queued") > 0 && <> · 대기 {count("queued")}</>}
         </span>
       </div>
@@ -270,6 +295,25 @@ export function TaskBoard() {
                 <ResultLinks project={project} team={shown.find((x) => x.project.id === project.id)!.team} task={t} />
               </div>
             ))}
+          </div>
+        )}
+
+        {leadApplying.length > 0 && (
+          <div
+            className="flex min-w-0 items-center gap-2 px-2 py-1 text-[11.5px] text-ink-2"
+            title={leadApplying.map(({ t }) => `${t.id} ${t.title}`).join("\n")}
+          >
+            <span className="min-w-0 flex-auto truncate">총괄이 적용하는 중 · {leadApplying.length}장</span>
+            {staleLead.length > 0 && (
+              <button
+                onClick={() => staleLead.forEach(({ t, project }) => dismiss(reportKey(project.id, t)))}
+                title="10분 넘게 총괄 적용을 기다려요. 목록에서만 치워요 (카드는 그대로)"
+                className="min-h-6 shrink-0 cursor-pointer rounded-full border-0 px-2.5 text-[11.5px] text-ink-2 hover:bg-[var(--chip)]"
+                style={{ background: "var(--chip)" }}
+              >
+                정리하기 ({staleLead.length})
+              </button>
+            )}
           </div>
         )}
 
