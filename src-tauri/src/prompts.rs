@@ -193,12 +193,15 @@ pub fn handoff_request() -> String {
         .into()
 }
 
-/// The new 총괄's first message: the memo (if it could be written) and the card list.
-pub fn handoff_start(memo: Option<&str>, tasks: &str) -> String {
+/// The new 총괄's first message: the memo (if it could be written), the card list, and the latest chat
+/// lines (`recent`, the user's words and the 총괄's answers, already cut short; empty when none).
+pub fn handoff_start(memo: Option<&str>, tasks: &str, recent: &str) -> String {
     let memo = memo.unwrap_or("(이전 총괄이 메모를 남기지 못했어요. 아래 카드 목록만 보고 이어가세요.)");
+    let recent = if recent.trim().is_empty() { "(주고받은 채팅이 아직 없어요.)" } else { recent };
     format!(
         "[Prism 새 대화] 대화가 길어져 새로 시작했어요. 사용자는 이전 대화를 화면에서 그대로 볼 수 있어요. 카드·팀원·작업 폴더는 그대로예요.\n\n\
 [인수인계 메모]\n{memo}\n\n[작업 카드 현황]\n{tasks}\n\n\
+[최근 대화 (오래된 순, 말마다 앞부분만)]\n{recent}\n\n\
 위를 읽고 이어서 일할 준비만 하세요. 이 메시지에는 — 한 글자로만 답하세요."
     )
 }
@@ -244,6 +247,17 @@ mod tests {
         assert!(text.contains("[초안 만들기]"), "the 시작 도우미's draft order is explained");
         assert!(!text.contains("follow_up"));
         assert!(!text.contains("[작업 모드]"), "no note bolted onto the default text");
+    }
+
+    #[test]
+    fn a_new_lead_starts_with_the_latest_chat_lines() {
+        let text = handoff_start(Some("메모"), "T-1 진행 중", "사용자: 로그인 만들어줘\n총괄: T-1로 맡겼어요");
+        let memo_at = text.find("[인수인계 메모]").unwrap();
+        let chat_at = text.find("[최근 대화").unwrap();
+        assert!(memo_at < chat_at && chat_at < text.find("한 글자로만").unwrap());
+        assert!(text.contains("사용자: 로그인 만들어줘\n총괄: T-1로 맡겼어요"));
+        let none = handoff_start(None, "작업 카드가 없어요.", "");
+        assert!(none.contains("주고받은 채팅이 아직 없어요"));
     }
 
     #[test]

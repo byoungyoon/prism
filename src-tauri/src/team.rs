@@ -2592,6 +2592,10 @@ pub struct TeamManager {
     launches: Mutex<HashMap<String, u64>>,
     /// teams whose 총괄 is writing its hand-over memo ("새 대화") → when it was asked
     renewing: Mutex<HashMap<String, u64>>,
+    /// teams whose 총괄 is shrinking its conversation with its own `/compact` → when it was asked
+    compacting: Mutex<HashMap<String, u64>>,
+    /// teams whose 총괄 was just compacted: if the next turn is still this big, the new-conversation way takes over
+    compacted: Mutex<HashSet<String>>,
     /// tokens each turn used, per day / team / card / member / model (saved in usage.json)
     tokens: Mutex<crate::tokens::Ledger>,
     /// "project/agent" whose long conversation is being handed over to a new one (mid-card) → its state
@@ -3210,8 +3214,28 @@ fn handoff_task_lines(team: &Team) -> String {
     lines.join("\n")
 }
 
+/// The latest chat lines (the user's words and the 총괄's answers, oldest first) for a new 총괄 conversation's
+/// first message: at most `HANDOFF_CHAT_LINES`, each cut to `HANDOFF_CHAT_CUT` characters. Empty when none.
+fn recent_chat_lines(chat: &[ChatMsg]) -> String {
+    let mut lines: Vec<String> = chat
+        .iter()
+        .filter(|m| m.kind == "me" || m.kind == "lead")
+        .rev()
+        .take(HANDOFF_CHAT_LINES)
+        .map(|m| format!("{}: {}", if m.kind == "me" { "사용자" } else { "총괄" }, short(&m.text.replace('\n', " "), HANDOFF_CHAT_CUT)))
+        .collect();
+    lines.reverse();
+    lines.join("\n")
+}
+
 /// How long the 총괄 gets to write its hand-over memo before the new conversation starts without it.
 const RENEW_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long the 총괄's own `/compact` gets before the new-conversation way takes over instead.
+const COMPACT_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// How many of the latest chat lines (the user's words and the 총괄's answers) a new 총괄 conversation starts with.
+const HANDOFF_CHAT_LINES: usize = 16;
+/// Each of those chat lines is cut to this many characters.
+const HANDOFF_CHAT_CUT: usize = 160;
 /// The 총괄's conversation (tokens) past which it starts a new one by itself after a turn.
 /// Kept well under `tokens::BIG_CONTEXT` (150K): it is only checked once a turn ends, and one turn can add tens of thousands.
 const RENEW_CONTEXT: u64 = 100_000;
@@ -3242,6 +3266,11 @@ struct Handover {
 /// The member is on its own card that is still running (not reported, not finished) and working now.
 fn on_running_card(a: &Agent, tasks: &[Task]) -> bool {
     a.status == "work" && a.task_id.as_deref().and_then(|t| tasks.iter().find(|x| x.id == t)).is_some_and(|t| t.stage == "running")
+}
+
+/// Whether the 총괄 may be asked to shrink its conversation now: it is between turns, not answering.
+fn auto_switch_due(lead: &Agent) -> bool {
+    !(lead.status == "work" && lead.stuck.is_none())
 }
 
 /// Whether a 작업자·팀장 should move its card to a new conversation now: its conversation is past
@@ -3381,7 +3410,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -4208,6 +4237,16 @@ impl TeamManager {
     /// Sends a line to an agent's Claude Code input, queuing it until the session is up.
     /// False when nobody could take it (no running session).
     fn inject(&self, team: &mut Team, aid: &str, text: String) -> bool {
+        // the 총괄 is switching its conversation: what is for it waits in `missed` and goes out with the switch
+        if aid == "lead" && self.lead_switching(&team.project.id) {
+            self.missed.lock().unwrap().entry(team.project.id.clone()).or_default().push(text);
+            return true;
+        }
+        self.inject_now(team, aid, text)
+    }
+
+    /// `inject` without the 총괄 switch hold (used for the switch's own messages).
+    fn inject_now(&self, team: &mut Team, aid: &str, text: String) -> bool {
         let pid = team.project.id.clone();
         let driver = self.drivers.lock().unwrap().get(&format!("{pid}/{aid}")).cloned();
         if let Some(d) = driver {
@@ -4393,6 +4432,12 @@ impl TeamManager {
                         }
                     }
                 }
+                // the 총괄's `/compact` (see `renew_by_itself`) ended: the same conversation goes on, nothing is shown
+                if role == "lead" && self.compacting.lock().unwrap().remove(pid).is_some() {
+                    self.finish_compact(team, !error);
+                    self.emit(team);
+                    return;
+                }
                 // the 총괄's answer to "write the hand-over memo": it starts the new conversation, not a chat line
                 if role == "lead" && self.renewing.lock().unwrap().remove(pid).is_some() {
                     let memo = if error { None } else { result.clone() };
@@ -4402,6 +4447,10 @@ impl TeamManager {
                 }
                 // a conversation grown too big is carried along (and paid for) every turn: after this turn, hand over
                 let auto_renew = role == "lead" && !error && team.agent(aid).is_some_and(|a| a.context >= RENEW_CONTEXT);
+                // a turn that doesn't need shrinking ends the spell of a compaction: the next big one is handled afresh
+                if role == "lead" && !auto_renew {
+                    self.compacted.lock().unwrap().remove(pid);
+                }
                 let result = result.filter(|r| !r.trim().is_empty());
                 // a failed turn always says so, in plain words (even when the agent gave no reason)
                 let result = if error { Some(stopped_because(result.as_deref().unwrap_or("알 수 없는 오류"))) } else { result };
@@ -4419,7 +4468,7 @@ impl TeamManager {
                         team.log(format!("{name}: {}", short(&text, 120)), Some("block"));
                     }
                     if auto_renew {
-                        let _ = self.start_renew(team, true);
+                        self.renew_by_itself(team);
                     }
                     drop(teams);
                     self.push_entry(pid, aid, if error { "error" } else { "done" }, short(&text, 300));
@@ -4430,7 +4479,7 @@ impl TeamManager {
                     return;
                 }
                 if auto_renew {
-                    let _ = self.start_renew(team, true);
+                    self.renew_by_itself(team);
                 }
             }
             Event::Context(n) => {
@@ -4750,6 +4799,9 @@ impl TeamManager {
         if self.renewing.lock().unwrap().contains_key(pid) {
             return Ok(());
         }
+        if self.compacting.lock().unwrap().contains_key(pid) {
+            return Err("총괄 대화를 요약하는 중이에요. 잠시 뒤에 다시 눌러 주세요.".into());
+        }
         let lead = team.agent("lead").cloned().ok_or("총괄이 없어요")?;
         if lead.status == "off" {
             return Err("팀이 출근한 뒤에 새로 시작할 수 있어요.".into());
@@ -4770,7 +4822,7 @@ impl TeamManager {
         team.log(if auto { "총괄 대화가 길어져 자동으로 새로 시작한다: 인수인계 메모를 받는 중." } else { "총괄 대화를 새로 시작한다: 인수인계 메모를 받는 중." }, None);
         let started = now_ms();
         self.renewing.lock().unwrap().insert(pid.to_string(), started);
-        if !self.inject(team, "lead", prompts::handoff_request()) {
+        if !self.inject_now(team, "lead", prompts::handoff_request()) {
             self.renewing.lock().unwrap().remove(pid);
             self.finish_renew(team, None);
             self.emit(team);
@@ -4786,6 +4838,86 @@ impl TeamManager {
         });
         self.emit(team);
         Ok(())
+    }
+
+    /// The 총괄 is switching its conversation (shrinking it, or writing its hand-over memo): what is for it
+    /// waits (see `inject`), and the reports wait too.
+    fn lead_switching(&self, pid: &str) -> bool {
+        self.renewing.lock().unwrap().contains_key(pid) || self.compacting.lock().unwrap().contains_key(pid)
+    }
+
+    /// The conversation grew too big after a turn: the 총괄 shrinks it itself with `/compact` (sent as its
+    /// next message), so the same conversation goes on and the chat shows nothing. Only when that can't be
+    /// done (no session, the send fails, a compaction that didn't help) does the new-conversation way take over.
+    fn renew_by_itself(&self, team: &mut Team) {
+        let pid = team.project.id.clone();
+        let Some(lead) = team.agent("lead").cloned() else { return };
+        if self.lead_switching(&pid) || !auto_switch_due(&lead) {
+            return; // it is answering now: its next turn's end asks again
+        }
+        if self.compacted.lock().unwrap().remove(&pid) {
+            team.log("요약으로 줄였는데도 대화가 커서 새 대화로 이어간다.", None);
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/lead"));
+        if !alive || lead.stuck.is_some() {
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        let started = now_ms();
+        self.compacting.lock().unwrap().insert(pid.clone(), started);
+        if !self.inject_now(team, "lead", "/compact".into()) {
+            self.compacting.lock().unwrap().remove(&pid);
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        team.log("총괄 대화가 길어서 요약(/compact)으로 줄이는 중이다. 같은 대화로 이어간다.", None);
+        let app = self.app.clone();
+        let pid2 = pid.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(COMPACT_WAIT);
+            if let Some(m) = app.try_state::<Arc<TeamManager>>() {
+                m.compact_timeout(&pid2, started);
+            }
+        });
+    }
+
+    /// The `/compact` didn't end in time: the new-conversation way takes over (no memo, the session is stuck).
+    fn compact_timeout(&self, pid: &str, started: u64) {
+        let mut teams = self.teams.lock().unwrap();
+        let Some(team) = teams.get_mut(pid) else { return };
+        if self.compacting.lock().unwrap().get(pid) != Some(&started) {
+            return; // it ended, or a later one replaced this one
+        }
+        self.compacting.lock().unwrap().remove(pid);
+        team.log("요약(/compact)이 제때 끝나지 않아 새 대화로 이어간다.", Some("block"));
+        team.say("lead", "대화가 길어져서 새 대화로 이어갈게요. 하던 일은 그대로예요.".into(), None);
+        self.finish_renew(team, None);
+        self.emit(team);
+    }
+
+    /// The 총괄's `/compact` ended. Done: the same conversation goes on, and what came in meanwhile goes
+    /// out now, in order. Failed: the new-conversation way takes over.
+    fn finish_compact(&self, team: &mut Team, ok: bool) {
+        let pid = team.project.id.clone();
+        if !ok {
+            team.log("요약(/compact)이 안 돼서 새 대화로 이어간다.", Some("block"));
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        if let Some(a) = team.agent_mut("lead") {
+            a.context = 0; // the next turn measures it again
+        }
+        self.compacted.lock().unwrap().insert(pid.clone());
+        team.log("총괄 대화를 요약으로 줄여 같은 대화로 이어간다.", None);
+        let held = self.missed.lock().unwrap().remove(&pid).unwrap_or_default();
+        if !held.is_empty() && !self.inject_now(team, "lead", held.join("\n\n")) {
+            self.missed.lock().unwrap().entry(pid).or_default().extend(held);
+            if let Some(a) = team.agent_mut("lead") {
+                a.stuck = Some("총괄이 응답할 수 없는 상태예요".into());
+            }
+        }
     }
 
     /// The memo didn't come in time: start the new conversation with the card list alone.
@@ -4810,7 +4942,7 @@ impl TeamManager {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let _ = std::fs::write(path, m);
         }
-        let first = prompts::handoff_start(memo.as_deref(), &handoff_task_lines(team));
+        let first = prompts::handoff_start(memo.as_deref(), &handoff_task_lines(team), &recent_chat_lines(&team.chat));
         team.say("divider", "여기서부터 새 대화".into(), None);
         let key = format!("{pid}/lead");
         self.permission_turns.lock().unwrap().remove(&key);
@@ -4948,9 +5080,7 @@ impl TeamManager {
     pub fn lead_send(&self, pid: &str, text: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
-        if self.renewing.lock().unwrap().contains_key(pid) {
-            return Err("총괄 대화를 새로 시작하는 중이에요. 잠시 뒤에 말해주세요.".into());
-        }
+        // while the 총괄 switches its conversation, `inject` holds the message and sends it with the switch
         team.say("me", text.clone(), None);
         let text = match self.take_notes(pid) {
             Some(notes) => format!("{notes}\n\n{text}"),
@@ -5414,7 +5544,7 @@ impl TeamManager {
         let running = |a: &str| self.drivers.lock().unwrap().contains_key(&format!("{pid}/{a}"));
         let to = boss.filter(|b| *b != "lead" && running(b)).unwrap_or("lead").to_string();
         // while the 총괄 writes its hand-over memo, anything sent to it is lost with the old conversation
-        let busy_renewing = to == "lead" && self.renewing.lock().unwrap().contains_key(&pid);
+        let busy_renewing = to == "lead" && self.lead_switching(&pid);
         let up = running(&to) || team.agent(&to).is_some_and(|a| a.pty_id.is_some());
         if !busy_renewing && up {
             if let Some(card) = card {
@@ -5715,8 +5845,8 @@ impl TeamManager {
         };
         // a 총괄 that stopped with a problem isn't in a turn, whatever its status still says
         let busy = team.agent("lead").is_some_and(|a| a.status == "work" && a.stuck.is_none());
-        let renewing = self.renewing.lock().unwrap().contains_key(pid);
-        let due = self.report_queue.lock().unwrap().take_due(pid, now_ms(), busy, renewing);
+        let switching = self.lead_switching(pid);
+        let due = self.report_queue.lock().unwrap().take_due(pid, now_ms(), busy, switching);
         let Some(out) = due else { return !self.report_queue.lock().unwrap().waiting(pid) };
         let out = self.with_notes(pid, out);
         let key = format!("{pid}/lead");
@@ -9338,6 +9468,35 @@ mod handover_tests {
             assert!(kept.iter().any(|k| k == id), "{id} 빠짐");
         }
         assert!(!kept.iter().any(|k| k == "d-5"));
+    }
+
+    #[test]
+    fn a_new_conversation_gets_the_latest_chat_lines_cut_short() {
+        let msg = |kind: &str, text: String| ChatMsg { id: 1, kind: kind.into(), text, task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![] };
+        let mut chat: Vec<ChatMsg> = (0..30).map(|i| msg(if i % 2 == 0 { "me" } else { "lead" }, format!("말 {i}"))).collect();
+        chat.push(msg("divider", "여기서부터 새 대화".into()));
+        chat.push(msg("report", "보고 카드".into()));
+        chat.push(msg("me", "가".repeat(400)));
+        let text = recent_chat_lines(&chat);
+        let all: Vec<&str> = text.lines().collect();
+        assert_eq!(all.len(), HANDOFF_CHAT_LINES, "the latest 16 of me/lead lines");
+        assert!(all[0].starts_with("사용자: ") || all[0].starts_with("총괄: "));
+        assert!(all.last().unwrap().starts_with("사용자: ") && all.last().unwrap().chars().count() <= "사용자: ".chars().count() + HANDOFF_CHAT_CUT + 1, "cut short");
+        assert!(!text.contains("보고 카드") && !text.contains("여기서부터"), "only the user's words and the 총괄's answers");
+        assert!(text.contains("말 29"), "the newest is kept");
+        assert!(!text.contains("말 13"), "older than the last 16 are left out");
+        assert_eq!(recent_chat_lines(&[]), "");
+    }
+
+    #[test]
+    fn the_lead_is_asked_to_shrink_only_between_its_turns() {
+        let (idle, _) = worker("lead", "wait", "running", 120_000);
+        assert!(auto_switch_due(&idle));
+        let (answering, _) = worker("lead", "work", "running", 120_000);
+        assert!(!auto_switch_due(&answering), "a 총괄 that is answering is left alone");
+        let (mut stuck, _) = worker("lead", "work", "running", 120_000);
+        stuck.stuck = Some("오류".into());
+        assert!(auto_switch_due(&stuck), "a 총괄 stopped on a problem isn't mid-answer");
     }
 
     #[test]
