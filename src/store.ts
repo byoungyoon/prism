@@ -8,9 +8,9 @@ import { plainAction } from "./lib/plainAction";
 import { inOffice } from "./lib/crew";
 import { workNews } from "./lib/workNews";
 import { api, LOGIN_REQUIRED, type AlertKind, type Account, type Batch, type PresetName, type Project, type Provider, type TeamConfig, type TeamSnapshot, type Usage } from "./lib/api";
-import { catName, setCatNames, setChosenCoats, setOwnedCoats } from "./components/critters/pixel/coats";
+import { catName, setCatNames, setChosenCoats, setEnhanceLevels, setOwnedCoats } from "./components/critters/pixel/coats";
 import { DEFAULT_OWNED } from "./lib/shop";
-import type { ChuruReward, GachaPulled, Prefs, SlidesAi } from "./lib/api";
+import type { ChuruReward, Enhanced, GachaPulled, Prefs, SlidesAi } from "./lib/api";
 
 /**
  * 뽑기 연출 중에는 잔액·보유 물건·사무실 털색 반영을 미룬다 (결과가 연출보다 먼저 새지 않게).
@@ -135,6 +135,10 @@ interface AppState {
   startGacha(): Promise<{ ok: true; res: GachaPulled } | { ok: false; reason: string }>;
   /** 뽑기 연출이 끝났을 때 (또는 상점을 닫았을 때) 미뤄 둔 잔액·보유 반영을 한 번에 한다 */
   releaseGacha(): void;
+  /** 고양이 강화 단계 (털색 id → 0~5, Prefs.enhance) */
+  enhance: Record<string, number>;
+  /** 고양이 강화 1회 (츄르 차감·성공/실패는 뒷단이 정한다). 결과는 바로 반영한다. 거절이면 이유를 돌려준다 */
+  enhanceCat(coat: string): Promise<{ ok: true; res: Enhanced } | { ok: false; reason: string }>;
   toggleDark(): void;
   toggleLeft(): void;
   toggleRight(): void;
@@ -246,10 +250,16 @@ export const useApp = create<AppState>((set, get) => {
     setChosenCoats(coats);
     const catNames = p.catNames ?? {};
     setCatNames(catNames);
-    // a new coat renames and repaints teammates: every screen showing them draws again
+    const enhance = p.enhance ?? {};
+    setEnhanceLevels(enhance);
+    // a new coat renames, repaints or decorates teammates: every screen showing them draws again
     set((s) => {
-      const same = owned.join() === s.owned.join() && JSON.stringify(coats) === JSON.stringify(s.coats) && JSON.stringify(catNames) === JSON.stringify(s.catNames);
-      return { churu: p.churu ?? 0, owned, coats, catNames, slidesAi: p.slidesAi ?? null, ...(same ? {} : { teams: Object.fromEntries(Object.entries(s.teams).map(([id, t]) => [id, tagTeam(t)])) }) };
+      const same =
+        owned.join() === s.owned.join() &&
+        JSON.stringify(coats) === JSON.stringify(s.coats) &&
+        JSON.stringify(catNames) === JSON.stringify(s.catNames) &&
+        JSON.stringify(enhance) === JSON.stringify(s.enhance);
+      return { churu: p.churu ?? 0, owned, coats, catNames, enhance, slidesAi: p.slidesAi ?? null, ...(same ? {} : { teams: Object.fromEntries(Object.entries(s.teams).map(([id, t]) => [id, tagTeam(t)])) }) };
     });
   };
   const releaseGacha = () => {
@@ -291,6 +301,7 @@ export const useApp = create<AppState>((set, get) => {
     owned: [...DEFAULT_OWNED],
     coats: {},
     catNames: {},
+    enhance: {},
     shopOpen: false,
 
     setCoat: guard(async (member: string, coat: string | null) => applyPrefs(await api.setCoat(member, coat))),
@@ -338,6 +349,15 @@ export const useApp = create<AppState>((set, get) => {
       }
     },
     releaseGacha,
+    enhanceCat: async (coat) => {
+      try {
+        const res = await api.enhanceCat(coat);
+        applyPrefs(res.prefs);
+        return { ok: true, res };
+      } catch (e) {
+        return { ok: false, reason: msg(e) };
+      }
+    },
     buyItem: async (id) => {
       try {
         applyPrefs(await api.buyItem(id));

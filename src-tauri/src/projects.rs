@@ -153,6 +153,9 @@ pub struct Settings {
     /// 토큰 말고 츄르를 받은 기록 (같은 보상을 두 번 주지 않으려고 날짜·카드를 적어 둔다)
     #[serde(default)]
     pub rewards: RewardLog,
+    /// 고양이 강화 단계: 털색 id("grey" 등, "cat:" 없음) → 0..=ENHANCE_MAX. 없으면 0
+    #[serde(default)]
+    pub enhance: BTreeMap<String, u8>,
     /// Prism Slides만 쓴다: 총괄·작업자가 쓸 AI. 없으면 각 팀의 설정을 그대로 쓴다. Prism 본체는 무시한다
     #[serde(default)]
     pub slides_ai: Option<SlidesAi>,
@@ -264,6 +267,7 @@ impl Default for Settings {
             cat_names: BTreeMap::new(),
             churu_rest: 0,
             rewards: RewardLog::default(),
+            enhance: BTreeMap::new(),
             slides_ai: None,
             recent_folders: Vec::new(),
         }
@@ -542,16 +546,21 @@ pub struct GachaPulled {
     pub prefs: Settings,
 }
 
+/// 0..n 사이의 값을 치우침 없이 고른다 (나누어떨어지지 않는 구간의 난수는 버리고 다시 뽑는다).
+pub fn roll_mod(n: u32, rand: &mut dyn FnMut() -> u32) -> u32 {
+    let limit = u32::MAX - u32::MAX % n;
+    loop {
+        let x = rand();
+        if x < limit {
+            return x % n;
+        }
+    }
+}
+
 /// 뽑기 1회 난수 `rand`(0..=u32::MAX)로 고양이 id를 고른다. 가중치대로, 치우침 없이 (범위 밖 값은 버리고 다시 뽑는다).
 pub fn pick_cat(rand: &mut dyn FnMut() -> u32) -> &'static str {
     let total: u32 = GACHA_CATS.iter().map(|c| c.2).sum();
-    let limit = u32::MAX - u32::MAX % total;
-    let r = loop {
-        let x = rand();
-        if x < limit {
-            break x % total;
-        }
-    };
+    let r = roll_mod(total, rand);
     let mut acc = 0;
     for (id, _, w) in GACHA_CATS {
         acc += w;
@@ -608,7 +617,78 @@ pub fn gacha_info_value() -> GachaInfo {
     }
 }
 
-/// 난수 한 개 (uuid v4의 앞 4바이트). 뽑기 명령만 쓴다.
+// ── 고양이 강화 ──
+
+/// 강화 최고 단계 (+5: 전설의 고양이신)
+pub const ENHANCE_MAX: u8 = 5;
+
+/// 강화표. 인덱스 = 지금 단계 L (L → L+1). (가격 츄르, 성공%).
+/// 실패하면 단계는 그대로이고 츄르는 돌려주지 않는다 (뽑기처럼 환급 없음). 단계가 내려가거나 사라지지는 않는다.
+/// 가격은 소품(20~200)·뽑기(25)와 비슷한 범위: 한 마리를 +5까지 올리는 데 평균 약 760츄르.
+pub const ENHANCE_STEPS: [(u64, u32); ENHANCE_MAX as usize] = [(20, 90), (40, 70), (60, 50), (80, 35), (100, 20)];
+
+/// 강화 결과 (Rust enhance_cat). from·to는 강화 전후 단계.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Enhanced {
+    pub coat: String,
+    pub success: bool,
+    pub from: u8,
+    pub to: u8,
+    pub price: u64,
+    pub prefs: Settings,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnhanceStep {
+    /// 지금 단계 (이 단계에서 +1 시도)
+    pub level: u8,
+    pub price: u64,
+    pub success: u32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnhanceInfo {
+    pub max_level: u8,
+    pub steps: Vec<EnhanceStep>,
+}
+
+pub fn enhance_info_value() -> EnhanceInfo {
+    EnhanceInfo {
+        max_level: ENHANCE_MAX,
+        steps: ENHANCE_STEPS.iter().enumerate().map(|(i, (price, success))| EnhanceStep { level: i as u8, price: *price, success: *success }).collect(),
+    }
+}
+
+/// 강화 한 번 (순수 계산). `(성공했는지, 전 단계, 후 단계, 낸 츄르)`.
+/// Err (차감·변경 없음): 없는 털색 · 아직 없는 고양이 · 이미 최고 단계 · 츄르 모자람.
+/// 통과하면 그 단계 가격을 빼고 난수 한 번으로 성공/실패를 정한다.
+pub fn enhance_roll(s: &mut Settings, coat: &str, rand: &mut dyn FnMut() -> u32) -> Result<(bool, u8, u8, u64), String> {
+    let known = coat == "white" || GACHA_CATS.iter().any(|c| c.0 == coat);
+    if !known {
+        return Err("없는 고양이예요".into());
+    }
+    if !s.owned.iter().any(|x| *x == format!("cat:{coat}")) {
+        return Err("아직 없는 고양이예요. 뽑기로 먼저 데려와 주세요".into());
+    }
+    let from = s.enhance.get(coat).copied().unwrap_or(0).min(ENHANCE_MAX);
+    if from >= ENHANCE_MAX {
+        return Err("이미 최고 단계예요".into());
+    }
+    let (price, success) = ENHANCE_STEPS[from as usize];
+    if s.churu < price {
+        return Err(format!("츄르가 {}개 모자라요 (강화 {}츄르, 있는 츄르 {}개)", price - s.churu, price, s.churu));
+    }
+    s.churu -= price;
+    let ok = roll_mod(100, rand) < success;
+    let to = if ok { from + 1 } else { from };
+    s.enhance.insert(coat.to_string(), to);
+    Ok((ok, from, to, price))
+}
+
+/// 난수 한 개 (uuid v4의 앞 4바이트). 뽑기·강화 명령만 쓴다.
 fn random_u32() -> u32 {
     let b = uuid::Uuid::new_v4();
     let a = b.as_bytes();
@@ -826,6 +906,17 @@ impl Projects {
         };
         self.save_prefs();
         Ok(GachaPulled { cat, is_new, prefs: snap })
+    }
+
+    /// 고양이 강화 한 번. 계산·차감·단계 변경·저장을 한 잠금 안에서 하고, 결과를 돌려준다. 거절되면 아무것도 안 바뀐다.
+    pub fn enhance(&self, coat: &str, rand: &mut dyn FnMut() -> u32) -> Result<Enhanced, String> {
+        let (success, from, to, price, snap) = {
+            let mut p = self.prefs.lock().unwrap();
+            let (success, from, to, price) = enhance_roll(&mut p, coat, rand)?;
+            (success, from, to, price, p.clone())
+        };
+        self.save_prefs();
+        Ok(Enhanced { coat: coat.to_string(), success, from, to, price, prefs: snap })
     }
 
     fn save_prefs(&self) {
@@ -1227,6 +1318,20 @@ pub fn gacha_info() -> GachaInfo {
     gacha_info_value()
 }
 
+/// 고양이 강화표 (최고 단계·단계별 가격·성공%)
+#[tauri::command]
+pub fn enhance_info() -> EnhanceInfo {
+    enhance_info_value()
+}
+
+/// 고양이 강화 1회 (`coat`는 털색 id, 예 "grey"). 결과와 저장된 Settings를 돌려주고 "prefs" 이벤트를 보낸다.
+#[tauri::command]
+pub fn enhance_cat(app: AppHandle, projects: State<'_, Projects>, coat: String) -> Result<Enhanced, String> {
+    let r = projects.enhance(&coat, &mut random_u32)?;
+    let _ = app.emit("prefs", &r.prefs);
+    Ok(r)
+}
+
 #[tauri::command]
 pub fn prefs_clear_restart(projects: State<'_, Projects>) -> Settings {
     projects.prefs.lock().unwrap().restart = None;
@@ -1309,6 +1414,52 @@ mod churu_tests {
 
     fn fresh() -> Settings {
         Settings::default()
+    }
+
+    #[test]
+    fn enhance_table_has_five_steps() {
+        let info = enhance_info_value();
+        assert_eq!((info.max_level, info.steps.len()), (5, 5));
+        let prices: Vec<u64> = info.steps.iter().map(|s| s.price).collect();
+        assert_eq!(prices, vec![20, 40, 60, 80, 100]);
+        let rates: Vec<u32> = info.steps.iter().map(|s| s.success).collect();
+        assert_eq!(rates, vec![90, 70, 50, 35, 20]);
+    }
+
+    #[test]
+    fn enhance_refuses_without_change() {
+        let mut s = fresh();
+        s.churu = 19;
+        assert!(enhance_roll(&mut s, "없는털", &mut || 0).unwrap_err().contains("없는 고양이"));
+        assert!(enhance_roll(&mut s, "grey", &mut || 0).unwrap_err().contains("아직 없는"));
+        assert!(enhance_roll(&mut s, "white", &mut || 0).unwrap_err().contains("1개 모자라요"));
+        assert_eq!(s.churu, 19);
+        assert!(s.enhance.is_empty());
+        s.churu = 1_000;
+        s.enhance.insert("white".into(), 5);
+        assert!(enhance_roll(&mut s, "white", &mut || 0).unwrap_err().contains("최고 단계"));
+        assert_eq!(s.churu, 1_000);
+    }
+
+    #[test]
+    fn enhance_success_and_fail_charge_the_step_price() {
+        let mut s = fresh();
+        s.churu = 200;
+        // +0 → +1: 성공 90% → 난수 0~89 성공, 90~99 실패
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 90).unwrap(), (false, 0, 0, 20));
+        assert_eq!(s.churu, 180);
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 89).unwrap(), (true, 0, 1, 20));
+        assert_eq!(s.churu, 160);
+        assert_eq!(s.enhance["white"], 1);
+        // +1 → +2는 40츄르
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 0).unwrap(), (true, 1, 2, 40));
+        assert_eq!(s.churu, 120);
+    }
+
+    #[test]
+    fn enhance_old_settings_file_loads_with_no_levels() {
+        let s: Settings = serde_json::from_str(r#"{"churu":5,"owned":["cat:white"]}"#).unwrap();
+        assert!(s.enhance.is_empty());
     }
 
     #[test]
