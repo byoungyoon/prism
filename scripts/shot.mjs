@@ -55,6 +55,7 @@ const SLIDES_HOME_DOCS = [
 
 /** 화면 이름 → 앱을 그 화면으로 여는 방법. narrow = 폭 820 이하(휴대폰 탭 구조). */
 const SCREENS = {
+  "history-blocked": "팀 탭 '내가 시킨 일': 진행 중 맨 위의 막힌 요청(답하기·다시 시작 버튼과 이유), 적용됨은 접힘 (-s history-blocked)",
   history: "팀 탭의 날짜 칸반 (-s history)",
   "history-detail": "날짜 칸반에서 카드를 눌러 자세한 내용을 띄운 모습 (-s history)",
   "result-links": "작업 보드의 적용 대기 카드 아래 '미리보기 · 바뀐 내용 · 편집 열기' (-s history)",
@@ -1134,6 +1135,12 @@ async function openScreen(page, screen, o, data) {
       await page.getByRole("region", { name: "오늘 칸" }).locator("li button").first().click();
       await page.getByRole("complementary", { name: /자세한 내용$/ }).waitFor({ timeout: 5000 });
     }
+  }
+  if (screen === "history-blocked") {
+    // 팀 탭을 열고 '진행 중' 묶음이 보일 때까지 기다린다 (막힌 요청은 펼치지 않아도 이유와 버튼이 보인다)
+    if (narrow) await phoneTab("사무실").click();
+    await page.getByRole("tablist", { name: "팀 요약" }).getByRole("tab").nth(1).click();
+    await page.getByRole("region", { name: "진행 중" }).waitFor({ timeout: 5000 });
   }
   if (screen === "result-links") {
     if (narrow) await phoneTab("보드").click();

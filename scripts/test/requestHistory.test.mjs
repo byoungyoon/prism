@@ -1,7 +1,7 @@
 // 팀 탭의 '내가 시킨 일' 히스토리 (src/lib/requestHistory.ts)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { byDay, requests, statusOf } from "../../src/lib/requestHistory.ts";
+import { blockOf, byDay, requests, split, statusOf } from "../../src/lib/requestHistory.ts";
 
 const H = 3_600_000;
 const NOW = new Date(2026, 11, 8, 15, 0).getTime();
@@ -73,4 +73,41 @@ test("날짜 구분: 오늘 · 어제 · 날짜", () => {
   const r = (at) => ({ at });
   const days = byDay([r(NOW), r(NOW - H), r(NOW - 24 * H), r(new Date(2026, 10, 3).getTime())], NOW);
   assert.deepEqual(days.map((d) => [d.label, d.items.length]), [["오늘", 2], ["어제", 1], ["11월 3일", 1]]);
+});
+
+test("막힘: 답해야 할 질문이 이유고, 답하기 행동", () => {
+  const chat = [msg("escalation", "GitLab 레지스트리를 켜도 될까요?", NOW, [], { escalation: { agentId: "m1", taskId: "T-574", path: ["m1"], options: ["예"], answer: null } })];
+  const tasks = [task("T-574", "GitLab 레지스트리 켜기", "running", NOW, { assignee: "m1" })];
+  const b = blockOf(tasks, chat, [{ id: "m1", name: "m1", role: "mgr", taskId: "T-574", status: "block", stuck: null }]);
+  assert.equal(b.task.id, "T-574");
+  assert.equal(b.ask, true);
+  assert.equal(b.reason, "GitLab 레지스트리를 켜도 될까요?");
+  assert.equal(b.stuckId, null);
+});
+
+test("막힘: 멈춘 팀원이면 이유는 고장 알림, 다시 시작 대상", () => {
+  const tasks = [task("T-9", "배포 이미지", "running", NOW, { assignee: "w1" })];
+  const b = blockOf(tasks, [], [{ id: "w1", name: "W1", role: "worker", taskId: "T-9", status: "block", stuck: "명령이 30분째 멈춰 있어요" }]);
+  assert.equal(b.ask, false);
+  assert.equal(b.reason, "명령이 30분째 멈춰 있어요");
+  assert.equal(b.stuckId, "w1");
+});
+
+test("막힘: 사용량 한도 대기는 다시 시작 대상이 아니다", () => {
+  const tasks = [task("T-9", "배포", "running", NOW, { assignee: "w1" })];
+  const b = blockOf(tasks, [], [{ id: "w1", role: "worker", taskId: "T-9", status: "block", stuck: "한도", limitWait: true }]);
+  assert.equal(b.stuckId, null);
+});
+
+test("진행 중과 적용됨을 나누고, 진행 중은 확인 필요가 맨 위", () => {
+  const chat = [msg("me", "가", NOW - 3 * H), msg("me", "나", NOW - 2 * H), msg("me", "다", NOW - H)];
+  const tasks = [
+    task("T-1", "가", "done", NOW - 3 * H),
+    task("T-2", "나", "failed", NOW - 2 * H),
+    task("T-3", "다", "running", NOW - H, { assignee: "m1" }),
+  ];
+  const { live, done } = split(requests(chat, tasks, agents));
+  assert.deepEqual(live.map((r) => r.said), ["나", "다"]);
+  assert.deepEqual(done.map((r) => r.said), ["가"]);
+  assert.equal(live[0].block.task.id, "T-2");
 });

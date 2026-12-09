@@ -439,6 +439,33 @@ const SCENARIOS = {
     return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks) }, focus: "demo", edit: null, results };
   },
 
+  // 팀 탭 '내가 시킨 일': 진행 중 맨 위에 막힌 두 요청 (답해야 할 질문 / 멈춘 팀원), 아래 적용됨 한 건 (접힌 채)
+  "history-blocked": (now) => {
+    const agents = [
+      agent(now, "lead", "총괄", "lead", "work", null),
+      agent(now, "m1", "M1", "mgr", "block", "T-574", { stuck: null, lastNote: "GitLab 레지스트리 설정을 기다려요" }),
+      agent(now, "w1", "W1", "worker", "block", "T-575", { stuck: "명령이 30분째 멈춰 있어요. 응답이 없어요.", structured: false }),
+    ];
+    const chat = [
+      msg(1, "me", "GitLab 레지스트리 켜고 academy_page 이미지 자동 배포해줘", now - 1_200_000),
+      msg(2, "lead", "T-574 맡겼어요", now - 1_200_000, { taskIds: ["T-574"] }),
+      msg(3, "escalation", "GitLab 컨테이너 레지스트리를 켜야 해요. 켜도 될까요?", now - 300_000, {
+        taskIds: ["T-574"],
+        escalation: { agentId: "m1", taskId: "T-574", path: ["m1", "lead"], options: ["켜기", "나중에"], answer: null },
+      }),
+      msg(4, "me", "academy_page 이미지 자동 배포도 같이 붙여줘", now - 900_000),
+      msg(5, "lead", "T-575 맡겼어요", now - 900_000, { taskIds: ["T-575"] }),
+      msg(6, "me", "소개 페이지 색을 바꿔줘", now - 2 * 86_400_000),
+      msg(7, "report", "소개 페이지 색을 바꿨어요.", now - 2 * 86_400_000 + 600_000, { taskIds: ["T-560"] }),
+    ];
+    const tasks = [
+      task(now, "T-574", "GitLab 레지스트리 켜기", "m1", "running", "lead", { role: "mgr", updatedAt: now - 300_000 }),
+      task(now, "T-575", "academy_page 이미지 자동 배포", "w1", "running", "lead", { updatedAt: now - 240_000 }),
+      task(now, "T-560", "소개 페이지 색 바꾸기", "w2", "done", "lead", { summary: "소개 페이지 색을 바꿨어요.", updatedAt: now - 2 * 86_400_000 + 600_000 }),
+    ];
+    return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks, chat) }, focus: "demo", edit: null };
+  },
+
   // 새로 시작한 상태: 고양이 1종(흰색), 츄르 0, 소품 없는 빈 휴게실. 상점 캡처에도 쓴다.
   fresh: (now) => {
     const agents = [agent(now, "lead", "총괄", "lead", "wait", null), agent(now, "w1", "W1", "worker", "wait", null, { restSince: now - 120_000 }), agent(now, "w2", "W2", "worker", "wait", null, { restSince: now - 300_000 })];

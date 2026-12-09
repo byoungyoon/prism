@@ -23,9 +23,22 @@ export type Request = {
   summary: string | null;
   /** 채팅에서 찾은 요청이 아니라 카드로만 남은 옛 일 */
   old: boolean;
+  /** 막힌(또는 실패한) 카드가 있으면 그 카드와 이유·할 수 있는 행동. 없으면 null */
+  block: Block | null;
 };
 
-type Who = Pick<Agent, "id" | "role" | "taskId" | "status">;
+/** 막힌 카드 하나: 왜 막혔는지 한 줄과, 사용자가 할 수 있는 행동을 정하는 데 쓴다 */
+export type Block = {
+  task: Task;
+  /** 이유 한 줄: 답해야 할 질문 > 고장 알림 > 실패 요약 > 마지막 보고 > 마지막 기록. 없으면 null */
+  reason: string | null;
+  /** 카드에 답해야 할 질문(escalate)이 남아 있다 */
+  ask: boolean;
+  /** 멈춘 팀원 id (다시 시작 대상). 질문이 있거나 멈춘 사람이 없으면 null */
+  stuckId: string | null;
+};
+
+type Who = Pick<Agent, "id" | "name" | "role" | "taskId" | "status" | "stuck" | "limitWait" | "lastNote">;
 
 const open = (t: Task) => t.stage === "queued" || t.stage === "running";
 
@@ -101,7 +114,7 @@ export function requests(chat: ChatMsg[], tasks: Task[], agents: Who[]): Request
 
   const make = (key: string, said: string, at: number, list: Task[], old: boolean): Request => {
     const cards = [...list].sort((a, b) => a.createdAt - b.createdAt);
-    return { key, said, at, cards, status: statusOf(cards, agents), summary: summaryOf(cards, chat), old };
+    return { key, said, at, cards, status: statusOf(cards, agents), summary: summaryOf(cards, chat), old, block: blockOf(cards, chat, agents) };
   };
   const out: Request[] = [];
   for (const m of chat) {
@@ -111,12 +124,37 @@ export function requests(chat: ChatMsg[], tasks: Task[], agents: Who[]): Request
   // 방금 시킨 말: 아직 카드는 없지만 총괄이 붙잡고 있으면 진행 중으로 먼저 보인다
   const last = [...chat].reverse().find((m) => m.kind === "me");
   if (last && !cardsBy.has(last.id) && agents.some((a) => a.role === "lead" && a.status === "work")) {
-    out.push({ ...make(`r:${last.id}`, last.text, last.at, [], false), status: "run" });
+    out.push({ ...make(`r:${last.id}`, last.text, last.at, [], false), status: "run", block: null });
   }
   for (const f of features(rest, (t) => climb(t, true))) {
     out.push(make(`f:${f.key}`, f.title, Math.min(...f.cards.map((t) => t.createdAt)), f.cards, true));
   }
   return out.sort((a, b) => b.at - a.at);
+}
+
+/** 카드들 중 막힌(또는 실패한) 가장 새 카드와, 왜 그런지 */
+export function blockOf(cards: Task[], chat: ChatMsg[], agents: Who[]): Block | null {
+  const bad = cards.filter((t) => t.stage === "failed" || stateOf(t, agents).problem);
+  if (!bad.length) return null;
+  const t = [...bad].sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const who = agents.find((a) => a.id === t.assignee) ?? agents.find((a) => a.role !== "lead" && a.taskId === t.id) ?? null;
+  const asks = chat.filter((m) => m.kind === "escalation" && m.escalation && m.escalation.answer == null && (m.escalation.taskId === t.id || (!m.escalation.taskId && m.escalation.agentId === who?.id)));
+  const ask = asks[asks.length - 1] ?? null;
+  const report = chat.filter((m) => m.kind === "report" && (m.batch?.length ? m.batch : m.taskIds).includes(t.id)).pop();
+  const raw = ask?.text ?? who?.stuck ?? t.summary ?? report?.text ?? who?.lastNote ?? null;
+  const reason = raw ? raw.replace(/\*\*|__|`/g, "").replace(/\s+/g, " ").trim() || null : null;
+  // 다시 시작은 멈춘 팀원만 (사용량 한도 대기는 기다리는 일이라 제외)
+  const stuck = !ask && who && (who.status === "block" || !!who.stuck) && !who.limitWait ? who.id : null;
+  return { task: t, reason, ask: !!ask, stuckId: stuck };
+}
+
+/** 진행 중(막힘·확인 필요 포함)과 적용됨으로 나눈다. 진행 중은 확인 필요가 맨 위, 둘 다 최신이 위 */
+export function split(list: Request[]): { live: Request[]; done: Request[] } {
+  const live = list.filter((r) => r.status !== "done");
+  const done = list.filter((r) => r.status === "done");
+  live.sort((a, b) => (a.status === "need" ? 0 : 1) - (b.status === "need" ? 0 : 1) || b.at - a.at);
+  done.sort((a, b) => b.at - a.at);
+  return { live, done };
 }
 
 // ── 날짜 구분선 ─────────────────────────────────────────
