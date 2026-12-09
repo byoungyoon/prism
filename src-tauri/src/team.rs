@@ -6896,12 +6896,16 @@ pub fn refresh_usage(app: &AppHandle) {
     let accounts = app.state::<crate::accounts::Accounts>();
     let (claude_dir, codex_dir) = (accounts.active_dir("claude"), accounts.active_dir("codex"));
     let teams = app.state::<Arc<TeamManager>>();
+    let mut jobs: Vec<(&'static str, Box<dyn FnOnce() -> crate::usage::Usage + Send>)> = vec![
+        ("claude", Box::new(move || crate::usage::claude(claude_dir.as_deref()))),
+        ("codex", Box::new(move || crate::usage::codex(codex_dir.as_deref()))),
+    ];
+    // agy runs its own check and can open a Google sign-in page: only when Gemini is connected here
+    if crate::accounts::antigravity_connected() {
+        jobs.push(("antigravity", Box::new(crate::usage::antigravity)));
+    }
     crate::usage::fetch_each(
-        vec![
-            ("claude", Box::new(move || crate::usage::claude(claude_dir.as_deref()))),
-            ("codex", Box::new(move || crate::usage::codex(codex_dir.as_deref()))),
-            ("antigravity", Box::new(crate::usage::antigravity)),
-        ],
+        jobs,
         // above the slowest healthy path (keychain 10s ×2 + request 10s)
         std::time::Duration::from_secs(45),
         |u| teams.set_usage(vec![u]),
