@@ -164,29 +164,66 @@ fn antigravity_status() -> AuthStatus {
     if sys::which("agy").is_none() {
         return AuthStatus { auth_method: "missing".into(), ..Default::default() };
     }
-    let file = std::env::home_dir().map(|h| h.join(".gemini").join("antigravity-cli").join("antigravity-oauth-token"));
-    let mut logged_in = file.is_some_and(|f| f.exists());
-    #[cfg(target_os = "macos")]
-    if !logged_in {
-        logged_in = sys::command("/usr/bin/security")
-            .args(["find-generic-password", "-s", "gemini", "-a", "antigravity"])
-            .output()
-            .map(|o| o.status.success())
-            .unwrap_or(false);
-    }
-    // go-keyring on Windows stores it as a generic credential named "gemini:antigravity"
-    #[cfg(windows)]
-    if !logged_in {
-        logged_in = sys::command("cmdkey")
-            .arg("/list")
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("gemini:antigravity"))
-            .unwrap_or(false);
-    }
-    if !logged_in {
+    let mut logged_in = antigravity_stored_login();
+    // Only right after the user started a Google sign-in in this app: then agy's answer is the
+    // way to see the result. Otherwise agy is never run for a status check (it may open its sign-in page).
+    if !logged_in && antigravity_sign_in_recent() {
         logged_in = crate::launch::agy_signed_in();
     }
     AuthStatus { logged_in, auth_method: if logged_in { "google".into() } else { "none".into() }, ..Default::default() }
+}
+
+/// When the user last started a Google sign-in for Antigravity from this app.
+static ANTIGRAVITY_SIGN_IN_AT: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+/// How long after starting a sign-in agy's answer is still asked for.
+const ANTIGRAVITY_SIGN_IN_WINDOW: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+fn mark_antigravity_sign_in() {
+    *ANTIGRAVITY_SIGN_IN_AT.lock().unwrap() = Some(std::time::Instant::now());
+}
+
+fn antigravity_sign_in_recent() -> bool {
+    ANTIGRAVITY_SIGN_IN_AT.lock().unwrap().is_some_and(|t| t.elapsed() < ANTIGRAVITY_SIGN_IN_WINDOW)
+}
+
+/// agy's token file under the user's home (used when there is no keyring).
+fn antigravity_token_file(home: &std::path::Path) -> PathBuf {
+    home.join(".gemini").join("antigravity-cli").join("antigravity-oauth-token")
+}
+
+/// Whether a Google sign-in is stored on this machine. Only looks at the token file and the
+/// keyring entry, never runs agy, so it is safe to call in the background.
+pub fn antigravity_stored_login() -> bool {
+    if std::env::home_dir().is_some_and(|h| antigravity_token_file(&h).exists()) {
+        return true;
+    }
+    // keychain lookup without `-w`: finds the entry without reading the secret
+    #[cfg(target_os = "macos")]
+    if sys::command("/usr/bin/security")
+        .args(["find-generic-password", "-s", "gemini", "-a", "antigravity"])
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    // go-keyring on Windows stores it as a generic credential named "gemini:antigravity"
+    #[cfg(windows)]
+    if sys::command("cmdkey")
+        .arg("/list")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("gemini:antigravity"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    false
+}
+
+/// Gemini is "in use" when agy is installed and a Google sign-in is stored. Background jobs
+/// (usage every 5 minutes) skip Gemini otherwise, so a user who never connected it sees no prompts.
+pub fn antigravity_connected() -> bool {
+    sys::which("agy").is_some() && antigravity_stored_login()
 }
 
 fn claude_status(dir: Option<&str>) -> AuthStatus {
@@ -293,6 +330,9 @@ pub fn account_login(app: AppHandle, accts: State<'_, Accounts>, pty: State<'_, 
         "antigravity" => vec![], // the TUI asks to sign in with Google on first run
         _ => vec!["auth".into(), "login".into(), "--claudeai".into()],
     };
+    if a.provider == "antigravity" {
+        mark_antigravity_sign_in();
+    }
     let what = format!("login {}", a.provider);
     setup_log::spawn(&app, &pty, SpawnSpec { program: Some(program), args, cwd, env, cols, rows }, what)
 }
@@ -313,4 +353,31 @@ pub async fn account_logout(app: AppHandle, id: String) -> Result<(), String> {
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gemini_token_file_is_found_without_running_agy() {
+        let home = std::env::temp_dir().join(format!("prism-t253-{}", std::process::id()));
+        let file = antigravity_token_file(&home);
+        let _ = std::fs::remove_dir_all(&home);
+        assert!(!file.exists());
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        assert!(antigravity_token_file(&home).exists());
+        let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[test]
+    fn agy_is_asked_only_after_a_sign_in_started_here() {
+        assert!(!antigravity_sign_in_recent());
+        mark_antigravity_sign_in();
+        assert!(antigravity_sign_in_recent());
+        // an old mark no longer counts
+        *ANTIGRAVITY_SIGN_IN_AT.lock().unwrap() = Some(std::time::Instant::now() - ANTIGRAVITY_SIGN_IN_WINDOW - std::time::Duration::from_secs(1));
+        assert!(!antigravity_sign_in_recent());
+    }
 }

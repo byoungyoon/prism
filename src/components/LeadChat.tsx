@@ -487,6 +487,14 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
   const switchTeam = useApp((s) => s.switchTeam);
   const selectCard = useApp((s) => s.selectCard);
   const [draft, setDraft] = useState("");
+  const chatDraft = useApp((s) => s.chatDraft);
+  // 팀 탭 '막힘'의 '총괄에게 물어보기'가 채워 둔 글을 입력창에 넣는다 (한 번만 쓰고 비운다)
+  useEffect(() => {
+    if (!multi && !pptx && chatDraft && chatDraft.projectId === projectId) {
+      setDraft(chatDraft.text);
+      useApp.setState({ chatDraft: null });
+    }
+  }, [chatDraft, projectId, multi, pptx]);
   const [view, setView] = useState<ChatView>("all");
   const [files, setFiles] = useState<string[]>([]);
   const [dropping, setDropping] = useState(false);

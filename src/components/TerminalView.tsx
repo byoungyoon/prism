@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Terminal, type ITheme } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -85,6 +85,9 @@ interface Props {
 
 export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
+  const termRef = useRef<Terminal | null>(null);
+  // the reader has scrolled up from the newest output: stop following and offer a way back down
+  const [up, setUp] = useState(false);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -105,6 +108,11 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
     term.loadAddon(fit);
     term.loadAddon(new WebLinksAddon((_e, uri) => void openUrl(uri)));
     term.open(host);
+    termRef.current = term;
+    // a new terminal starts on the newest output; xterm keeps following it while the reader is at the bottom
+    const sync = () => setUp(term.buffer.active.viewportY < term.buffer.active.baseY);
+    const scrolled = term.onScroll(sync);
+    const written = term.onWriteParsed(sync);
     if (!preview) {
       try {
         const webgl = new WebglAddon();
@@ -140,7 +148,14 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
     const input = term.onData((d) => id != null && !preview && void pty.write(id, d));
     // previews don't own the PTY size; the full view does
     const resize = term.onResize(({ cols, rows }) => id != null && !preview && void pty.resize(id, cols, rows));
-    const observer = new ResizeObserver(() => fit.fit());
+    // a resize (or the cell changing height) keeps a reader who was at the bottom on the newest line
+    const observer = new ResizeObserver(() => {
+      const { viewportY, baseY } = term.buffer.active;
+      const wasAtBottom = viewportY >= baseY;
+      fit.fit();
+      if (wasAtBottom) term.scrollToBottom();
+      sync();
+    });
     observer.observe(host);
     if (!preview) term.focus();
 
@@ -148,6 +163,9 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
       disposed = true;
       observer.disconnect();
       unkeep();
+      scrolled.dispose();
+      written.dispose();
+      termRef.current = null;
       input.dispose();
       resize.dispose();
       detach?.();
@@ -156,5 +174,18 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
     };
   }, [ptyId, cwd, preview, fontSize]);
 
-  return <div ref={hostRef} className={className} />;
+  return (
+    <div className={`relative ${className ?? ""}`}>
+      <div ref={hostRef} className="h-full w-full" />
+      {up && !preview && (
+        <button
+          onClick={() => termRef.current?.scrollToBottom()}
+          className="absolute bottom-3 left-1/2 min-h-[32px] -translate-x-1/2 rounded-full px-3.5 text-[12.5px] font-semibold"
+          style={{ background: "var(--amber)", color: "#1c1814" }}
+        >
+          맨 아래로 ↓
+        </button>
+      )}
+    </div>
+  );
 }

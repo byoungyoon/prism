@@ -759,10 +759,16 @@ fn has_flag(args: &[&str], flags: &[&str]) -> bool {
 fn is_safe_simple(cmd: &Simple, workspace: &str, project: &str) -> bool {
     let heredoc = cmd.heredoc.as_deref();
     let mut words: Vec<&Word> = cmd.words.iter().collect();
-    // `CARGO_TARGET_DIR=<the team's shared build folder> cargo …`: the only variable allowed in front
-    let cache = crate::launch::build_cache_dir(project).to_string_lossy().into_owned();
+    // a polling loop's keywords (`until grep -q DONE log; do sleep 5; done`): the words inside are checked alone
+    while words.first().is_some_and(|w| matches!(w.text.as_str(), "while" | "until" | "do" | "done")) {
+        words.remove(0);
+    }
+    if words.is_empty() {
+        return cmd.writes.is_empty() && cmd.heredoc.is_none();
+    }
+    // `CARGO_TARGET_DIR=<a build folder> cargo …`: the only variable allowed in front
     while let Some(value) = words.first().and_then(|w| w.text.strip_prefix("CARGO_TARGET_DIR=")) {
-        if !path_within(value, workspace, &[cache.as_str()]) {
+        if !cargo_target_ok(value, workspace, project) {
             return false;
         }
         words.remove(0);
@@ -1116,6 +1122,19 @@ fn python_reads_only(code: &str) -> bool {
 
 /// `cargo build|test|check|clippy` and `cargo fmt --check`; nothing that moves output elsewhere,
 /// rewrites sources (`clippy --fix`), or swaps in another config.
+/// `CARGO_TARGET_DIR=…` in front of a cargo command: the project's shared build cache, a folder inside
+/// the member's own folder, or a team folder's `target` under `.prism/worktrees` (build output only).
+fn cargo_target_ok(value: &str, workspace: &str, project: &str) -> bool {
+    let cache = crate::launch::build_cache_dir(project).to_string_lossy().into_owned();
+    if path_within(value, workspace, &[cache.as_str()]) {
+        return true;
+    }
+    let worktrees = format!("{project}/.prism/worktrees");
+    let in_own_folder = shell_path_ok_in(value, workspace, &[workspace]) && write_path_ok(value, workspace);
+    let team_target = value.ends_with("/target") && !value.split('/').any(|c| c == ".git") && path_within(value, workspace, &[worktrees.as_str()]);
+    in_own_folder || team_target
+}
+
 fn is_safe_cargo(args: &[&str], workspace: &str) -> bool {
     let Some((&sub, rest)) = args.split_first() else { return false };
     let sub_ok = match sub {
@@ -1921,7 +1940,15 @@ mod auto_allow_tests {
             "cargo test token",
             "cargo build",
             "cargo check",
+            "cargo clippy",
+            "cargo clippy --all-targets -- -D warnings",
+            "CARGO_TARGET_DIR=target cargo check",
             "node scripts/shot.mjs --screen settings",
+            // waiting for a build or a log line
+            "sleep 30",
+            "until grep -q DONE /tmp/build.log; do sleep 5; done",
+            "while true; do sleep 10; done",
+            "npx tsc --noEmit; echo done > /tmp/t255.txt",
             // keeping its own work
             "git add src && git commit -m \"T-96: 안전한 허락 (자동); push | rm 설명\"",
             "git commit -m 'deploy 버튼 > 고침' -m \"Co-Authored-By: A <a@b.c>\"",
@@ -1938,6 +1965,10 @@ mod auto_allow_tests {
             format!("cd {project} && git log --oneline -3"),
             format!("cd {project} && grep -rn foo src | head"),
             format!("git -C {project} status"),
+            // the team folder's build output, and linking the team's node_modules
+            format!("CARGO_TARGET_DIR={project}/.prism/worktrees/team-c217/target cargo check"),
+            format!("ln -sfn {project}/.prism/worktrees/team-c217/node_modules node_modules"),
+            format!("ls -la; ln -sfn {project}/.prism/worktrees/team-c217/node_modules node_modules && ls node_modules"),
         ])
         .collect();
         for cmd in &table {
@@ -1969,6 +2000,23 @@ mod auto_allow_tests {
             "npx cowsay hi",
             "npx -y tsc",
             "npx --yes vite build",
+            // stash, branch switching, merging: the 총괄 decides
+            "git stash",
+            "git checkout main",
+            "git switch -c x",
+            "git merge prism/c217/t-1",
+            "git reset --hard HEAD~1",
+            // a polling loop with a risky body, or cargo's own writes elsewhere
+            "until false; do rm -rf x; done",
+            "while true; do npm install left-pad; done",
+            "cargo clippy --fix --allow-dirty",
+            "CARGO_TARGET_DIR=/usr/local/target cargo check",
+            "CARGO_TARGET_DIR=/tmp/shared/target cargo check",
+            "CARGO_TARGET_DIR=$HOME/target cargo check",
+            "CARGO_TARGET_DIR=../x/target cargo check",
+            "ln -sfn /usr/lib/x node_modules",
+            "ln -sfn /Users/byoungyoonlee/orca/projects/myOrca/node_modules node_modules/x",
+            "sleep 10 && rm -rf node_modules",
             // deleting, moving, processes, root, network
             "rm a.txt",
             "mv a.txt b.txt",
@@ -2522,6 +2570,9 @@ pub struct TeamSnapshot {
     /// the PPTX tab's AI, if it ever started (not in `agents`: it isn't one of the team on screen)
     pub deck: Option<Agent>,
     pub events: Vec<LogEvent>,
+    /// finished cards sent without their long text (goal, done-when, files): ask `task_detail` for them
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub light_tasks: Vec<String>,
     pub cost_usd: f64,
     /// tokens used: today's totals, and per card (filled in by `TeamManager::with_usage`)
     pub usage: crate::tokens::TeamUsage,
@@ -2550,6 +2601,28 @@ struct SavedTeam {
     transcripts: HashMap<String, Vec<crate::structured::Entry>>,
     #[serde(default)]
     restarted: Option<String>,
+}
+
+/// The team as its file keeps it: what survives an app restart.
+fn saved_team(t: &Team, transcripts: HashMap<String, Vec<crate::structured::Entry>>) -> SavedTeam {
+    SavedTeam {
+        run: t.run.clone(),
+        cwd: t.cwd.clone(),
+        branch: t.branch.clone(),
+        home: t.home.clone(),
+        agents: t.agents.clone(),
+        tasks: t.tasks.clone(),
+        chat: t.chat.clone(),
+        deck_chat: t.deck_chat.clone(),
+        events: t.events.clone(),
+        next_task: t.next_task,
+        next_msg: t.next_msg,
+        next_mgr: t.next_mgr,
+        next_lone: t.next_lone,
+        always_allow: t.always_allow.iter().cloned().collect(),
+        transcripts,
+        restarted: t.restarted.clone(),
+    }
 }
 
 pub struct TeamManager {
@@ -2592,10 +2665,16 @@ pub struct TeamManager {
     launches: Mutex<HashMap<String, u64>>,
     /// teams whose 총괄 is writing its hand-over memo ("새 대화") → when it was asked
     renewing: Mutex<HashMap<String, u64>>,
+    /// teams whose 총괄 is shrinking its conversation with its own `/compact` → when it was asked
+    compacting: Mutex<HashMap<String, u64>>,
+    /// teams whose 총괄 was just compacted: if the next turn is still this big, the new-conversation way takes over
+    compacted: Mutex<HashSet<String>>,
     /// tokens each turn used, per day / team / card / member / model (saved in usage.json)
     tokens: Mutex<crate::tokens::Ledger>,
     /// "project/agent" whose long conversation is being handed over to a new one (mid-card) → its state
     handovers: Mutex<HashMap<String, Handover>>,
+    /// 총괄 whose model was changed while it was answering: its new conversation starts after that answer.
+    model_renew_pending: Mutex<HashSet<String>>,
     /// notices already sent (or about to be): "project/agent" for a broken member, "project/perm/id"
     /// for a request left waiting. Cleared when the member shows life or starts again (see `faults`)
     told: Mutex<HashSet<String>>,
@@ -2609,6 +2688,11 @@ pub struct TeamManager {
     /// when that first happened. The card stays queued and is tried again (see `CLI_WAIT_MS`)
     cli_waits: Mutex<HashMap<String, u64>>,
     watchdog: std::sync::Once,
+    /// hash of the last team file written per project: an unchanged team is not written again
+    saved_hash: Mutex<HashMap<String, u64>>,
+    /// one git run on a team's folder at a time (switching branches, applying): the team lock is
+    /// not held meanwhile
+    git_gate: Mutex<()>,
 }
 
 /// How long a card waits for a missing CLI (one updating itself) before it fails.
@@ -2747,8 +2831,10 @@ fn prune_finished(agents: &mut Vec<Agent>, tasks: &mut [Task]) -> Vec<String> {
     drop
 }
 
-/// How long a 작업자 may rest in the lounge before it clocks out for good.
-const REST_MAX_MS: u64 = 30 * 60 * 1000;
+/// How long a 작업자 may rest in the lounge with no new card before it clocks out for good (its
+/// session was already closed when the card finished). A later follow-up on its old card starts a
+/// new 작업자 with that card's context (see `follow_up_after_clock_out`).
+const REST_MAX_MS: u64 = 10 * 60 * 1000;
 
 /// Its card is done: the 작업자 goes to the lounge instead of leaving — session closed (the caller
 /// kills the process), nothing sent to it any more, ready for the next card.
@@ -2846,6 +2932,15 @@ const NO_REPLY_AFTER_MS: u64 = 5 * 60 * 1000;
 
 fn no_reply_due(sent_at: u64, now: u64) -> bool {
     now.saturating_sub(sent_at) > NO_REPLY_AFTER_MS
+}
+
+/// The goal of a follow-up whose old 작업자 is gone: the follow-up text, the old card's goal and
+/// result, and its branch to merge first (the new member starts from the team branch).
+fn inherited_goal(prev: &Task, text: &str) -> String {
+    let result = prev.summary.clone().unwrap_or_else(|| short(&prev.goal, 200));
+    let branch = prev.branch.as_deref().map(|b| format!(" 이전 작업 브랜치 {b}의 변경을 git merge 해서 이어서 하세요.")).unwrap_or_default();
+    let undone = if prev.undone { "\n(주의: 사용자가 이전 카드의 적용을 되돌렸어요. 그 변경이 다시 필요하면 되돌리기 커밋(Revert)을 git revert 해서 살려 두고 작업하세요.)" } else { "" };
+    format!("{}\n\n[이어서 하는 일 — 이전 카드 {}: {}] 이전 목표: {} / 이전 결과: {result}{branch}\n(이전 담당자는 퇴근했어요. 이전 작업은 이 팀 브랜치와 git 기록에 있어요.){undone}", text.trim(), prev.id, short(&prev.title, 40), short(&prev.goal, 200))
 }
 
 /// A resting 작업자 that can take a new card from `parent` (the one resting the shortest: its
@@ -3050,10 +3145,16 @@ const SNAPSHOT_DONE_TASKS: usize = 30;
 /// The team keeps this much conversation (plus any question still waiting for an answer). Older
 /// messages move to the history file: the whole team is written to disk every couple of seconds
 /// while it works, so an endless conversation made every save — and the app — slower over time.
-const CHAT_KEEP: usize = 1000;
+const CHAT_KEEP: usize = 400;
 /// Finished cards the team keeps (besides open ones and the ones its conversation and members
 /// point at); older ones move to the history file.
-const DONE_TASKS_KEEP: usize = 300;
+const DONE_TASKS_KEEP: usize = 120;
+/// The newest finished cards a snapshot carries whole; the older ones go out "light" (no goal,
+/// done-when or files) and the UI asks for the full card when it opens one (`task_detail`).
+const SNAPSHOT_FULL_DONE: usize = 10;
+/// Per member, the transcript the saved file keeps (the newest entries). Older lines stay in memory
+/// until the app quits, then are not written back (the file was the largest part of a save).
+const SAVED_TRANSCRIPT_KEEP: usize = 120;
 /// Trimming waits for this much extra, so it happens once in a while rather than on every message.
 const TRIM_SLACK: usize = 200;
 
@@ -3068,9 +3169,25 @@ fn waiting_msg(m: &ChatMsg) -> bool {
 
 /// The cards a snapshot carries: everything still open, the newest finished ones, the ones the
 /// shown conversation points at, and the cards those continue (so follow-up chains stay whole).
-fn snapshot_tasks(tasks: &[Task], chat: &[ChatMsg]) -> Vec<Task> {
+/// Returns the cards and the ids of the finished ones sent light (their long text left out).
+fn snapshot_tasks(tasks: &[Task], chat: &[ChatMsg]) -> (Vec<Task>, Vec<String>) {
     let keep = kept_tasks(tasks, chat, SNAPSHOT_DONE_TASKS, std::iter::empty());
-    tasks.iter().filter(|t| keep.contains(t.id.as_str())).cloned().collect()
+    let mut done: Vec<&Task> = tasks.iter().filter(|t| finished_task(t) && keep.contains(t.id.as_str())).collect();
+    done.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let full: HashSet<&str> = done.iter().take(SNAPSHOT_FULL_DONE).map(|t| t.id.as_str()).collect();
+    let mut light = vec![];
+    let out = tasks
+        .iter()
+        .filter(|t| keep.contains(t.id.as_str()))
+        .map(|t| {
+            if !finished_task(t) || full.contains(t.id.as_str()) {
+                return t.clone();
+            }
+            light.push(t.id.clone());
+            Task { goal: String::new(), done_when: vec![], files: vec![], base: None, ..t.clone() }
+        })
+        .collect();
+    (out, light)
 }
 
 /// Ids of the cards to keep: open ones, the newest `done_cap` finished ones, the ones `chat` and
@@ -3199,8 +3316,28 @@ fn handoff_task_lines(team: &Team) -> String {
     lines.join("\n")
 }
 
+/// The latest chat lines (the user's words and the 총괄's answers, oldest first) for a new 총괄 conversation's
+/// first message: at most `HANDOFF_CHAT_LINES`, each cut to `HANDOFF_CHAT_CUT` characters. Empty when none.
+fn recent_chat_lines(chat: &[ChatMsg]) -> String {
+    let mut lines: Vec<String> = chat
+        .iter()
+        .filter(|m| m.kind == "me" || m.kind == "lead")
+        .rev()
+        .take(HANDOFF_CHAT_LINES)
+        .map(|m| format!("{}: {}", if m.kind == "me" { "사용자" } else { "총괄" }, short(&m.text.replace('\n', " "), HANDOFF_CHAT_CUT)))
+        .collect();
+    lines.reverse();
+    lines.join("\n")
+}
+
 /// How long the 총괄 gets to write its hand-over memo before the new conversation starts without it.
 const RENEW_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
+/// How long the 총괄's own `/compact` gets before the new-conversation way takes over instead.
+const COMPACT_WAIT: std::time::Duration = std::time::Duration::from_secs(180);
+/// How many of the latest chat lines (the user's words and the 총괄's answers) a new 총괄 conversation starts with.
+const HANDOFF_CHAT_LINES: usize = 16;
+/// Each of those chat lines is cut to this many characters.
+const HANDOFF_CHAT_CUT: usize = 160;
 /// The 총괄's conversation (tokens) past which it starts a new one by itself after a turn.
 /// Kept well under `tokens::BIG_CONTEXT` (150K): it is only checked once a turn ends, and one turn can add tens of thousands.
 const RENEW_CONTEXT: u64 = 100_000;
@@ -3233,6 +3370,11 @@ fn on_running_card(a: &Agent, tasks: &[Task]) -> bool {
     a.status == "work" && a.task_id.as_deref().and_then(|t| tasks.iter().find(|x| x.id == t)).is_some_and(|t| t.stage == "running")
 }
 
+/// Whether the 총괄 may be asked to shrink its conversation now: it is between turns, not answering.
+fn auto_switch_due(lead: &Agent) -> bool {
+    !(lead.status == "work" && lead.stuck.is_none())
+}
+
 /// Whether a 작업자·팀장 should move its card to a new conversation now: its conversation is past
 /// `WORKER_CONTEXT` and it is still working on the card. (The 총괄 has its own rule, `RENEW_CONTEXT`.)
 fn handover_due(a: &Agent, tasks: &[Task]) -> bool {
@@ -3254,6 +3396,41 @@ fn start_fresh_conversation(a: &mut Agent, note: String) {
     a.thought = None;
     a.pending.clear();
     a.stuck = None;
+}
+
+/// The session is cleared for a new model: the next conversation is new. The card, folder, branch and status stay.
+fn clear_session_for_model(a: &mut Agent) {
+    a.session_id.clear();
+    a.context = 0;
+    a.activity.clear();
+    a.thought = None;
+    a.pending.clear();
+}
+
+/// How a 작업자's model change is carried out (see `set_model`).
+#[derive(Debug, PartialEq, Eq)]
+enum SwitchPlan {
+    /// no card in progress (resting, or clocked out): the session is just cleared
+    Rest,
+    /// mid-turn on a card: the turn is stopped, then the summary, then a new conversation
+    Turn,
+    /// idle on a card: the summary is asked right away, then a new conversation
+    Between,
+    /// blocked on a card: a new conversation carries on the card alone (no summary)
+    Card,
+}
+
+fn switch_plan(a: &Agent, tasks: &[Task]) -> SwitchPlan {
+    let running = a.task_id.as_deref().and_then(|t| tasks.iter().find(|x| x.id == t)).is_some_and(|t| t.stage == "running");
+    if !running {
+        return SwitchPlan::Rest;
+    }
+    match a.status.as_str() {
+        "work" => SwitchPlan::Turn,
+        "wait" => SwitchPlan::Between,
+        "off" | "done" => SwitchPlan::Rest,
+        _ => SwitchPlan::Card,
+    }
 }
 
 fn short(s: &str, n: usize) -> String {
@@ -3347,6 +3524,7 @@ impl Team {
                 .map(|(_, m)| m.clone())
                 .collect()
         };
+        let (tasks, light_tasks) = snapshot_tasks(&self.tasks, &chat);
         TeamSnapshot {
             project_id: self.project.id.clone(),
             project_name: self.project.name.clone(),
@@ -3355,11 +3533,12 @@ impl Team {
             home: self.home.clone(),
             team: self.project.team.clone(),
             agents: self.agents.iter().filter(|a| a.role != DECK_ID).map(shown_agent).collect(),
-            tasks: snapshot_tasks(&self.tasks, &chat),
+            tasks,
             chat,
             deck_chat: self.deck_chat[self.deck_chat.len().saturating_sub(SNAPSHOT_CHAT)..].to_vec(),
             deck: self.agent(DECK_ID).map(shown_agent),
             events: self.events.iter().take(SNAPSHOT_EVENTS).cloned().collect(),
+            light_tasks,
             cost_usd: self.cost(),
             usage: Default::default(),
         }
@@ -3370,7 +3549,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), model_renew_pending: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new(), saved_hash: Mutex::default(), git_gate: Mutex::default() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -3416,7 +3595,8 @@ impl TeamManager {
         self.data_dir.join("teams").join(format!("{pid}.json"))
     }
 
-    /// Write teams that changed (called every couple of seconds and on exit).
+    /// Write teams that changed (called every couple of seconds and on exit). A team whose saved
+    /// text is the same as the last write is not written again.
     pub fn flush(&self) {
         let ids: Vec<String> = self.dirty.lock().unwrap().drain().collect();
         for pid in ids {
@@ -3430,27 +3610,9 @@ impl TeamManager {
                     .lock()
                     .unwrap()
                     .iter()
-                    .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|a| (a.to_string(), v.clone())))
+                    .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|a| (a.to_string(), v[v.len().saturating_sub(SAVED_TRANSCRIPT_KEEP)..].to_vec())))
                     .collect();
-                let saved = SavedTeam {
-                    run: t.run.clone(),
-                    cwd: t.cwd.clone(),
-                    branch: t.branch.clone(),
-                    home: t.home.clone(),
-                    agents: t.agents.clone(),
-                    tasks: t.tasks.clone(),
-                    chat: t.chat.clone(),
-                    deck_chat: t.deck_chat.clone(),
-                    events: t.events.clone(),
-                    next_task: t.next_task,
-                    next_msg: t.next_msg,
-                    next_mgr: t.next_mgr,
-                    next_lone: t.next_lone,
-                    always_allow: t.always_allow.iter().cloned().collect(),
-                    transcripts,
-                    restarted: t.restarted.clone(),
-                };
-                (saved, archived)
+                (saved_team(t, transcripts), archived)
             };
             let path = self.saved_path(&pid);
             let _ = std::fs::create_dir_all(path.parent().unwrap());
@@ -3458,11 +3620,19 @@ impl TeamManager {
             if !archived.is_empty() {
                 append_history(&path.with_extension("history.jsonl"), &archived);
             }
-            if let Ok(text) = serde_json::to_string(&saved) {
-                let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, text).is_ok() {
-                    let _ = std::fs::rename(tmp, &path);
-                }
+            let Ok(text) = serde_json::to_string(&saved) else { continue };
+            let sum = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                text.hash(&mut h);
+                h.finish()
+            };
+            if self.saved_hash.lock().unwrap().get(&pid) == Some(&sum) {
+                continue;
+            }
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                self.saved_hash.lock().unwrap().insert(pid, sum);
             }
         }
     }
@@ -3638,6 +3808,11 @@ impl TeamManager {
         Some(self.with_usage(snap))
     }
 
+    /// One card whole (the snapshot sends finished ones older than the newest few without their long text).
+    pub fn task_detail(&self, pid: &str, tid: &str) -> Option<Task> {
+        self.teams.lock().unwrap().get(pid)?.tasks.iter().find(|t| t.id == tid).cloned()
+    }
+
     pub fn start(&self, project: Project, cwd: String, homes: HashMap<String, Option<String>>) -> Result<TeamSnapshot, String> {
         let mut teams = self.teams.lock().unwrap();
         if let Some(t) = teams.get_mut(&project.id) {
@@ -3776,25 +3951,33 @@ impl TeamManager {
         if branch.is_empty() || branch.contains(char::is_whitespace) || branch.starts_with('-') {
             return Err("쓸 수 없는 브랜치 이름이에요".into());
         }
-        let mut teams = self.teams.lock().unwrap();
-        let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
-        if team.tasks.iter().any(|t| t.stage == "running" || t.stage == "queued") {
-            return Err("팀원이 일하는 중에는 바꿀 수 없어요. 일이 끝난 뒤 바꿔주세요.".into());
-        }
-        let from = team.branch.clone().unwrap_or_default();
-        if branch == from && !create {
-            return Ok(());
-        }
-        // where to switch: the team's copy (safe mode) or the original folder
-        let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
-        if let Some(why) = switch_blocker(&dir) {
-            return Err(why);
-        }
-        let result = if create {
+        // 1. what the switch needs, read under the team lock
+        let (from, dir, base) = {
+            let mut teams = self.teams.lock().unwrap();
+            let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
+            if team.tasks.iter().any(|t| t.stage == "running" || t.stage == "queued") {
+                return Err("팀원이 일하는 중에는 바꿀 수 없어요. 일이 끝난 뒤 바꿔주세요.".into());
+            }
+            let from = team.branch.clone().unwrap_or_default();
+            if branch == from && !create {
+                return Ok(());
+            }
+            // where to switch: the team's copy (safe mode) or the original folder
+            let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
             let base = team.home.clone().unwrap_or_else(|| from.clone());
-            sys::git(&dir, &["switch", "-c", branch, &base])
-        } else {
-            sys::git(&dir, &["switch", branch])
+            (from, dir, base)
+        };
+        // 2. git, with the team lock released
+        let result = {
+            let _gate = self.git_gate.lock().unwrap();
+            if let Some(why) = switch_blocker(&dir) {
+                return Err(why);
+            }
+            if create {
+                sys::git(&dir, &["switch", "-c", branch, &base])
+            } else {
+                sys::git(&dir, &["switch", branch])
+            }
         };
         result.map_err(|e| {
             if e.contains("already checked out") || e.contains("already used by worktree") || e.contains("is already used") {
@@ -3807,6 +3990,9 @@ impl TeamManager {
                 format!("브랜치를 바꾸지 못했어요: {e}")
             }
         })?;
+        // 3. record it under the lock again
+        let mut teams = self.teams.lock().unwrap();
+        let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
         team.branch = Some(branch.into());
         team.log(format!("작업 브랜치를 '{from}'에서 '{branch}'(으)로 바꿨다."), None);
         // the 총괄 should know which branch it's on now (a quiet turn: nothing for the chat)
@@ -4197,6 +4383,16 @@ impl TeamManager {
     /// Sends a line to an agent's Claude Code input, queuing it until the session is up.
     /// False when nobody could take it (no running session).
     fn inject(&self, team: &mut Team, aid: &str, text: String) -> bool {
+        // the 총괄 is switching its conversation: what is for it waits in `missed` and goes out with the switch
+        if aid == "lead" && self.lead_switching(&team.project.id) {
+            self.missed.lock().unwrap().entry(team.project.id.clone()).or_default().push(text);
+            return true;
+        }
+        self.inject_now(team, aid, text)
+    }
+
+    /// `inject` without the 총괄 switch hold (used for the switch's own messages).
+    fn inject_now(&self, team: &mut Team, aid: &str, text: String) -> bool {
         let pid = team.project.id.clone();
         let driver = self.drivers.lock().unwrap().get(&format!("{pid}/{aid}")).cloned();
         if let Some(d) = driver {
@@ -4382,6 +4578,12 @@ impl TeamManager {
                         }
                     }
                 }
+                // the 총괄's `/compact` (see `renew_by_itself`) ended: the same conversation goes on, nothing is shown
+                if role == "lead" && self.compacting.lock().unwrap().remove(pid).is_some() {
+                    self.finish_compact(team, !error);
+                    self.emit(team);
+                    return;
+                }
                 // the 총괄's answer to "write the hand-over memo": it starts the new conversation, not a chat line
                 if role == "lead" && self.renewing.lock().unwrap().remove(pid).is_some() {
                     let memo = if error { None } else { result.clone() };
@@ -4390,7 +4592,18 @@ impl TeamManager {
                     return;
                 }
                 // a conversation grown too big is carried along (and paid for) every turn: after this turn, hand over
-                let auto_renew = role == "lead" && !error && team.agent(aid).is_some_and(|a| a.context >= RENEW_CONTEXT);
+                // the 총괄's model was changed while it answered (see `set_model`): its new conversation starts now
+                let model_renew = role == "lead" && self.model_renew_pending.lock().unwrap().remove(pid);
+                if model_renew {
+                    if let Err(e) = self.start_renew(team, false) {
+                        team.log(format!("총괄 새 대화 시작을 못 했어요: {e}"), Some("block"));
+                    }
+                }
+                let auto_renew = role == "lead" && !error && !model_renew && team.agent(aid).is_some_and(|a| a.context >= RENEW_CONTEXT);
+                // a turn that doesn't need shrinking ends the spell of a compaction: the next big one is handled afresh
+                if role == "lead" && !auto_renew {
+                    self.compacted.lock().unwrap().remove(pid);
+                }
                 let result = result.filter(|r| !r.trim().is_empty());
                 // a failed turn always says so, in plain words (even when the agent gave no reason)
                 let result = if error { Some(stopped_because(result.as_deref().unwrap_or("알 수 없는 오류"))) } else { result };
@@ -4408,7 +4621,7 @@ impl TeamManager {
                         team.log(format!("{name}: {}", short(&text, 120)), Some("block"));
                     }
                     if auto_renew {
-                        let _ = self.start_renew(team, true);
+                        self.renew_by_itself(team);
                     }
                     drop(teams);
                     self.push_entry(pid, aid, if error { "error" } else { "done" }, short(&text, 300));
@@ -4419,7 +4632,7 @@ impl TeamManager {
                     return;
                 }
                 if auto_renew {
-                    let _ = self.start_renew(team, true);
+                    self.renew_by_itself(team);
                 }
             }
             Event::Context(n) => {
@@ -4429,7 +4642,8 @@ impl TeamManager {
                 self.tokens.lock().unwrap().note_context(pid, aid, n);
                 // a worker's card grown too big: hand it over to a new conversation (mid-turn is fine: it's stopped)
                 if team.agent(aid).is_some_and(|a| handover_due(a, &team.tasks)) && !self.handovers.lock().unwrap().contains_key(&format!("{pid}/{aid}")) {
-                    self.begin_handover(team, aid);
+                    let why = format!("{}의 대화가 길어져 새 대화로 이어간다.", team.name_of(aid));
+                    self.begin_handover(team, aid, why);
                     self.emit(team);
                 }
                 return; // nothing to show: no need to wake the screen
@@ -4528,7 +4742,11 @@ impl TeamManager {
             return Err(format!("{tid}는 아직 시작 전이에요"));
         }
         let aid = task.assignee.clone().ok_or("아직 아무도 맡지 않은 일이에요")?;
-        let agent = team.agent(&aid).cloned().ok_or("담당자를 찾을 수 없어요")?;
+        let agent = match team.agent(&aid).cloned() {
+            Some(a) => a,
+            // it rested too long and clocked out: a new 작업자 takes the card, with its context
+            None => return self.follow_up_after_clock_out(team, &task, text, from_user),
+        };
         let pid = team.project.id.clone();
         let running = |a: &str| self.drivers.lock().unwrap().contains_key(&format!("{pid}/{a}"));
         let alive = running(&aid);
@@ -4658,6 +4876,46 @@ impl TeamManager {
         Ok(format!("{tid}에 이어서 {fid}를 {}에게 맡겼어요. 끝나면 '[Prism 보고]'가 와요.", agent.name))
     }
 
+    /// A follow-up whose 작업자 has already clocked out: the new card goes into the queue with the old
+    /// card's goal, result and branch, and `process_queue` gives it to a resting or new 작업자.
+    fn follow_up_after_clock_out(&self, team: &mut Team, task: &Task, text: &str, from_user: bool) -> Result<String, String> {
+        let by = if from_user { "사용자" } else { "총괄" };
+        let parent = if team.agent(&task.requested_by).is_some() { task.requested_by.clone() } else { "lead".to_string() };
+        team.next_task += 1;
+        let fid = format!("T-{}", team.next_task);
+        let now = now_ms();
+        team.tasks.push(Task {
+            slides: slides_of(text),
+            id: fid.clone(),
+            title: short(text, 30),
+            goal: inherited_goal(task, text),
+            files: vec![],
+            done_when: vec![],
+            requested_by: parent,
+            assignee: None,
+            role: "worker".into(),
+            model: None,
+            stage: "queued".into(),
+            summary: None,
+            branch: None,
+            base: None,
+            created_at: now,
+            updated_at: now,
+            follow_of: Some(task.id.clone()),
+            check: None,
+            shots: vec![],
+            applied: None,
+            undone: false,
+            who: None,
+            started_at: None,
+            reported_at: None,
+            progress: None,
+        });
+        team.log(format!("{by}가 {}에 이어서 {fid}를 맡겼다. 담당자는 퇴근해서 새 팀원이 이어받는다.", task.id), None);
+        self.process_queue(team);
+        Ok(format!("{}에 이어서 {fid}를 맡겼어요. 담당자는 퇴근해서 새 팀원이 이어받아요. 끝나면 '[Prism 보고]'가 와요.", task.id))
+    }
+
     /// The report card's "이어서 시키기": the user hands more work to whoever did `tid`.
     pub fn task_follow_up(&self, pid: &str, tid: &str, text: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
@@ -4695,6 +4953,9 @@ impl TeamManager {
         if self.renewing.lock().unwrap().contains_key(pid) {
             return Ok(());
         }
+        if self.compacting.lock().unwrap().contains_key(pid) {
+            return Err("총괄 대화를 요약하는 중이에요. 잠시 뒤에 다시 눌러 주세요.".into());
+        }
         let lead = team.agent("lead").cloned().ok_or("총괄이 없어요")?;
         if lead.status == "off" {
             return Err("팀이 출근한 뒤에 새로 시작할 수 있어요.".into());
@@ -4715,7 +4976,7 @@ impl TeamManager {
         team.log(if auto { "총괄 대화가 길어져 자동으로 새로 시작한다: 인수인계 메모를 받는 중." } else { "총괄 대화를 새로 시작한다: 인수인계 메모를 받는 중." }, None);
         let started = now_ms();
         self.renewing.lock().unwrap().insert(pid.to_string(), started);
-        if !self.inject(team, "lead", prompts::handoff_request()) {
+        if !self.inject_now(team, "lead", prompts::handoff_request()) {
             self.renewing.lock().unwrap().remove(pid);
             self.finish_renew(team, None);
             self.emit(team);
@@ -4731,6 +4992,86 @@ impl TeamManager {
         });
         self.emit(team);
         Ok(())
+    }
+
+    /// The 총괄 is switching its conversation (shrinking it, or writing its hand-over memo): what is for it
+    /// waits (see `inject`), and the reports wait too.
+    fn lead_switching(&self, pid: &str) -> bool {
+        self.renewing.lock().unwrap().contains_key(pid) || self.compacting.lock().unwrap().contains_key(pid)
+    }
+
+    /// The conversation grew too big after a turn: the 총괄 shrinks it itself with `/compact` (sent as its
+    /// next message), so the same conversation goes on and the chat shows nothing. Only when that can't be
+    /// done (no session, the send fails, a compaction that didn't help) does the new-conversation way take over.
+    fn renew_by_itself(&self, team: &mut Team) {
+        let pid = team.project.id.clone();
+        let Some(lead) = team.agent("lead").cloned() else { return };
+        if self.lead_switching(&pid) || !auto_switch_due(&lead) {
+            return; // it is answering now: its next turn's end asks again
+        }
+        if self.compacted.lock().unwrap().remove(&pid) {
+            team.log("요약으로 줄였는데도 대화가 커서 새 대화로 이어간다.", None);
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/lead"));
+        if !alive || lead.stuck.is_some() {
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        let started = now_ms();
+        self.compacting.lock().unwrap().insert(pid.clone(), started);
+        if !self.inject_now(team, "lead", "/compact".into()) {
+            self.compacting.lock().unwrap().remove(&pid);
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        team.log("총괄 대화가 길어서 요약(/compact)으로 줄이는 중이다. 같은 대화로 이어간다.", None);
+        let app = self.app.clone();
+        let pid2 = pid.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(COMPACT_WAIT);
+            if let Some(m) = app.try_state::<Arc<TeamManager>>() {
+                m.compact_timeout(&pid2, started);
+            }
+        });
+    }
+
+    /// The `/compact` didn't end in time: the new-conversation way takes over (no memo, the session is stuck).
+    fn compact_timeout(&self, pid: &str, started: u64) {
+        let mut teams = self.teams.lock().unwrap();
+        let Some(team) = teams.get_mut(pid) else { return };
+        if self.compacting.lock().unwrap().get(pid) != Some(&started) {
+            return; // it ended, or a later one replaced this one
+        }
+        self.compacting.lock().unwrap().remove(pid);
+        team.log("요약(/compact)이 제때 끝나지 않아 새 대화로 이어간다.", Some("block"));
+        team.say("lead", "대화가 길어져서 새 대화로 이어갈게요. 하던 일은 그대로예요.".into(), None);
+        self.finish_renew(team, None);
+        self.emit(team);
+    }
+
+    /// The 총괄's `/compact` ended. Done: the same conversation goes on, and what came in meanwhile goes
+    /// out now, in order. Failed: the new-conversation way takes over.
+    fn finish_compact(&self, team: &mut Team, ok: bool) {
+        let pid = team.project.id.clone();
+        if !ok {
+            team.log("요약(/compact)이 안 돼서 새 대화로 이어간다.", Some("block"));
+            let _ = self.start_renew(team, true);
+            return;
+        }
+        if let Some(a) = team.agent_mut("lead") {
+            a.context = 0; // the next turn measures it again
+        }
+        self.compacted.lock().unwrap().insert(pid.clone());
+        team.log("총괄 대화를 요약으로 줄여 같은 대화로 이어간다.", None);
+        let held = self.missed.lock().unwrap().remove(&pid).unwrap_or_default();
+        if !held.is_empty() && !self.inject_now(team, "lead", held.join("\n\n")) {
+            self.missed.lock().unwrap().entry(pid).or_default().extend(held);
+            if let Some(a) = team.agent_mut("lead") {
+                a.stuck = Some("총괄이 응답할 수 없는 상태예요".into());
+            }
+        }
     }
 
     /// The memo didn't come in time: start the new conversation with the card list alone.
@@ -4755,7 +5096,7 @@ impl TeamManager {
             let _ = std::fs::create_dir_all(path.parent().unwrap());
             let _ = std::fs::write(path, m);
         }
-        let first = prompts::handoff_start(memo.as_deref(), &handoff_task_lines(team));
+        let first = prompts::handoff_start(memo.as_deref(), &handoff_task_lines(team), &recent_chat_lines(&team.chat));
         team.say("divider", "여기서부터 새 대화".into(), None);
         let key = format!("{pid}/lead");
         self.permission_turns.lock().unwrap().remove(&key);
@@ -4791,13 +5132,12 @@ impl TeamManager {
     /// A 작업자·팀장 whose conversation grew past `WORKER_CONTEXT` on its card: its turn is stopped (the
     /// folder and branch stay), it writes a summary, and a new conversation takes over the card. The
     /// member stays "작업 중" on the board the whole time.
-    fn begin_handover(&self, team: &mut Team, aid: &str) {
+    fn begin_handover(&self, team: &mut Team, aid: &str, why: String) {
         let pid = team.project.id.clone();
         let key = format!("{pid}/{aid}");
         let started = now_ms();
         self.handovers.lock().unwrap().insert(key.clone(), Handover { phase: HandoverPhase::Stopping, started });
-        let name = team.name_of(aid);
-        team.log(format!("{name}의 대화가 길어져 새 대화로 이어간다."), None);
+        team.log(why, None);
         let driver = self.drivers.lock().unwrap().get(&key).cloned();
         if let Some(d) = driver {
             d.cancel(); // ends the turn it's on; the end is handled in `handover_turn_end`
@@ -4893,9 +5233,7 @@ impl TeamManager {
     pub fn lead_send(&self, pid: &str, text: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
-        if self.renewing.lock().unwrap().contains_key(pid) {
-            return Err("총괄 대화를 새로 시작하는 중이에요. 잠시 뒤에 말해주세요.".into());
-        }
+        // while the 총괄 switches its conversation, `inject` holds the message and sends it with the switch
         team.say("me", text.clone(), None);
         let text = match self.take_notes(pid) {
             Some(notes) => format!("{notes}\n\n{text}"),
@@ -5078,19 +5416,97 @@ impl TeamManager {
         }
     }
 
+    /// A model change starts a new conversation (the old session is never continued on another model).
+    /// 작업자·팀장: a card in progress carries on in a new conversation (its summary comes along); a
+    /// resting one just starts fresh next time. 총괄: a new conversation with the hand-over memo, after
+    /// its current answer if it is busy.
     pub fn set_model(&self, pid: &str, aid: &str, model: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("no team")?;
-        let a = team.agent_mut(aid).ok_or("no agent")?;
+        let a = team.agent(aid).ok_or("no agent")?;
         if a.kind != "claude" {
             return Err("실행 중 모델 변경은 Claude 에이전트만 돼요".into());
         }
-        a.model = model.clone();
-        let name = a.name.clone();
-        team.log(format!("{name}의 모델을 {model}(으)로 바꿨다."), None);
-        self.inject(team, aid, format!("/model {model}"));
+        if aid == "lead" && self.compacting.lock().unwrap().contains_key(pid) {
+            return Err("총괄 대화를 요약하는 중이에요. 잠시 뒤에 다시 눌러 주세요.".into());
+        }
+        let msg = if aid == "lead" { self.switch_lead_model(team, &model)? } else { self.switch_worker_model(team, aid, &model) };
+        team.log(msg, None);
         self.emit(team);
         Ok(())
+    }
+
+    /// 총괄 on a new model: a new conversation with the hand-over memo (`start_renew`), or after its
+    /// answer when busy. Returns the chat line.
+    fn switch_lead_model(&self, team: &mut Team, model: &str) -> Result<String, String> {
+        let pid = team.project.id.clone();
+        let lead = team.agent("lead").cloned().ok_or("총괄이 없어요")?;
+        if let Some(a) = team.agent_mut("lead") {
+            a.model = model.to_string();
+        }
+        if lead.status == "off" {
+            // not on duty: the next 출근 starts the new conversation
+            if let Some(a) = team.agent_mut("lead") {
+                clear_session_for_model(a);
+            }
+            return Ok(format!("총괄 모델을 {model}로 바꿨어요. 다음 출근부터 새 대화로 시작해요."));
+        }
+        // its memo is being written: the conversation starts on the new model when it comes in
+        if self.renewing.lock().unwrap().contains_key(&pid) {
+            return Ok(format!("총괄 모델을 {model}로 바꾸고 새 대화로 시작했어요."));
+        }
+        let alive = self.drivers.lock().unwrap().contains_key(&format!("{pid}/lead"));
+        if alive && lead.stuck.is_none() && matches!(lead.status.as_str(), "work" | "block") {
+            self.model_renew_pending.lock().unwrap().insert(pid);
+            return Ok(format!("총괄 모델을 {model}로 바꿨어요. 지금 답을 마치면 새 대화로 시작해요."));
+        }
+        self.start_renew(team, false)?;
+        Ok(format!("총괄 모델을 {model}로 바꾸고 새 대화로 시작했어요."))
+    }
+
+    /// 작업자·팀장 on a new model: the next conversation is new. A card in progress is handed over
+    /// (see `switch_plan`). Returns the chat line.
+    fn switch_worker_model(&self, team: &mut Team, aid: &str, model: &str) -> String {
+        let pid = team.project.id.clone();
+        let key = format!("{pid}/{aid}");
+        let name = team.name_of(aid);
+        let plan = team.agent(aid).map(|a| switch_plan(a, &team.tasks)).unwrap_or(SwitchPlan::Rest);
+        if let Some(a) = team.agent_mut(aid) {
+            a.model = model.to_string();
+        }
+        let done = format!("{name} 모델을 {model}로 바꾸고 새 대화로 시작했어요.");
+        match plan {
+            SwitchPlan::Rest => {
+                if team.agent(aid).is_some_and(|a| a.status != "work") {
+                    self.kill_driver(&pid, aid);
+                }
+                if let Some(a) = team.agent_mut(aid) {
+                    clear_session_for_model(a);
+                }
+                format!("{name} 모델을 {model}로 바꿨어요. 다음 일부터 새 대화로 시작해요.")
+            }
+            SwitchPlan::Turn => {
+                // mid-turn: stop it, ask for its summary, then the new conversation takes over the card
+                self.begin_handover(team, aid, format!("{name} 모델을 바꿔 새 대화로 이어간다."));
+                done
+            }
+            SwitchPlan::Between => {
+                // idle on its card: ask for the summary right away
+                let started = now_ms();
+                self.handovers.lock().unwrap().insert(key, Handover { phase: HandoverPhase::Summarizing, started });
+                if self.inject(team, aid, prompts::worker_handover_request()) {
+                    self.arm_handover_timeout(&pid, aid, started);
+                } else {
+                    self.finish_handover(team, aid, None);
+                }
+                done
+            }
+            SwitchPlan::Card => {
+                // blocked or otherwise stuck on its card: no summary, the card alone carries on
+                self.finish_handover(team, aid, None);
+                done
+            }
+        }
     }
 
     /// Stop a member's process. It leaves the driver map right away, so a relaunch can follow
@@ -5359,7 +5775,7 @@ impl TeamManager {
         let running = |a: &str| self.drivers.lock().unwrap().contains_key(&format!("{pid}/{a}"));
         let to = boss.filter(|b| *b != "lead" && running(b)).unwrap_or("lead").to_string();
         // while the 총괄 writes its hand-over memo, anything sent to it is lost with the old conversation
-        let busy_renewing = to == "lead" && self.renewing.lock().unwrap().contains_key(&pid);
+        let busy_renewing = to == "lead" && self.lead_switching(&pid);
         let up = running(&to) || team.agent(&to).is_some_and(|a| a.pty_id.is_some());
         if !busy_renewing && up {
             if let Some(card) = card {
@@ -5660,8 +6076,8 @@ impl TeamManager {
         };
         // a 총괄 that stopped with a problem isn't in a turn, whatever its status still says
         let busy = team.agent("lead").is_some_and(|a| a.status == "work" && a.stuck.is_none());
-        let renewing = self.renewing.lock().unwrap().contains_key(pid);
-        let due = self.report_queue.lock().unwrap().take_due(pid, now_ms(), busy, renewing);
+        let switching = self.lead_switching(pid);
+        let due = self.report_queue.lock().unwrap().take_due(pid, now_ms(), busy, switching);
         let Some(out) = due else { return !self.report_queue.lock().unwrap().waiting(pid) };
         let out = self.with_notes(pid, out);
         let key = format!("{pid}/lead");
@@ -6275,11 +6691,34 @@ impl TeamManager {
     /// The user's 적용하기: each card's branch goes into the team's branch, one after another. A clean
     /// merge completes the card; a conflict is taken back out and handed to the 총괄 to resolve.
     pub fn merge_cards(&self, pid: &str, tids: &[String]) -> Result<Vec<MergeOutcome>, String> {
-        let mut teams = self.teams.lock().unwrap();
-        let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
-        let (dir, into) = ready_dir(team)?;
-        let out = tids.iter().map(|tid| self.merge_card(team, &dir, &into, tid)).collect();
-        self.emit(team);
+        let (dir, into) = {
+            let teams = self.teams.lock().unwrap();
+            team_branch_dir(teams.get(pid).ok_or("팀이 없어요")?)?
+        };
+        let mut out = vec![];
+        for tid in tids {
+            // 1. what this card's merge needs, read under the team lock
+            let planned = {
+                let teams = self.teams.lock().unwrap();
+                merge_plan(teams.get(pid).ok_or("팀이 없어요")?, tid)
+            };
+            // 2. git, with the team lock released (one git run on the folder at a time)
+            let git = match planned {
+                Ok(plan) => {
+                    let _gate = self.git_gate.lock().unwrap();
+                    merge_git(&dir, &into, &plan)
+                }
+                Err(stopped) => Git::Stop(stopped),
+            };
+            // 3. the result goes into the cards under the team lock
+            let mut teams = self.teams.lock().unwrap();
+            let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
+            out.push(self.merge_apply(team, &into, tid, git));
+        }
+        let teams = self.teams.lock().unwrap();
+        if let Some(team) = teams.get(pid) {
+            self.emit(team);
+        }
         Ok(out)
     }
 
@@ -6302,26 +6741,16 @@ impl TeamManager {
         Ok(())
     }
 
-    fn merge_card(&self, team: &mut Team, dir: &str, into: &str, tid: &str) -> MergeOutcome {
+    /// The 반영 half of 적용하기 for one card: what git gave (`git`) goes into the cards.
+    fn merge_apply(&self, team: &mut Team, into: &str, tid: &str, git: Git) -> MergeOutcome {
         let outcome = |result: &str, message: String| MergeOutcome { task_id: tid.into(), result: result.into(), message };
-        let Some(t) = team.tasks.iter().find(|t| t.id == tid) else { return outcome("failed", "그런 작업 카드가 없어요".into()) };
-        if t.stage != "review" {
-            return outcome("failed", "적용을 기다리는 보고만 적용할 수 있어요".into());
-        }
-        // a redo works on the same branch: applying the older report would take in its half-done work
-        if let Some(next) = redo_of(&team.tasks, tid) {
-            return outcome("failed", format!("{next}에서 다시 하고 있어요. 그 보고에서 적용해 주세요."));
-        }
-        let Some(branch) = card_branch(team, t) else { return outcome("nothing", "적용할 변경이 없어요".into()) };
-        match merge_scope(dir, into, &branch) {
-            Ok((0, _)) => return outcome("nothing", "적용할 변경이 없어요".into()),
-            Ok(_) => {}
-            Err(e) => return outcome("failed", e),
-        }
-        match apply_branch(dir, into, &branch) {
+        let (merge, branch, sha, in_too) = match git {
+            Git::Stop(stopped) => return stopped,
+            Git::Done { merge, branch, sha, in_too } => (merge, branch, sha, in_too),
+        };
+        match merge {
             Merge::Blocked(why) => outcome("failed", why),
             Merge::Merged => {
-                let sha = sys::git(dir, &["rev-parse", "HEAD"]).ok();
                 if let Err(e) = self.finish_card(team, tid, format!("사용자가 {tid}를 {into}에 적용해 완료 처리했다.")) {
                     return outcome("failed", e);
                 }
@@ -6329,14 +6758,8 @@ impl TeamManager {
                     t.applied = sha;
                 }
                 // the earlier reports this one redid came in with it
-                let mut up = team.tasks.iter().find(|t| t.id == tid).and_then(|t| t.follow_of.clone());
-                while let Some(id) = up {
-                    let Some(t) = team.tasks.iter().find(|t| t.id == id) else { break };
-                    up = t.follow_of.clone();
-                    let in_too = t.stage == "review" && card_branch(team, t).is_some_and(|b| matches!(merge_scope(dir, into, &b), Ok((0, _))));
-                    if in_too {
-                        let _ = self.finish_card(team, &id, format!("{id}는 {tid}와 함께 적용됐다."));
-                    }
+                for id in in_too {
+                    let _ = self.finish_card(team, &id, format!("{id}는 {tid}와 함께 적용됐다."));
                 }
                 self.note_lead(&team.project.id, format!("사용자가 {tid}를 적용했어요."));
                 outcome("merged", "적용했어요".into())
@@ -6711,12 +7134,16 @@ pub fn refresh_usage(app: &AppHandle) {
     let accounts = app.state::<crate::accounts::Accounts>();
     let (claude_dir, codex_dir) = (accounts.active_dir("claude"), accounts.active_dir("codex"));
     let teams = app.state::<Arc<TeamManager>>();
+    let mut jobs: Vec<(&'static str, Box<dyn FnOnce() -> crate::usage::Usage + Send>)> = vec![
+        ("claude", Box::new(move || crate::usage::claude(claude_dir.as_deref()))),
+        ("codex", Box::new(move || crate::usage::codex(codex_dir.as_deref()))),
+    ];
+    // agy runs its own check and can open a Google sign-in page: only when Gemini is connected here
+    if crate::accounts::antigravity_connected() {
+        jobs.push(("antigravity", Box::new(crate::usage::antigravity)));
+    }
     crate::usage::fetch_each(
-        vec![
-            ("claude", Box::new(move || crate::usage::claude(claude_dir.as_deref()))),
-            ("codex", Box::new(move || crate::usage::codex(codex_dir.as_deref()))),
-            ("antigravity", Box::new(crate::usage::antigravity)),
-        ],
+        jobs,
         // above the slowest healthy path (keychain 10s ×2 + request 10s)
         std::time::Duration::from_secs(45),
         |u| teams.set_usage(vec![u]),
@@ -6813,6 +7240,12 @@ pub async fn team_branches(app: AppHandle, project_id: String) -> Result<BranchL
     tauri::async_runtime::spawn_blocking(move || app.state::<Arc<TeamManager>>().branches(&project_id)).await.map_err(|e| e.to_string())?
 }
 
+/// A card in full, for a card the snapshot sent light.
+#[tauri::command]
+pub async fn task_detail(app: AppHandle, project_id: String, task_id: String) -> Result<Option<Task>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Arc<TeamManager>>().task_detail(&project_id, &task_id)).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn team_set_branch(app: AppHandle, project_id: String, branch: String, create: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Arc<TeamManager>>().set_branch(&project_id, &branch, create)).await.map_err(|e| e.to_string())?
@@ -6899,18 +7332,90 @@ pub struct MergeOutcome {
 }
 
 /// The branch a card's work is on: the card's own, else its member's.
+/// What one card's 적용 needs, copied out under the team lock so git can run without it.
+struct MergePlan {
+    tid: String,
+    branch: String,
+    /// the earlier reports this card redid (their branches), newest first
+    followers: Vec<(String, String)>,
+}
+
+/// The card's merge plan, or the outcome to report when there is nothing to merge.
+fn merge_plan(team: &Team, tid: &str) -> Result<MergePlan, MergeOutcome> {
+    let outcome = |result: &str, message: String| MergeOutcome { task_id: tid.into(), result: result.into(), message };
+    let Some(t) = team.tasks.iter().find(|t| t.id == tid) else { return Err(outcome("failed", "그런 작업 카드가 없어요".into())) };
+    if t.stage != "review" {
+        return Err(outcome("failed", "적용을 기다리는 보고만 적용할 수 있어요".into()));
+    }
+    // a redo works on the same branch: applying the older report would take in its half-done work
+    if let Some(next) = redo_of(&team.tasks, tid) {
+        return Err(outcome("failed", format!("{next}에서 다시 하고 있어요. 그 보고에서 적용해 주세요.")));
+    }
+    let Some(branch) = card_branch(team, t) else { return Err(outcome("nothing", "적용할 변경이 없어요".into())) };
+    let mut followers = vec![];
+    let mut up = t.follow_of.clone();
+    while let Some(id) = up {
+        let Some(f) = team.tasks.iter().find(|f| f.id == id) else { break };
+        up = f.follow_of.clone();
+        if f.stage == "review" {
+            if let Some(b) = card_branch(team, f) {
+                followers.push((id.clone(), b));
+            }
+        }
+    }
+    Ok(MergePlan { tid: tid.into(), branch, followers })
+}
+
+/// The git half of 적용하기 for one card (run without the team lock).
+enum Git {
+    /// stopped before anything was merged: the outcome as it stands
+    Stop(MergeOutcome),
+    Done { merge: Merge, branch: String, sha: Option<String>, in_too: Vec<String> },
+}
+
+fn merge_git(dir: &str, into: &str, plan: &MergePlan) -> Git {
+    let stop = |result: &str, message: String| Git::Stop(MergeOutcome { task_id: plan.tid.clone(), result: result.into(), message });
+    if let Err(e) = on_branch(dir, into) {
+        return stop("failed", e);
+    }
+    match merge_scope(dir, into, &plan.branch) {
+        Ok((0, _)) => return stop("nothing", "적용할 변경이 없어요".into()),
+        Ok(_) => {}
+        Err(e) => return stop("failed", e),
+    }
+    let merge = apply_branch(dir, into, &plan.branch);
+    if !matches!(merge, Merge::Merged) {
+        return Git::Done { merge, branch: plan.branch.clone(), sha: None, in_too: vec![] };
+    }
+    let sha = sys::git(dir, &["rev-parse", "HEAD"]).ok();
+    let in_too = plan.followers.iter().filter(|(_, b)| matches!(merge_scope(dir, into, b), Ok((0, _)))).map(|(id, _)| id.clone()).collect();
+    Git::Done { merge, branch: plan.branch.clone(), sha, in_too }
+}
+
 fn card_branch(team: &Team, t: &Task) -> Option<String> {
     t.branch.clone().or_else(|| t.assignee.as_deref().and_then(|a| team.agent(a)).and_then(|a| a.branch.clone()))
 }
 
 /// Where the team's branch is checked out: (folder, branch). What's unsaved there is judged by
 /// whoever changes the folder, against the files it is about to change.
-fn ready_dir(team: &Team) -> Result<(String, String), String> {
+/// The team's folder and branch (no git call).
+fn team_branch_dir(team: &Team) -> Result<(String, String), String> {
     let into = team.branch.clone().ok_or("팀 작업 공간이 없어서 적용할 수 없어요")?;
     let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
-    if sys::current_branch(&dir).as_deref() != Some(into.as_str()) {
+    Ok((dir, into))
+}
+
+/// Refuses unless the team's folder is on its branch.
+fn on_branch(dir: &str, into: &str) -> Result<(), String> {
+    if sys::current_branch(dir).as_deref() != Some(into) {
         return Err(format!("팀 브랜치 '{into}'가 지금 열려 있지 않아요. 브랜치를 맞춘 뒤 다시 해주세요."));
     }
+    Ok(())
+}
+
+fn ready_dir(team: &Team) -> Result<(String, String), String> {
+    let (dir, into) = team_branch_dir(team)?;
+    on_branch(&dir, &into)?;
     Ok((dir, into))
 }
 
@@ -8860,11 +9365,11 @@ mod rest_tests {
     }
 
     #[test]
-    fn resting_over_thirty_minutes_clocks_out() {
+    fn resting_over_ten_minutes_clocks_out() {
         let mut agents = vec![worker("W7", "W1", "T-1"), worker("W8", "W2", "T-2"), worker("W9", "W3", "T-3")];
         let mut tasks = vec![card("T-1", "a", "done", "W7", None), card("T-2", "b", "done", "W8", None), card("T-3", "c", "running", "W9", None)];
         let now = 100 * 60_000;
-        rest_agent(&mut agents[0], now - 31 * 60_000); // rested 31 min
+        rest_agent(&mut agents[0], now - 11 * 60_000); // rested 11 min
         rest_agent(&mut agents[1], now - 5 * 60_000); // 5 min
         let gone = retire_resting(&mut agents, &mut tasks, now);
         assert_eq!(gone, vec!["W7".to_string()]);
@@ -8886,6 +9391,20 @@ mod rest_tests {
         assert_eq!(plan_delivery(false, true), Some(Delivery::Reopen));
         assert!(card_open("review") && card_open("running"));
         assert!(!card_open("done") && !card_open("failed"));
+    }
+
+    #[test]
+    fn a_follow_up_after_clock_out_carries_the_old_card_into_the_new_goal() {
+        let mut prev = card("T-1", "로그인 고치기", "done", "W7", Some("로그인 버그를 고쳤어요"));
+        prev.goal = "로그인 화면 오류 고치기".into();
+        prev.branch = Some("prism/r/t-1".into());
+        let g = inherited_goal(&prev, "  비밀번호 찾기도 해줘  ");
+        assert!(g.starts_with("비밀번호 찾기도 해줘"), "{g}");
+        assert!(g.contains("T-1") && g.contains("로그인 버그를 고쳤어요") && g.contains("로그인 화면 오류 고치기"), "{g}");
+        assert!(g.contains("prism/r/t-1"), "the old branch is named: {g}");
+        assert!(!g.contains("되돌리기"), "{g}");
+        prev.undone = true;
+        assert!(inherited_goal(&prev, "x").contains("되돌리기"), "an undone result says so");
     }
 
     #[test]
@@ -9224,6 +9743,32 @@ mod handover_tests {
     }
 
     #[test]
+    fn a_model_change_picks_the_hand_over_by_what_the_worker_is_doing() {
+        let (a, tasks) = worker("worker", "work", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Turn, "mid-turn on a card: stop, summarize, new conversation");
+        let (a, tasks) = worker("worker", "wait", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Between, "idle on a card: summary asked right away");
+        let (a, tasks) = worker("worker", "block", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Card, "blocked on a card: the card alone");
+        let (a, tasks) = worker("worker", "wait", "done", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Rest, "its card isn't running: only the session is cleared");
+        let (a, tasks) = worker("worker", "off", "running", 0);
+        assert_eq!(switch_plan(&a, &tasks), SwitchPlan::Rest, "clocked out: only the session is cleared");
+    }
+
+    #[test]
+    fn a_model_change_clears_the_session_and_keeps_the_card() {
+        let (mut a, _) = worker("worker", "wait", "running", 5);
+        clear_session_for_model(&mut a);
+        assert!(a.session_id.is_empty(), "the next conversation is new");
+        assert_eq!(a.context, 0);
+        assert_eq!(a.task_id.as_deref(), Some("t-1"));
+        assert_eq!(a.cwd, "/work/t-1");
+        assert_eq!(a.branch.as_deref(), Some("prism/run/t-1"));
+        assert_eq!(a.status, "wait");
+    }
+
+    #[test]
     fn more_work_for_a_stopped_member_stays_on_its_running_card() {
         let (a, tasks) = worker("worker", "off", "running", 0);
         let (a, mut t) = (a, tasks[0].clone());
@@ -9263,12 +9808,41 @@ mod handover_tests {
         tasks.push(card("open", "running", 0, Some("d-0")));
         tasks.push(card("rev", "review", 0, None));
         let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None, batch: vec![] }];
-        let kept: Vec<String> = snapshot_tasks(&tasks, &chat).into_iter().map(|t| t.id).collect();
+        let kept: Vec<String> = snapshot_tasks(&tasks, &chat).0.into_iter().map(|t| t.id).collect();
         assert_eq!(kept.len(), SNAPSHOT_DONE_TASKS + 4);
         for id in ["open", "rev", "d-0", "d-1", "d-49", "d-20"] {
             assert!(kept.iter().any(|k| k == id), "{id} 빠짐");
         }
         assert!(!kept.iter().any(|k| k == "d-5"));
+    }
+
+    #[test]
+    fn a_new_conversation_gets_the_latest_chat_lines_cut_short() {
+        let msg = |kind: &str, text: String| ChatMsg { id: 1, kind: kind.into(), text, task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![] };
+        let mut chat: Vec<ChatMsg> = (0..30).map(|i| msg(if i % 2 == 0 { "me" } else { "lead" }, format!("말 {i}"))).collect();
+        chat.push(msg("divider", "여기서부터 새 대화".into()));
+        chat.push(msg("report", "보고 카드".into()));
+        chat.push(msg("me", "가".repeat(400)));
+        let text = recent_chat_lines(&chat);
+        let all: Vec<&str> = text.lines().collect();
+        assert_eq!(all.len(), HANDOFF_CHAT_LINES, "the latest 16 of me/lead lines");
+        assert!(all[0].starts_with("사용자: ") || all[0].starts_with("총괄: "));
+        assert!(all.last().unwrap().starts_with("사용자: ") && all.last().unwrap().chars().count() <= "사용자: ".chars().count() + HANDOFF_CHAT_CUT + 1, "cut short");
+        assert!(!text.contains("보고 카드") && !text.contains("여기서부터"), "only the user's words and the 총괄's answers");
+        assert!(text.contains("말 29"), "the newest is kept");
+        assert!(!text.contains("말 13"), "older than the last 16 are left out");
+        assert_eq!(recent_chat_lines(&[]), "");
+    }
+
+    #[test]
+    fn the_lead_is_asked_to_shrink_only_between_its_turns() {
+        let (idle, _) = worker("lead", "wait", "running", 120_000);
+        assert!(auto_switch_due(&idle));
+        let (answering, _) = worker("lead", "work", "running", 120_000);
+        assert!(!auto_switch_due(&answering), "a 총괄 that is answering is left alone");
+        let (mut stuck, _) = worker("lead", "work", "running", 120_000);
+        stuck.stuck = Some("오류".into());
+        assert!(auto_switch_due(&stuck), "a 총괄 stopped on a problem isn't mid-answer");
     }
 
     #[test]
@@ -9582,5 +10156,109 @@ mod cli_wait_tests {
         let n = start_failed_notice("T-4", "Claude 프로그램을 찾지 못했어요 — …");
         assert!(n.contains("새로 만들지 말고"), "{n}");
         assert!(!start_failed_notice("T-4", "다른 이유").contains("새로 만들지 말고"));
+    }
+}
+
+/// Measures a real saved team file the way the app would send and save it (run by hand):
+/// `PRISM_T256_FILE=<…/teams/x.json> cargo test t256_measure -- --ignored --nocapture`
+#[cfg(test)]
+mod t256_measure {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn t256_measure() {
+        let Ok(path) = std::env::var("PRISM_T256_FILE") else { return };
+        let text = std::fs::read_to_string(&path).unwrap();
+        let saved: SavedTeam = serde_json::from_str(&text).unwrap();
+        // what a save writes: the newest transcript lines per member
+        let transcripts: HashMap<String, Vec<crate::structured::Entry>> = saved.transcripts.iter().map(|(k, v)| (k.clone(), v[v.len().saturating_sub(SAVED_TRANSCRIPT_KEEP)..].to_vec())).collect();
+        let project = serde_json::from_value(json!({ "id": "p", "name": "p", "path": "/tmp/p", "isGit": false })).unwrap();
+        let mut t = Team {
+            project,
+            homes: HashMap::new(),
+            restarted: saved.restarted,
+            run: saved.run,
+            cwd: saved.cwd,
+            branch: saved.branch,
+            home: saved.home,
+            agents: saved.agents,
+            tasks: saved.tasks,
+            chat: saved.chat,
+            deck_chat: saved.deck_chat,
+            events: saved.events,
+            next_task: saved.next_task,
+            next_msg: saved.next_msg,
+            next_mgr: saved.next_mgr,
+            next_lone: saved.next_lone,
+            always_allow: saved.always_allow.into_iter().collect(),
+            archived: vec![],
+        };
+        // what loading the file does to it
+        t.trim_history();
+        let snap = t.snapshot();
+        let snap_json = serde_json::to_string(&snap).unwrap();
+        let snap_cards = snap.tasks.len();
+        let snap_light = snap.light_tasks.len();
+        let saved_json = serde_json::to_string(&saved_team(&t, transcripts)).unwrap();
+        let card_bytes = serde_json::to_string(&snap.tasks).unwrap().len();
+        let chat_bytes = serde_json::to_string(&snap.chat).unwrap().len();
+        eprintln!(
+            "T256 file_bytes={} | snapshot_bytes={} cards={} (light={} of tasks_in_file={}) cardsBytes={} chatBytes={} chat={} | saved_bytes={} tasksSaved={} chatSaved={} transcriptEntriesSaved={}",
+            text.len(), snap_json.len(), snap_cards, snap_light, t.tasks.len(), card_bytes, chat_bytes, snap.chat.len(),
+            saved_json.len(), t.tasks.len(), t.chat.len(),
+            serde_json::from_str::<serde_json::Value>(&saved_json).unwrap()["transcripts"].as_object().map(|o| o.values().map(|v| v.as_array().map_or(0, |a| a.len())).sum::<usize>()).unwrap_or(0),
+        );
+    }
+}
+
+/// The snapshot's light cards: older finished cards go without their long text; the newest few keep it.
+#[cfg(test)]
+mod t256_light_tests {
+    use super::*;
+
+    fn done(id: &str, at: u64) -> Task {
+        Task {
+            slides: vec![],
+            id: id.into(),
+            title: format!("title {id}"),
+            goal: "goal".into(),
+            files: vec!["a.rs".into()],
+            done_when: vec!["check".into()],
+            requested_by: "lead".into(),
+            assignee: None,
+            role: "worker".into(),
+            model: None,
+            stage: "done".into(),
+            summary: Some("sum".into()),
+            branch: None,
+            base: Some("abc".into()),
+            created_at: 0,
+            updated_at: at,
+            follow_of: None,
+            check: None,
+            shots: vec![],
+            applied: None,
+            undone: false,
+            who: None,
+            started_at: None,
+            reported_at: None,
+            progress: None,
+        }
+    }
+
+    #[test]
+    fn older_finished_cards_go_light() {
+        let tasks: Vec<Task> = (0..15).map(|i| done(&format!("T-{i}"), i as u64)).collect();
+        let (out, light) = snapshot_tasks(&tasks, &[]);
+        assert_eq!(out.len(), 15);
+        assert_eq!(light.len(), 5, "15 finished, the newest 10 stay whole");
+        for t in &out {
+            let is_light = light.contains(&t.id);
+            assert_eq!(t.goal.is_empty(), is_light, "{}", t.id);
+            assert_eq!(t.files.is_empty(), is_light, "{}", t.id);
+            assert_eq!(t.summary.as_deref(), Some("sum"), "the summary is still sent");
+            assert_eq!(t.title, format!("title {}", t.id));
+        }
     }
 }

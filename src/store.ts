@@ -21,6 +21,25 @@ let held: Prefs | null = null;
 
 /** 팀원마다 속한 팀을 붙인다 (고른 털색을 찾는 데 쓴다). 늘 새 객체라서, 털색이 바뀌었을 때 다시 하면 memo된 고양이도 다시 그려진다 */
 const tagTeam = (snap: TeamSnapshot): TeamSnapshot => ({ ...snap, agents: snap.agents.map((a) => ({ ...a, projectId: snap.projectId })) });
+/** The previous objects for items that didn't change (same id, same content), so the screens redraw only what did. */
+function reuseSame<T>(prev: T[] | undefined, next: T[], key: (x: T) => string): T[] {
+  if (!prev) return next;
+  const before = new Map(prev.map((x) => [key(x), x]));
+  const out = next.map((x) => {
+    const old = before.get(key(x));
+    return old !== undefined && JSON.stringify(old) === JSON.stringify(x) ? old : x;
+  });
+  return out.length === prev.length && out.every((x, i) => x === prev[i]) ? prev : out;
+}
+const sharedWith = (snap: TeamSnapshot, prev: TeamSnapshot | undefined): TeamSnapshot =>
+  prev
+    ? {
+        ...snap,
+        tasks: reuseSame(prev.tasks, snap.tasks, (t) => t.id),
+        chat: reuseSame(prev.chat, snap.chat, (m) => String(m.id)),
+        deckChat: snap.deckChat && reuseSame(prev.deckChat, snap.deckChat, (m) => String(m.id)),
+      }
+    : snap;
 
 let rewardSeq = 0;
 
@@ -120,6 +139,8 @@ interface AppState {
   workAlert: boolean;
   /** a notification was clicked: show this team (and its 허락 칸, if it has requests) */
   askFocus: { projectId: string; at: number } | null;
+  /** 채팅 입력창에 채워 둘 글 (팀 탭 '막힘'에서 '총괄에게 물어보기'로 보낸다; 채팅이 받아 쓰고 비운다) */
+  chatDraft: { projectId: string; text: string; at: number } | null;
   /** let teammates do safe things without asking */
   autoAllowSafe: boolean;
   /** Prism Slides only: the AI for 총괄·작업자 (null = each team's own) */
@@ -171,6 +192,8 @@ interface AppState {
   setAlert(kind: AlertKind, on: boolean): Promise<void>;
   /** open the team a clicked notification was about */
   showAlertTeam(projectId: string): void;
+  /** 채팅 탭으로 가서 카드를 고른다. draft가 있으면 입력창에 채워 둔다 */
+  goChat(projectId: string, taskId: string | null, draft?: string): void;
   setAutoAllowSafe(on: boolean): Promise<void>;
   setSlidesAi(ai: SlidesAi | null): Promise<void>;
   dismissFailures(): void;
@@ -295,6 +318,7 @@ export const useApp = create<AppState>((set, get) => {
     askAlert: true,
     workAlert: true,
     askFocus: null,
+    chatDraft: null,
     autoAllowSafe: true,
     slidesAi: null,
     churu: 0,
@@ -377,8 +401,8 @@ export const useApp = create<AppState>((set, get) => {
 
     init: async () => {
       await api.onSnapshot((raw) => {
-        const snap = tagTeam(raw);
-        const prev = get().teams[snap.projectId];
+        const prev = get().teams[raw.projectId];
+        const snap = sharedWith(tagTeam(raw), prev);
         set((s) => ({ teams: { ...s.teams, [snap.projectId]: snap } }));
         const name = get().projects.find((p) => p.id === snap.projectId)?.name ?? "팀";
         const watching = isWatching(get(), snap.projectId);
@@ -568,6 +592,12 @@ export const useApp = create<AppState>((set, get) => {
       } catch (e) {
         set({ ...patch(!on), error: msg(e) });
       }
+    },
+    goChat: (projectId, taskId, draft) => {
+      useEngineEdit.getState().tuck();
+      if (get().projectId !== projectId) get().switchTeam(projectId);
+      const at = Date.now();
+      set({ view: { name: "main" }, left: true, shopOpen: false, accountSheet: null, selectedCard: taskId, askFocus: { projectId, at }, chatDraft: draft ? { projectId, text: draft, at } : null });
     },
     showAlertTeam: (projectId) => {
       if (!get().projects.some((p) => p.id === projectId)) return;

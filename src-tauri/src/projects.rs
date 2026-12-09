@@ -624,32 +624,33 @@ pub const ENHANCE_MAX: u8 = 20;
 
 /// 강화표. 인덱스 = 지금 단계 L (L → L+1 시도). (가격 츄르, 성공%, 하락%, 초기화%). 나머지%는 '유지'(단계 그대로).
 /// 츄르는 결과와 상관없이 낸다 (뽑기처럼 환급 없음).
-///   +1~+5   : 성공 90%→70%, 실패해도 그대로
-///   +6~+10  : 실패하면 일부 확률로 1단계 하락
-///   +11~+15 : 하락이 커지고, 낮은 확률로 +0 초기화
-///   +16~+20 : 성공 14%→5%, 하락·초기화가 더 큼
-/// 가격은 소품(20~200)·뽑기(25)에서 시작해 단계마다 늘어난다 (+20 시도 600츄르).
+///   +1~+5   : 성공 98%→80%, 실패해도 그대로
+///   +6~+10  : 성공 70%→50%, 실패하면 일부 확률로 1단계 하락
+///   +11~+15 : 성공 46%→30%, 하락이 커지고, 낮은 확률로 +0 초기화
+///   +16~+20 : 성공 22%→15%, 하락·초기화가 더 큼
+/// 가격은 소품(10~150)·뽑기(25)에서 시작해 단계마다 늘어난다 (+20 시도 300츄르, 예전의 절반).
+/// 성공을 올린 만큼 하락·초기화를 먼저 줄이고, 하락·초기화가 있을 수 없는 +1~+5 구간은 유지에서 뺀다.
 pub const ENHANCE_STEPS: [(u64, u32, u32, u32); ENHANCE_MAX as usize] = [
+    (10, 98, 0, 0),
+    (15, 95, 0, 0),
     (20, 90, 0, 0),
-    (30, 85, 0, 0),
-    (40, 80, 0, 0),
-    (50, 75, 0, 0),
-    (60, 70, 0, 0),
-    (80, 60, 10, 0),
-    (100, 55, 13, 0),
-    (120, 50, 16, 0),
-    (140, 45, 19, 0),
-    (160, 40, 22, 0),
-    (200, 35, 30, 2),
-    (240, 30, 33, 3),
-    (280, 26, 36, 4),
-    (320, 22, 39, 5),
-    (360, 18, 42, 6),
-    (400, 14, 45, 8),
-    (450, 11, 47, 10),
-    (500, 9, 48, 12),
-    (550, 7, 49, 14),
-    (600, 5, 50, 15),
+    (25, 85, 0, 0),
+    (30, 80, 0, 0),
+    (40, 70, 5, 0),
+    (50, 65, 8, 0),
+    (60, 60, 11, 0),
+    (70, 55, 14, 0),
+    (80, 50, 17, 0),
+    (100, 46, 26, 2),
+    (120, 42, 29, 3),
+    (140, 38, 31, 4),
+    (160, 34, 34, 5),
+    (180, 30, 36, 6),
+    (200, 26, 39, 8),
+    (225, 22, 42, 10),
+    (250, 19, 44, 12),
+    (275, 17, 46, 14),
+    (300, 15, 48, 16),
 ];
 
 /// 강화 결과 (Rust enhance_cat). from·to는 강화 전후 단계. outcome은 "success" | "keep" | "drop" | "reset"
@@ -1484,7 +1485,7 @@ mod churu_tests {
             }
         }
         let s: Vec<u32> = info.steps.iter().map(|s| s.success).collect();
-        assert_eq!((s[0], s[4], s[19]), (90, 70, 5));
+        assert_eq!((s[0], s[4], s[19]), (98, 80, 15));
         // 성공은 계속 낮아지고, 가격·하락·초기화는 줄지 않는다
         for w in info.steps.windows(2) {
             assert!(w[1].success < w[0].success);
@@ -1515,22 +1516,23 @@ mod churu_tests {
             let g = |k| n.get(k).copied().unwrap_or(0);
             assert_eq!((g("success"), g("drop"), g("reset"), g("keep")), (*success, *drop, *reset, 100 - success - drop - reset), "+{from}");
         }
-        // 경계: +10 → +11 (성공 35, 하락 30, 초기화 2)
-        assert_eq!(enhance_outcome(10, 34), ("success", 11));
-        assert_eq!(enhance_outcome(10, 35), ("drop", 9));
-        assert_eq!(enhance_outcome(10, 64), ("drop", 9));
-        assert_eq!(enhance_outcome(10, 65), ("reset", 0));
-        assert_eq!(enhance_outcome(10, 67), ("keep", 10));
+        // 경계: +10 → +11 (성공 46, 하락 26, 초기화 2)
+        assert_eq!(enhance_outcome(10, 45), ("success", 11));
+        assert_eq!(enhance_outcome(10, 46), ("drop", 9));
+        assert_eq!(enhance_outcome(10, 71), ("drop", 9));
+        assert_eq!(enhance_outcome(10, 72), ("reset", 0));
+        assert_eq!(enhance_outcome(10, 73), ("reset", 0));
+        assert_eq!(enhance_outcome(10, 74), ("keep", 10));
     }
 
     #[test]
     fn enhance_refuses_without_change() {
         let mut s = fresh();
-        s.churu = 19;
+        s.churu = 9;
         assert!(enhance_roll(&mut s, "없는털", &mut || 0).unwrap_err().contains("없는 고양이"));
         assert!(enhance_roll(&mut s, "grey", &mut || 0).unwrap_err().contains("아직 없는"));
         assert!(enhance_roll(&mut s, "white", &mut || 0).unwrap_err().contains("1개 모자라요"));
-        assert_eq!(s.churu, 19);
+        assert_eq!(s.churu, 9);
         assert!(s.enhance.is_empty());
         s.churu = 1_000;
         s.enhance.insert("white".into(), 20);
@@ -1542,18 +1544,18 @@ mod churu_tests {
     fn enhance_charges_the_step_price_for_every_outcome() {
         let mut s = fresh();
         s.churu = 2_000;
-        // +0 → +1: 성공 90% → 난수 0~89 성공, 90~99 유지
-        assert_eq!(enhance_roll(&mut s, "white", &mut || 90).unwrap(), ("keep", 0, 0, 20));
-        assert_eq!(s.churu, 1_980);
-        assert_eq!(enhance_roll(&mut s, "white", &mut || 89).unwrap(), ("success", 0, 1, 20));
+        // +0 → +1: 성공 98% → 난수 0~97 성공, 98~99 유지
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 98).unwrap(), ("keep", 0, 0, 10));
+        assert_eq!(s.churu, 1_990);
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 97).unwrap(), ("success", 0, 1, 10));
         assert_eq!(s.enhance["white"], 1);
-        // +7에서 하락 → +6, 초기화 구간(+12)에서 초기화 → +0
+        // +7에서 하락(성공 60% 다음 11%) → +6, 초기화 구간(+12, 성공 38 + 하락 31 다음 4%)에서 초기화 → +0
         s.enhance.insert("white".into(), 7);
-        assert_eq!(enhance_roll(&mut s, "white", &mut || 55).unwrap(), ("drop", 7, 6, 120));
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 62).unwrap(), ("drop", 7, 6, 60));
         s.enhance.insert("white".into(), 12);
-        assert_eq!(enhance_roll(&mut s, "white", &mut || 26 + 36).unwrap(), ("reset", 12, 0, 280));
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 38 + 31).unwrap(), ("reset", 12, 0, 140));
         assert_eq!(s.enhance["white"], 0);
-        assert_eq!(s.churu, 1_980 - 20 - 120 - 280);
+        assert_eq!(s.churu, 1_990 - 10 - 60 - 140);
     }
 
     #[test]
@@ -1563,7 +1565,7 @@ mod churu_tests {
         // 예전(최고 +5) 저장값은 그대로 읽히고, 이제 +6으로 더 올릴 수 있다
         let mut s: Settings = serde_json::from_str(r#"{"churu":500,"owned":["cat:white","cat:grey"],"enhance":{"white":5,"grey":3}}"#).unwrap();
         assert_eq!((s.enhance["white"], s.enhance["grey"]), (5, 3));
-        assert_eq!(enhance_roll(&mut s, "white", &mut || 0).unwrap(), ("success", 5, 6, 80));
+        assert_eq!(enhance_roll(&mut s, "white", &mut || 0).unwrap(), ("success", 5, 6, 40));
     }
 
     #[test]

@@ -201,10 +201,10 @@ export const GACHA_INFO = {
 
 /** 고양이 강화표 (Rust ENHANCE_STEPS 와 같다, scripts/test/enhance.test.mjs가 확인): 단계마다 [가격, 성공%, 하락%, 초기화%], 나머지는 유지 */
 const ENHANCE_ROWS = [
-  [20, 90, 0, 0], [30, 85, 0, 0], [40, 80, 0, 0], [50, 75, 0, 0], [60, 70, 0, 0],
-  [80, 60, 10, 0], [100, 55, 13, 0], [120, 50, 16, 0], [140, 45, 19, 0], [160, 40, 22, 0],
-  [200, 35, 30, 2], [240, 30, 33, 3], [280, 26, 36, 4], [320, 22, 39, 5], [360, 18, 42, 6],
-  [400, 14, 45, 8], [450, 11, 47, 10], [500, 9, 48, 12], [550, 7, 49, 14], [600, 5, 50, 15],
+  [10, 98, 0, 0], [15, 95, 0, 0], [20, 90, 0, 0], [25, 85, 0, 0], [30, 80, 0, 0],
+  [40, 70, 5, 0], [50, 65, 8, 0], [60, 60, 11, 0], [70, 55, 14, 0], [80, 50, 17, 0],
+  [100, 46, 26, 2], [120, 42, 29, 3], [140, 38, 31, 4], [160, 34, 34, 5], [180, 30, 36, 6],
+  [200, 26, 39, 8], [225, 22, 42, 10], [250, 19, 44, 12], [275, 17, 46, 14], [300, 15, 48, 16],
 ];
 export const ENHANCE_INFO = {
   maxLevel: 20,
@@ -437,6 +437,33 @@ const SCENARIOS = {
       "T-14": { files: [{ path: "알림.html", added: 12, removed: 9 }], live: [], page: page("알림 설정", "겹쳐 보이던 버튼을 고쳤어요.") },
     };
     return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks) }, focus: "demo", edit: null, results };
+  },
+
+  // 팀 탭 '내가 시킨 일': 진행 중 맨 위에 막힌 두 요청 (답해야 할 질문 / 멈춘 팀원), 아래 적용됨 한 건 (접힌 채)
+  "history-blocked": (now) => {
+    const agents = [
+      agent(now, "lead", "총괄", "lead", "work", null),
+      agent(now, "m1", "M1", "mgr", "block", "T-574", { stuck: null, lastNote: "GitLab 레지스트리 설정을 기다려요" }),
+      agent(now, "w1", "W1", "worker", "block", "T-575", { stuck: "명령이 30분째 멈춰 있어요. 응답이 없어요.", structured: false }),
+    ];
+    const chat = [
+      msg(1, "me", "GitLab 레지스트리 켜고 academy_page 이미지 자동 배포해줘", now - 1_200_000),
+      msg(2, "lead", "T-574 맡겼어요", now - 1_200_000, { taskIds: ["T-574"] }),
+      msg(3, "escalation", "GitLab 컨테이너 레지스트리를 켜야 해요. 켜도 될까요?", now - 300_000, {
+        taskIds: ["T-574"],
+        escalation: { agentId: "m1", taskId: "T-574", path: ["m1", "lead"], options: ["켜기", "나중에"], answer: null },
+      }),
+      msg(4, "me", "academy_page 이미지 자동 배포도 같이 붙여줘", now - 900_000),
+      msg(5, "lead", "T-575 맡겼어요", now - 900_000, { taskIds: ["T-575"] }),
+      msg(6, "me", "소개 페이지 색을 바꿔줘", now - 2 * 86_400_000),
+      msg(7, "report", "소개 페이지 색을 바꿨어요.", now - 2 * 86_400_000 + 600_000, { taskIds: ["T-560"] }),
+    ];
+    const tasks = [
+      task(now, "T-574", "GitLab 레지스트리 켜기", "m1", "running", "lead", { role: "mgr", updatedAt: now - 300_000 }),
+      task(now, "T-575", "academy_page 이미지 자동 배포", "w1", "running", "lead", { updatedAt: now - 240_000 }),
+      task(now, "T-560", "소개 페이지 색 바꾸기", "w2", "done", "lead", { summary: "소개 페이지 색을 바꿨어요.", updatedAt: now - 2 * 86_400_000 + 600_000 }),
+    ];
+    return { prefs: prefs(), projects: [project(now, "demo", "데모팀")], teams: { demo: team(now, "demo", "데모팀", agents, tasks, chat) }, focus: "demo", edit: null };
   },
 
   // 새로 시작한 상태: 고양이 1종(흰색), 츄르 0, 소품 없는 빈 휴게실. 상점 캡처에도 쓴다.

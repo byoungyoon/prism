@@ -71,11 +71,42 @@ function Row({ e }: { e: TranscriptEntry }) {
 export function Transcript({ projectId, agentId, working }: { projectId: string | null; agentId: string; working: boolean }) {
   const entries = useTranscript(projectId, agentId);
   const box = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLDivElement>(null);
+  // follow new lines only while the reader is at the bottom; otherwise offer a way back down
+  const pinned = useRef(true);
+  const lastTop = useRef(0);
+  const [away, setAway] = useState(false);
+  const onScroll = () => {
+    const el = box.current;
+    if (!el) return;
+    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // at the bottom (by hand or by following) → pinned; the reader moving up → let go.
+    // content growing without a scroll move, or a clamp to the bottom, never counts as moving up
+    if (gap < 48) pinned.current = true;
+    else if (el.scrollTop < lastTop.current) pinned.current = false;
+    lastTop.current = el.scrollTop;
+    setAway(!pinned.current);
+  };
   useEffect(() => {
-    box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" });
-  }, [entries.length]);
+    const el = box.current;
+    const inner = content.current;
+    if (!el || !inner) return;
+    // any height change (new line, a long last line, the working dots, a box resize) re-pins while following
+    const stick = () => {
+      if (!pinned.current) return;
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
+    };
+    const ro = new ResizeObserver(stick);
+    ro.observe(inner);
+    ro.observe(el);
+    stick();
+    return () => ro.disconnect();
+  }, []);
   return (
-    <div ref={box} className="flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto p-4">
+    <div className="relative flex min-h-0 flex-auto flex-col">
+    <div ref={box} onScroll={onScroll} className="flex min-h-0 flex-auto flex-col overflow-y-auto p-4">
+     <div ref={content} className="flex min-h-full flex-col gap-2">
       {entries.length === 0 && <span className="m-auto text-[13px] text-ink-2">아직 주고받은 내용이 없어요.</span>}
       <AnimatePresence initial={false}>
         {entries.map((e, i) => (
@@ -92,6 +123,16 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
           ))}
         </div>
       )}
+     </div>
+    </div>
+    {away && (
+      <button
+        onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
+        className="glass absolute bottom-3 left-1/2 min-h-[32px] -translate-x-1/2 rounded-full px-3.5 text-[12.5px] font-medium"
+      >
+        맨 아래로 ↓
+      </button>
+    )}
     </div>
   );
 }

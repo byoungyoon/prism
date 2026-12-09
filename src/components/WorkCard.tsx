@@ -6,7 +6,7 @@ import { useState } from "react";
 import { useApp } from "../store";
 import { api, type MergeOutcome, type Project, type Task } from "../lib/api";
 import type { WorkGroup } from "../lib/chatFlow";
-import { headline, phaseOf, weightOf, type Phase } from "../lib/workPhase";
+import { headline, phaseOf, plainLines, weightOf, type Phase } from "../lib/workPhase";
 import { ChevronDown } from "./icons";
 import { Markdown } from "./Markdown";
 import { FailPill, firstLine } from "./ReportFold";
@@ -122,6 +122,33 @@ function Row({ task, phase, report, project }: { task: Task; phase: Phase; repor
   );
 }
 
+/**
+ * What the applied cards changed, in plain words, under the folded line. One card: up to 3 lines;
+ * several: one line per card. The full report sits behind '자세히'.
+ */
+function FoldedSummary({ cards, onMore }: { cards: Task[]; onMore: () => void }) {
+  const single = cards.length === 1;
+  const items = cards.map((t) => ({ id: t.id, lines: plainLines(t.summary, single ? 3 : 1) })).filter((x) => x.lines.length);
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5 px-3 pb-2" style={{ borderTop: "1px solid var(--line)" }}>
+      <div className="flex min-w-0 flex-col gap-0.5 pt-2 text-[12.5px] leading-snug text-ink-2 select-text">
+        {items.map((x) =>
+          single ? (
+            x.lines.map((l, i) => <p key={i} className="m-0 min-w-0">{l}</p>)
+          ) : (
+            <p key={x.id} className="m-0 min-w-0 truncate">
+              <span className="font-mono text-[11.5px] font-semibold">{x.id}</span> {x.lines[0]}
+            </p>
+          ),
+        )}
+      </div>
+      <button type="button" onClick={onMore} className="self-start border-0 bg-transparent p-0 text-[12px] font-semibold text-ink-2 underline-offset-2 hover:underline">
+        자세히
+      </button>
+    </div>
+  );
+}
+
 /** One request's work card. `leadBusy`: the 총괄 is thinking right now, so a reply may still come. */
 export function WorkCard({ group, tasks, project, leadBusy }: { group: WorkGroup; tasks: Task[]; project?: Project; leadBusy: boolean }) {
   const cards = group.cards.map((id) => tasks.find((t) => t.id === id)).filter((t): t is Task => !!t);
@@ -164,6 +191,7 @@ export function WorkCard({ group, tasks, project, leadBusy }: { group: WorkGroup
             </span>
           )}
         </button>
+        {head.folded && !open && <FoldedSummary cards={cards} onMore={() => setOpen(true)} />}
         {showRows && project && waiting.length >= 2 && <MergeAllButton project={project} tasks={waiting} />}
         {showRows && cards.map((t, i) => <Row key={t.id} task={t} phase={phases[i]} report={group.reports[t.id]?.text} project={project} />)}
       </div>

@@ -62,6 +62,14 @@ export function UnifiedChat() {
   const byId = useMemo(() => Object.fromEntries(shown.map((s) => [s.project.id, s])), [shown]);
 
   const [draft, setDraft] = useState("");
+  const chatDraft = useApp((s) => s.chatDraft);
+  // 팀 탭 '막힘'의 '총괄에게 물어보기'가 채워 둔 글을 입력창에 넣는다 (한 번만 쓰고 비운다)
+  useEffect(() => {
+    if (chatDraft) {
+      setDraft(chatDraft.text);
+      useApp.setState({ chatDraft: null });
+    }
+  }, [chatDraft]);
   const [files, setFiles] = useState<Pending[]>([]);
   const [dropping, setDropping] = useState(false);
   const [menu, setMenu] = useState<{ query: string; at: number; index: number } | null>(null);

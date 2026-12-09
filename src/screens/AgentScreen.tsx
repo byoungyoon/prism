@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type GitChange } from "../lib/api";
+import { api, type GitChange, type Task } from "../lib/api";
 import { ModelPicker } from "../components/ModelPicker";
 import { useApp, useCurrent } from "../store";
 import { ROLE_NAME, STATUS, elapsed, usd } from "../data/types";
@@ -19,10 +19,26 @@ const Svg = ({ children }: { children: ReactNode }) => (
 
 const pill = "flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[13px]";
 
+/// A finished card the snapshot sent light: its full text is fetched when it is shown.
+function useCardDetail(projectId: string | undefined, taskId: string | null, light: boolean): Task | null {
+  const [full, setFull] = useState<Task | null>(null);
+  useEffect(() => {
+    setFull(null);
+    if (!projectId || !taskId || !light) return;
+    let alive = true;
+    void api.taskDetail(projectId, taskId).then((c) => { if (alive && c) setFull(c); }).catch(() => {});
+    return () => { alive = false; };
+  }, [projectId, taskId, light]);
+  return full;
+}
+
 export function AgentScreen({ id }: { id: string }) {
   const { team } = useCurrent();
   const go = useApp((s) => s.go);
   const agent = team?.agents.find((a) => a.id === id);
+  const cardId = agent?.taskId ?? null;
+  const isLight = !!cardId && (team?.lightTasks?.includes(cardId) ?? false);
+  const detail = useCardDetail(team?.projectId, cardId, isLight);
 
   const [text, setText] = useState("");
   const [confirmKill, setConfirmKill] = useState(false);
@@ -83,6 +99,7 @@ export function AgentScreen({ id }: { id: string }) {
 
   const s = STATUS[agent.status];
   const task = team.tasks.find((t) => t.id === agent.taskId);
+  const shown = isLight && detail && task?.id === detail.id ? detail : task;
   const parent = team.agents.find((a) => a.id === agent.parentId);
   const children = team.agents.filter((a) => a.parentId === id);
   const escs = team.chat.filter((m) => m.escalation && !m.escalation.answer && m.escalation.agentId === id);
@@ -174,10 +191,11 @@ export function AgentScreen({ id }: { id: string }) {
         </div>
       )}
 
-      <div className="flex min-h-0 flex-auto flex-wrap gap-3 overflow-auto p-3">
+      {/* wide: one row that fills the height, so each column scrolls inside itself; narrow: stacked and the page scrolls */}
+      <div className="flex min-h-0 flex-auto flex-nowrap gap-3 overflow-hidden p-3 max-[820px]:flex-wrap max-[820px]:overflow-auto">
         <section
           aria-label={`${catName(agent)} 작업 화면`}
-          className={`flex min-h-[420px] min-w-0 flex-[999_1_560px] flex-col overflow-hidden rounded-2xl ${agent.structured ? "glass" : ""}`}
+          className={`flex min-h-0 min-w-0 flex-[999_1_560px] flex-col overflow-hidden rounded-2xl max-[820px]:h-[68dvh] max-[820px]:min-h-[420px] ${agent.structured ? "glass" : ""}`}
           style={agent.structured ? undefined : { background: "var(--term-bg)", color: "#e9e1d5", boxShadow: "0 20px 40px rgba(120,90,50,0.22)" }}
         >
           <div
@@ -188,7 +206,7 @@ export function AgentScreen({ id }: { id: string }) {
             <span className="flex-auto" />
             <span className="shrink-0 whitespace-nowrap">{live ? "실시간 화면" : "작업 종료"}</span>
           </div>
-          <div className={`min-h-0 flex-auto ${agent.structured ? "flex flex-col" : "p-3"}`}>
+          <div className={agent.structured ? "flex min-h-0 flex-auto flex-col" : "min-h-0 flex-auto p-3"}>
             {agent.structured ? (
               <Transcript projectId={team?.projectId ?? null} agentId={agent.id} working={agent.status === "work"} />
             ) : live ? (
@@ -201,7 +219,11 @@ export function AgentScreen({ id }: { id: string }) {
           </div>
           <div
             className="mx-3 mb-3 flex items-center gap-2.5 rounded-xl py-1.5 pl-3.5 pr-1.5"
-            style={{ background: "rgba(255,248,238,0.07)", border: "1px solid rgba(255,240,220,0.14)" }}
+            style={
+              agent.structured
+                ? { background: "var(--chip)", border: "1px solid var(--line)" }
+                : { background: "rgba(255,248,238,0.07)", border: "1px solid rgba(255,240,220,0.14)" }
+            }
           >
             <span className="font-mono" style={{ color: "var(--amber)" }}>›</span>
             <input
@@ -217,7 +239,7 @@ export function AgentScreen({ id }: { id: string }) {
               disabled={!live}
               placeholder={parent ? `직접 지시하기 — 입력하면 ${catName(parent)}에게도 기록돼요` : "메시지 보내기"}
               className="min-h-[34px] min-w-0 flex-auto border-0 bg-transparent font-mono text-[13px] outline-none"
-              style={{ color: "#f3ece2" }}
+              style={{ color: agent.structured ? "var(--text)" : "#f3ece2" }}
             />
             <button
               onClick={send}
@@ -230,7 +252,7 @@ export function AgentScreen({ id }: { id: string }) {
           </div>
         </section>
 
-        <aside aria-label={`${catName(agent)} 정보`} className="flex min-w-0 max-w-[360px] flex-[1_1_320px] flex-col gap-3">
+        <aside aria-label={`${catName(agent)} 정보`} className="flex min-h-0 min-w-0 max-w-[360px] flex-[1_1_320px] flex-col gap-3 overflow-y-auto">
           {escs.map((m) => (
             <div key={m.id} className="glass flex flex-col gap-2 rounded-2xl p-4" style={{ borderColor: "var(--block)" }}>
               <span className="text-[12px] font-semibold" style={{ color: "var(--block-ink)" }}>결정 필요</span>
@@ -268,33 +290,33 @@ export function AgentScreen({ id }: { id: string }) {
           ))}
 
           <div className="glass flex flex-col gap-2.5 rounded-2xl p-4">
-            {task ? (
+            {shown ? (
               <>
                 <div className="flex items-center gap-2">
                   <span className="rounded-full px-[9px] py-[3px] font-mono text-[12px] font-medium" style={{ background: "var(--chip)" }}>
-                    {task.id}
+                    {shown.id}
                   </span>
-                  <span className="text-[12px] text-ink-2">맡은 작업 · {task.stage}</span>
+                  <span className="text-[12px] text-ink-2">맡은 작업 · {shown.stage}</span>
                 </div>
-                <h2 className="m-0 text-[16px] font-semibold leading-snug">{task.title}</h2>
-                {task.goal ? <p className="m-0 text-[12.5px] leading-normal text-ink-2">{task.goal}</p> : null}
+                <h2 className="m-0 text-[16px] font-semibold leading-snug">{shown.title}</h2>
+                {shown.goal ? <p className="m-0 text-[12.5px] leading-normal text-ink-2">{shown.goal}</p> : null}
                 <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[12.5px]">
-                  {task.files.length > 0 && (
+                  {shown.files.length > 0 && (
                     <>
                       <dt className="text-ink-2">파일</dt>
-                      <dd className="m-0 break-all font-mono">{task.files.join(", ")}</dd>
+                      <dd className="m-0 break-all font-mono">{shown.files.join(", ")}</dd>
                     </>
                   )}
-                  {task.doneWhen.length > 0 && (
+                  {shown.doneWhen.length > 0 && (
                     <>
                       <dt className="text-ink-2">완료 조건</dt>
-                      <dd className="m-0 font-mono">{task.doneWhen.join(" · ")}</dd>
+                      <dd className="m-0 font-mono">{shown.doneWhen.join(" · ")}</dd>
                     </>
                   )}
                   <dt className="text-ink-2">비용</dt>
                   <dd className="m-0 font-mono">{usd(agent.costUsd)}</dd>
                 </dl>
-                {task.summary ? <p className="m-0 text-[12.5px] leading-normal">{task.summary}</p> : null}
+                {shown.summary ? <p className="m-0 text-[12.5px] leading-normal">{shown.summary}</p> : null}
               </>
             ) : (
               <span className="text-[13px] text-ink-2">{ROLE_NAME[agent.role]} · 맡은 작업 없음</span>

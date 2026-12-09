@@ -55,6 +55,20 @@ export function phaseOf(t: PhaseTask, c: PhaseCtx): Phase {
   }
 }
 
+/**
+ * A report's words for a card's summary, in plain words: at most `max` lines, with the technical
+ * bits left out (branch names, commit numbers, "tsc·test 통과" and the like).
+ */
+export function plainLines(text: string | null | undefined, max: number): string[] {
+  const technical = /브랜치|커밋|commit|branch|\b[0-9a-f]{7,40}\b|\btsc\b|cargo|npm test|pnpm|vite build|prism\/|(tsc|test|테스트|빌드|build)[^\n]*통과/i;
+  return (text ?? "")
+    .replace(/ — (브랜치 |확인 후 complete_task)[\s\S]*$/, "")
+    .split("\n")
+    .map((l) => l.replace(/^\s*(#{1,6}|>|[-*+]|\d+\.)\s+/, "").replace(/\*\*|__|`/g, "").trim())
+    .filter((l) => l && !/^[-|:=*]+$/.test(l) && !technical.test(l))
+    .slice(0, max);
+}
+
 /** How far a card is, 0–1, for the card's bar. */
 export function weightOf(p: Phase): number {
   switch (p.kind) {
