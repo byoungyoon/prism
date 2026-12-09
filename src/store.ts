@@ -135,7 +135,7 @@ interface AppState {
   startGacha(): Promise<{ ok: true; res: GachaPulled } | { ok: false; reason: string }>;
   /** 뽑기 연출이 끝났을 때 (또는 상점을 닫았을 때) 미뤄 둔 잔액·보유 반영을 한 번에 한다 */
   releaseGacha(): void;
-  /** 고양이 강화 단계 (털색 id → 0~5, Prefs.enhance) */
+  /** 고양이 강화 단계 (털색 id → 0~20, Prefs.enhance) */
   enhance: Record<string, number>;
   /** 고양이 강화 1회 (츄르 차감·성공/실패는 뒷단이 정한다). 결과는 바로 반영한다. 거절이면 이유를 돌려준다 */
   enhanceCat(coat: string): Promise<{ ok: true; res: Enhanced } | { ok: false; reason: string }>;

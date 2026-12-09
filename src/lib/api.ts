@@ -505,11 +505,14 @@ export interface GachaInfo {
 }
 
 /** 뽑기 1회 결과 (Rust gacha_pull). cat은 "cat:<털색 id>" */
-/** 강화표 한 줄 (Rust enhance_info): 지금 단계 level에서 +1 할 때의 가격(츄르)과 성공% */
+/** 강화표 한 줄 (Rust enhance_info): 지금 단계 level에서 +1 할 때의 가격(츄르)과 성공·유지·하락(1단계)·초기화(+0)% */
 export interface EnhanceStep {
   level: number;
   price: number;
   success: number;
+  keep: number;
+  drop: number;
+  reset: number;
 }
 
 /** 고양이 강화 정보 (Rust enhance_info) */
@@ -518,10 +521,11 @@ export interface EnhanceInfo {
   steps: EnhanceStep[];
 }
 
-/** 강화 1회 결과 (Rust enhance_cat). coat는 털색 id, from·to는 강화 전후 단계, price는 낸 츄르 */
+/** 강화 1회 결과 (Rust enhance_cat). coat는 털색 id, from·to는 강화 전후 단계, outcome은 성공·유지·하락·초기화, price는 낸 츄르 */
 export interface Enhanced {
   coat: string;
   success: boolean;
+  outcome: "success" | "keep" | "drop" | "reset";
   from: number;
   to: number;
   price: number;
