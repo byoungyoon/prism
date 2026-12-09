@@ -120,6 +120,8 @@ interface AppState {
   workAlert: boolean;
   /** a notification was clicked: show this team (and its 허락 칸, if it has requests) */
   askFocus: { projectId: string; at: number } | null;
+  /** 채팅 입력창에 채워 둘 글 (팀 탭 '막힘'에서 '총괄에게 물어보기'로 보낸다; 채팅이 받아 쓰고 비운다) */
+  chatDraft: { projectId: string; text: string; at: number } | null;
   /** let teammates do safe things without asking */
   autoAllowSafe: boolean;
   /** Prism Slides only: the AI for 총괄·작업자 (null = each team's own) */
@@ -171,6 +173,8 @@ interface AppState {
   setAlert(kind: AlertKind, on: boolean): Promise<void>;
   /** open the team a clicked notification was about */
   showAlertTeam(projectId: string): void;
+  /** 채팅 탭으로 가서 카드를 고른다. draft가 있으면 입력창에 채워 둔다 */
+  goChat(projectId: string, taskId: string | null, draft?: string): void;
   setAutoAllowSafe(on: boolean): Promise<void>;
   setSlidesAi(ai: SlidesAi | null): Promise<void>;
   dismissFailures(): void;
@@ -295,6 +299,7 @@ export const useApp = create<AppState>((set, get) => {
     askAlert: true,
     workAlert: true,
     askFocus: null,
+    chatDraft: null,
     autoAllowSafe: true,
     slidesAi: null,
     churu: 0,
@@ -568,6 +573,12 @@ export const useApp = create<AppState>((set, get) => {
       } catch (e) {
         set({ ...patch(!on), error: msg(e) });
       }
+    },
+    goChat: (projectId, taskId, draft) => {
+      useEngineEdit.getState().tuck();
+      if (get().projectId !== projectId) get().switchTeam(projectId);
+      const at = Date.now();
+      set({ view: { name: "main" }, left: true, shopOpen: false, accountSheet: null, selectedCard: taskId, askFocus: { projectId, at }, chatDraft: draft ? { projectId, text: draft, at } : null });
     },
     showAlertTeam: (projectId) => {
       if (!get().projects.some((p) => p.id === projectId)) return;
