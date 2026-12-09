@@ -2522,6 +2522,9 @@ pub struct TeamSnapshot {
     /// the PPTX tab's AI, if it ever started (not in `agents`: it isn't one of the team on screen)
     pub deck: Option<Agent>,
     pub events: Vec<LogEvent>,
+    /// finished cards sent without their long text (goal, done-when, files): ask `task_detail` for them
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub light_tasks: Vec<String>,
     pub cost_usd: f64,
     /// tokens used: today's totals, and per card (filled in by `TeamManager::with_usage`)
     pub usage: crate::tokens::TeamUsage,
@@ -2550,6 +2553,28 @@ struct SavedTeam {
     transcripts: HashMap<String, Vec<crate::structured::Entry>>,
     #[serde(default)]
     restarted: Option<String>,
+}
+
+/// The team as its file keeps it: what survives an app restart.
+fn saved_team(t: &Team, transcripts: HashMap<String, Vec<crate::structured::Entry>>) -> SavedTeam {
+    SavedTeam {
+        run: t.run.clone(),
+        cwd: t.cwd.clone(),
+        branch: t.branch.clone(),
+        home: t.home.clone(),
+        agents: t.agents.clone(),
+        tasks: t.tasks.clone(),
+        chat: t.chat.clone(),
+        deck_chat: t.deck_chat.clone(),
+        events: t.events.clone(),
+        next_task: t.next_task,
+        next_msg: t.next_msg,
+        next_mgr: t.next_mgr,
+        next_lone: t.next_lone,
+        always_allow: t.always_allow.iter().cloned().collect(),
+        transcripts,
+        restarted: t.restarted.clone(),
+    }
 }
 
 pub struct TeamManager {
@@ -2613,6 +2638,11 @@ pub struct TeamManager {
     /// when that first happened. The card stays queued and is tried again (see `CLI_WAIT_MS`)
     cli_waits: Mutex<HashMap<String, u64>>,
     watchdog: std::sync::Once,
+    /// hash of the last team file written per project: an unchanged team is not written again
+    saved_hash: Mutex<HashMap<String, u64>>,
+    /// one git run on a team's folder at a time (switching branches, applying): the team lock is
+    /// not held meanwhile
+    git_gate: Mutex<()>,
 }
 
 /// How long a card waits for a missing CLI (one updating itself) before it fails.
@@ -3065,10 +3095,16 @@ const SNAPSHOT_DONE_TASKS: usize = 30;
 /// The team keeps this much conversation (plus any question still waiting for an answer). Older
 /// messages move to the history file: the whole team is written to disk every couple of seconds
 /// while it works, so an endless conversation made every save — and the app — slower over time.
-const CHAT_KEEP: usize = 1000;
+const CHAT_KEEP: usize = 400;
 /// Finished cards the team keeps (besides open ones and the ones its conversation and members
 /// point at); older ones move to the history file.
-const DONE_TASKS_KEEP: usize = 300;
+const DONE_TASKS_KEEP: usize = 120;
+/// The newest finished cards a snapshot carries whole; the older ones go out "light" (no goal,
+/// done-when or files) and the UI asks for the full card when it opens one (`task_detail`).
+const SNAPSHOT_FULL_DONE: usize = 10;
+/// Per member, the transcript the saved file keeps (the newest entries). Older lines stay in memory
+/// until the app quits, then are not written back (the file was the largest part of a save).
+const SAVED_TRANSCRIPT_KEEP: usize = 120;
 /// Trimming waits for this much extra, so it happens once in a while rather than on every message.
 const TRIM_SLACK: usize = 200;
 
@@ -3083,9 +3119,25 @@ fn waiting_msg(m: &ChatMsg) -> bool {
 
 /// The cards a snapshot carries: everything still open, the newest finished ones, the ones the
 /// shown conversation points at, and the cards those continue (so follow-up chains stay whole).
-fn snapshot_tasks(tasks: &[Task], chat: &[ChatMsg]) -> Vec<Task> {
+/// Returns the cards and the ids of the finished ones sent light (their long text left out).
+fn snapshot_tasks(tasks: &[Task], chat: &[ChatMsg]) -> (Vec<Task>, Vec<String>) {
     let keep = kept_tasks(tasks, chat, SNAPSHOT_DONE_TASKS, std::iter::empty());
-    tasks.iter().filter(|t| keep.contains(t.id.as_str())).cloned().collect()
+    let mut done: Vec<&Task> = tasks.iter().filter(|t| finished_task(t) && keep.contains(t.id.as_str())).collect();
+    done.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    let full: HashSet<&str> = done.iter().take(SNAPSHOT_FULL_DONE).map(|t| t.id.as_str()).collect();
+    let mut light = vec![];
+    let out = tasks
+        .iter()
+        .filter(|t| keep.contains(t.id.as_str()))
+        .map(|t| {
+            if !finished_task(t) || full.contains(t.id.as_str()) {
+                return t.clone();
+            }
+            light.push(t.id.clone());
+            Task { goal: String::new(), done_when: vec![], files: vec![], base: None, ..t.clone() }
+        })
+        .collect();
+    (out, light)
 }
 
 /// Ids of the cards to keep: open ones, the newest `done_cap` finished ones, the ones `chat` and
@@ -3387,6 +3439,7 @@ impl Team {
                 .map(|(_, m)| m.clone())
                 .collect()
         };
+        let (tasks, light_tasks) = snapshot_tasks(&self.tasks, &chat);
         TeamSnapshot {
             project_id: self.project.id.clone(),
             project_name: self.project.name.clone(),
@@ -3395,11 +3448,12 @@ impl Team {
             home: self.home.clone(),
             team: self.project.team.clone(),
             agents: self.agents.iter().filter(|a| a.role != DECK_ID).map(shown_agent).collect(),
-            tasks: snapshot_tasks(&self.tasks, &chat),
+            tasks,
             chat,
             deck_chat: self.deck_chat[self.deck_chat.len().saturating_sub(SNAPSHOT_CHAT)..].to_vec(),
             deck: self.agent(DECK_ID).map(shown_agent),
             events: self.events.iter().take(SNAPSHOT_EVENTS).cloned().collect(),
+            light_tasks,
             cost_usd: self.cost(),
             usage: Default::default(),
         }
@@ -3410,7 +3464,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new(), saved_hash: Mutex::default(), git_gate: Mutex::default() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -3456,7 +3510,8 @@ impl TeamManager {
         self.data_dir.join("teams").join(format!("{pid}.json"))
     }
 
-    /// Write teams that changed (called every couple of seconds and on exit).
+    /// Write teams that changed (called every couple of seconds and on exit). A team whose saved
+    /// text is the same as the last write is not written again.
     pub fn flush(&self) {
         let ids: Vec<String> = self.dirty.lock().unwrap().drain().collect();
         for pid in ids {
@@ -3470,27 +3525,9 @@ impl TeamManager {
                     .lock()
                     .unwrap()
                     .iter()
-                    .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|a| (a.to_string(), v.clone())))
+                    .filter_map(|(k, v)| k.strip_prefix(&prefix).map(|a| (a.to_string(), v[v.len().saturating_sub(SAVED_TRANSCRIPT_KEEP)..].to_vec())))
                     .collect();
-                let saved = SavedTeam {
-                    run: t.run.clone(),
-                    cwd: t.cwd.clone(),
-                    branch: t.branch.clone(),
-                    home: t.home.clone(),
-                    agents: t.agents.clone(),
-                    tasks: t.tasks.clone(),
-                    chat: t.chat.clone(),
-                    deck_chat: t.deck_chat.clone(),
-                    events: t.events.clone(),
-                    next_task: t.next_task,
-                    next_msg: t.next_msg,
-                    next_mgr: t.next_mgr,
-                    next_lone: t.next_lone,
-                    always_allow: t.always_allow.iter().cloned().collect(),
-                    transcripts,
-                    restarted: t.restarted.clone(),
-                };
-                (saved, archived)
+                (saved_team(t, transcripts), archived)
             };
             let path = self.saved_path(&pid);
             let _ = std::fs::create_dir_all(path.parent().unwrap());
@@ -3498,11 +3535,19 @@ impl TeamManager {
             if !archived.is_empty() {
                 append_history(&path.with_extension("history.jsonl"), &archived);
             }
-            if let Ok(text) = serde_json::to_string(&saved) {
-                let tmp = path.with_extension("json.tmp");
-                if std::fs::write(&tmp, text).is_ok() {
-                    let _ = std::fs::rename(tmp, &path);
-                }
+            let Ok(text) = serde_json::to_string(&saved) else { continue };
+            let sum = {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                text.hash(&mut h);
+                h.finish()
+            };
+            if self.saved_hash.lock().unwrap().get(&pid) == Some(&sum) {
+                continue;
+            }
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, &path).is_ok() {
+                self.saved_hash.lock().unwrap().insert(pid, sum);
             }
         }
     }
@@ -3678,6 +3723,11 @@ impl TeamManager {
         Some(self.with_usage(snap))
     }
 
+    /// One card whole (the snapshot sends finished ones older than the newest few without their long text).
+    pub fn task_detail(&self, pid: &str, tid: &str) -> Option<Task> {
+        self.teams.lock().unwrap().get(pid)?.tasks.iter().find(|t| t.id == tid).cloned()
+    }
+
     pub fn start(&self, project: Project, cwd: String, homes: HashMap<String, Option<String>>) -> Result<TeamSnapshot, String> {
         let mut teams = self.teams.lock().unwrap();
         if let Some(t) = teams.get_mut(&project.id) {
@@ -3816,25 +3866,33 @@ impl TeamManager {
         if branch.is_empty() || branch.contains(char::is_whitespace) || branch.starts_with('-') {
             return Err("쓸 수 없는 브랜치 이름이에요".into());
         }
-        let mut teams = self.teams.lock().unwrap();
-        let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
-        if team.tasks.iter().any(|t| t.stage == "running" || t.stage == "queued") {
-            return Err("팀원이 일하는 중에는 바꿀 수 없어요. 일이 끝난 뒤 바꿔주세요.".into());
-        }
-        let from = team.branch.clone().unwrap_or_default();
-        if branch == from && !create {
-            return Ok(());
-        }
-        // where to switch: the team's copy (safe mode) or the original folder
-        let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
-        if let Some(why) = switch_blocker(&dir) {
-            return Err(why);
-        }
-        let result = if create {
+        // 1. what the switch needs, read under the team lock
+        let (from, dir, base) = {
+            let mut teams = self.teams.lock().unwrap();
+            let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
+            if team.tasks.iter().any(|t| t.stage == "running" || t.stage == "queued") {
+                return Err("팀원이 일하는 중에는 바꿀 수 없어요. 일이 끝난 뒤 바꿔주세요.".into());
+            }
+            let from = team.branch.clone().unwrap_or_default();
+            if branch == from && !create {
+                return Ok(());
+            }
+            // where to switch: the team's copy (safe mode) or the original folder
+            let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
             let base = team.home.clone().unwrap_or_else(|| from.clone());
-            sys::git(&dir, &["switch", "-c", branch, &base])
-        } else {
-            sys::git(&dir, &["switch", branch])
+            (from, dir, base)
+        };
+        // 2. git, with the team lock released
+        let result = {
+            let _gate = self.git_gate.lock().unwrap();
+            if let Some(why) = switch_blocker(&dir) {
+                return Err(why);
+            }
+            if create {
+                sys::git(&dir, &["switch", "-c", branch, &base])
+            } else {
+                sys::git(&dir, &["switch", branch])
+            }
         };
         result.map_err(|e| {
             if e.contains("already checked out") || e.contains("already used by worktree") || e.contains("is already used") {
@@ -3847,6 +3905,9 @@ impl TeamManager {
                 format!("브랜치를 바꾸지 못했어요: {e}")
             }
         })?;
+        // 3. record it under the lock again
+        let mut teams = self.teams.lock().unwrap();
+        let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
         team.branch = Some(branch.into());
         team.log(format!("작업 브랜치를 '{from}'에서 '{branch}'(으)로 바꿨다."), None);
         // the 총괄 should know which branch it's on now (a quiet turn: nothing for the chat)
@@ -6460,11 +6521,34 @@ impl TeamManager {
     /// The user's 적용하기: each card's branch goes into the team's branch, one after another. A clean
     /// merge completes the card; a conflict is taken back out and handed to the 총괄 to resolve.
     pub fn merge_cards(&self, pid: &str, tids: &[String]) -> Result<Vec<MergeOutcome>, String> {
-        let mut teams = self.teams.lock().unwrap();
-        let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
-        let (dir, into) = ready_dir(team)?;
-        let out = tids.iter().map(|tid| self.merge_card(team, &dir, &into, tid)).collect();
-        self.emit(team);
+        let (dir, into) = {
+            let teams = self.teams.lock().unwrap();
+            team_branch_dir(teams.get(pid).ok_or("팀이 없어요")?)?
+        };
+        let mut out = vec![];
+        for tid in tids {
+            // 1. what this card's merge needs, read under the team lock
+            let planned = {
+                let teams = self.teams.lock().unwrap();
+                merge_plan(teams.get(pid).ok_or("팀이 없어요")?, tid)
+            };
+            // 2. git, with the team lock released (one git run on the folder at a time)
+            let git = match planned {
+                Ok(plan) => {
+                    let _gate = self.git_gate.lock().unwrap();
+                    merge_git(&dir, &into, &plan)
+                }
+                Err(stopped) => Git::Stop(stopped),
+            };
+            // 3. the result goes into the cards under the team lock
+            let mut teams = self.teams.lock().unwrap();
+            let team = teams.get_mut(pid).ok_or("팀이 없어요")?;
+            out.push(self.merge_apply(team, &into, tid, git));
+        }
+        let teams = self.teams.lock().unwrap();
+        if let Some(team) = teams.get(pid) {
+            self.emit(team);
+        }
         Ok(out)
     }
 
@@ -6487,26 +6571,16 @@ impl TeamManager {
         Ok(())
     }
 
-    fn merge_card(&self, team: &mut Team, dir: &str, into: &str, tid: &str) -> MergeOutcome {
+    /// The 반영 half of 적용하기 for one card: what git gave (`git`) goes into the cards.
+    fn merge_apply(&self, team: &mut Team, into: &str, tid: &str, git: Git) -> MergeOutcome {
         let outcome = |result: &str, message: String| MergeOutcome { task_id: tid.into(), result: result.into(), message };
-        let Some(t) = team.tasks.iter().find(|t| t.id == tid) else { return outcome("failed", "그런 작업 카드가 없어요".into()) };
-        if t.stage != "review" {
-            return outcome("failed", "적용을 기다리는 보고만 적용할 수 있어요".into());
-        }
-        // a redo works on the same branch: applying the older report would take in its half-done work
-        if let Some(next) = redo_of(&team.tasks, tid) {
-            return outcome("failed", format!("{next}에서 다시 하고 있어요. 그 보고에서 적용해 주세요."));
-        }
-        let Some(branch) = card_branch(team, t) else { return outcome("nothing", "적용할 변경이 없어요".into()) };
-        match merge_scope(dir, into, &branch) {
-            Ok((0, _)) => return outcome("nothing", "적용할 변경이 없어요".into()),
-            Ok(_) => {}
-            Err(e) => return outcome("failed", e),
-        }
-        match apply_branch(dir, into, &branch) {
+        let (merge, branch, sha, in_too) = match git {
+            Git::Stop(stopped) => return stopped,
+            Git::Done { merge, branch, sha, in_too } => (merge, branch, sha, in_too),
+        };
+        match merge {
             Merge::Blocked(why) => outcome("failed", why),
             Merge::Merged => {
-                let sha = sys::git(dir, &["rev-parse", "HEAD"]).ok();
                 if let Err(e) = self.finish_card(team, tid, format!("사용자가 {tid}를 {into}에 적용해 완료 처리했다.")) {
                     return outcome("failed", e);
                 }
@@ -6514,14 +6588,8 @@ impl TeamManager {
                     t.applied = sha;
                 }
                 // the earlier reports this one redid came in with it
-                let mut up = team.tasks.iter().find(|t| t.id == tid).and_then(|t| t.follow_of.clone());
-                while let Some(id) = up {
-                    let Some(t) = team.tasks.iter().find(|t| t.id == id) else { break };
-                    up = t.follow_of.clone();
-                    let in_too = t.stage == "review" && card_branch(team, t).is_some_and(|b| matches!(merge_scope(dir, into, &b), Ok((0, _))));
-                    if in_too {
-                        let _ = self.finish_card(team, &id, format!("{id}는 {tid}와 함께 적용됐다."));
-                    }
+                for id in in_too {
+                    let _ = self.finish_card(team, &id, format!("{id}는 {tid}와 함께 적용됐다."));
                 }
                 self.note_lead(&team.project.id, format!("사용자가 {tid}를 적용했어요."));
                 outcome("merged", "적용했어요".into())
@@ -7002,6 +7070,12 @@ pub async fn team_branches(app: AppHandle, project_id: String) -> Result<BranchL
     tauri::async_runtime::spawn_blocking(move || app.state::<Arc<TeamManager>>().branches(&project_id)).await.map_err(|e| e.to_string())?
 }
 
+/// A card in full, for a card the snapshot sent light.
+#[tauri::command]
+pub async fn task_detail(app: AppHandle, project_id: String, task_id: String) -> Result<Option<Task>, String> {
+    tauri::async_runtime::spawn_blocking(move || app.state::<Arc<TeamManager>>().task_detail(&project_id, &task_id)).await.map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn team_set_branch(app: AppHandle, project_id: String, branch: String, create: bool) -> Result<(), String> {
     tauri::async_runtime::spawn_blocking(move || app.state::<Arc<TeamManager>>().set_branch(&project_id, &branch, create)).await.map_err(|e| e.to_string())?
@@ -7088,18 +7162,90 @@ pub struct MergeOutcome {
 }
 
 /// The branch a card's work is on: the card's own, else its member's.
+/// What one card's 적용 needs, copied out under the team lock so git can run without it.
+struct MergePlan {
+    tid: String,
+    branch: String,
+    /// the earlier reports this card redid (their branches), newest first
+    followers: Vec<(String, String)>,
+}
+
+/// The card's merge plan, or the outcome to report when there is nothing to merge.
+fn merge_plan(team: &Team, tid: &str) -> Result<MergePlan, MergeOutcome> {
+    let outcome = |result: &str, message: String| MergeOutcome { task_id: tid.into(), result: result.into(), message };
+    let Some(t) = team.tasks.iter().find(|t| t.id == tid) else { return Err(outcome("failed", "그런 작업 카드가 없어요".into())) };
+    if t.stage != "review" {
+        return Err(outcome("failed", "적용을 기다리는 보고만 적용할 수 있어요".into()));
+    }
+    // a redo works on the same branch: applying the older report would take in its half-done work
+    if let Some(next) = redo_of(&team.tasks, tid) {
+        return Err(outcome("failed", format!("{next}에서 다시 하고 있어요. 그 보고에서 적용해 주세요.")));
+    }
+    let Some(branch) = card_branch(team, t) else { return Err(outcome("nothing", "적용할 변경이 없어요".into())) };
+    let mut followers = vec![];
+    let mut up = t.follow_of.clone();
+    while let Some(id) = up {
+        let Some(f) = team.tasks.iter().find(|f| f.id == id) else { break };
+        up = f.follow_of.clone();
+        if f.stage == "review" {
+            if let Some(b) = card_branch(team, f) {
+                followers.push((id.clone(), b));
+            }
+        }
+    }
+    Ok(MergePlan { tid: tid.into(), branch, followers })
+}
+
+/// The git half of 적용하기 for one card (run without the team lock).
+enum Git {
+    /// stopped before anything was merged: the outcome as it stands
+    Stop(MergeOutcome),
+    Done { merge: Merge, branch: String, sha: Option<String>, in_too: Vec<String> },
+}
+
+fn merge_git(dir: &str, into: &str, plan: &MergePlan) -> Git {
+    let stop = |result: &str, message: String| Git::Stop(MergeOutcome { task_id: plan.tid.clone(), result: result.into(), message });
+    if let Err(e) = on_branch(dir, into) {
+        return stop("failed", e);
+    }
+    match merge_scope(dir, into, &plan.branch) {
+        Ok((0, _)) => return stop("nothing", "적용할 변경이 없어요".into()),
+        Ok(_) => {}
+        Err(e) => return stop("failed", e),
+    }
+    let merge = apply_branch(dir, into, &plan.branch);
+    if !matches!(merge, Merge::Merged) {
+        return Git::Done { merge, branch: plan.branch.clone(), sha: None, in_too: vec![] };
+    }
+    let sha = sys::git(dir, &["rev-parse", "HEAD"]).ok();
+    let in_too = plan.followers.iter().filter(|(_, b)| matches!(merge_scope(dir, into, b), Ok((0, _)))).map(|(id, _)| id.clone()).collect();
+    Git::Done { merge, branch: plan.branch.clone(), sha, in_too }
+}
+
 fn card_branch(team: &Team, t: &Task) -> Option<String> {
     t.branch.clone().or_else(|| t.assignee.as_deref().and_then(|a| team.agent(a)).and_then(|a| a.branch.clone()))
 }
 
 /// Where the team's branch is checked out: (folder, branch). What's unsaved there is judged by
 /// whoever changes the folder, against the files it is about to change.
-fn ready_dir(team: &Team) -> Result<(String, String), String> {
+/// The team's folder and branch (no git call).
+fn team_branch_dir(team: &Team) -> Result<(String, String), String> {
     let into = team.branch.clone().ok_or("팀 작업 공간이 없어서 적용할 수 없어요")?;
     let dir = if team.home.is_some() { team.cwd.clone() } else { team.project.path.clone() };
-    if sys::current_branch(&dir).as_deref() != Some(into.as_str()) {
+    Ok((dir, into))
+}
+
+/// Refuses unless the team's folder is on its branch.
+fn on_branch(dir: &str, into: &str) -> Result<(), String> {
+    if sys::current_branch(dir).as_deref() != Some(into) {
         return Err(format!("팀 브랜치 '{into}'가 지금 열려 있지 않아요. 브랜치를 맞춘 뒤 다시 해주세요."));
     }
+    Ok(())
+}
+
+fn ready_dir(team: &Team) -> Result<(String, String), String> {
+    let (dir, into) = team_branch_dir(team)?;
+    on_branch(&dir, &into)?;
     Ok((dir, into))
 }
 
@@ -9466,7 +9612,7 @@ mod handover_tests {
         tasks.push(card("open", "running", 0, Some("d-0")));
         tasks.push(card("rev", "review", 0, None));
         let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None, batch: vec![] }];
-        let kept: Vec<String> = snapshot_tasks(&tasks, &chat).into_iter().map(|t| t.id).collect();
+        let kept: Vec<String> = snapshot_tasks(&tasks, &chat).0.into_iter().map(|t| t.id).collect();
         assert_eq!(kept.len(), SNAPSHOT_DONE_TASKS + 4);
         for id in ["open", "rev", "d-0", "d-1", "d-49", "d-20"] {
             assert!(kept.iter().any(|k| k == id), "{id} 빠짐");
@@ -9814,5 +9960,109 @@ mod cli_wait_tests {
         let n = start_failed_notice("T-4", "Claude 프로그램을 찾지 못했어요 — …");
         assert!(n.contains("새로 만들지 말고"), "{n}");
         assert!(!start_failed_notice("T-4", "다른 이유").contains("새로 만들지 말고"));
+    }
+}
+
+/// Measures a real saved team file the way the app would send and save it (run by hand):
+/// `PRISM_T256_FILE=<…/teams/x.json> cargo test t256_measure -- --ignored --nocapture`
+#[cfg(test)]
+mod t256_measure {
+    use super::*;
+
+    #[test]
+    #[ignore]
+    fn t256_measure() {
+        let Ok(path) = std::env::var("PRISM_T256_FILE") else { return };
+        let text = std::fs::read_to_string(&path).unwrap();
+        let saved: SavedTeam = serde_json::from_str(&text).unwrap();
+        // what a save writes: the newest transcript lines per member
+        let transcripts: HashMap<String, Vec<crate::structured::Entry>> = saved.transcripts.iter().map(|(k, v)| (k.clone(), v[v.len().saturating_sub(SAVED_TRANSCRIPT_KEEP)..].to_vec())).collect();
+        let project = serde_json::from_value(json!({ "id": "p", "name": "p", "path": "/tmp/p", "isGit": false })).unwrap();
+        let mut t = Team {
+            project,
+            homes: HashMap::new(),
+            restarted: saved.restarted,
+            run: saved.run,
+            cwd: saved.cwd,
+            branch: saved.branch,
+            home: saved.home,
+            agents: saved.agents,
+            tasks: saved.tasks,
+            chat: saved.chat,
+            deck_chat: saved.deck_chat,
+            events: saved.events,
+            next_task: saved.next_task,
+            next_msg: saved.next_msg,
+            next_mgr: saved.next_mgr,
+            next_lone: saved.next_lone,
+            always_allow: saved.always_allow.into_iter().collect(),
+            archived: vec![],
+        };
+        // what loading the file does to it
+        t.trim_history();
+        let snap = t.snapshot();
+        let snap_json = serde_json::to_string(&snap).unwrap();
+        let snap_cards = snap.tasks.len();
+        let snap_light = snap.light_tasks.len();
+        let saved_json = serde_json::to_string(&saved_team(&t, transcripts)).unwrap();
+        let card_bytes = serde_json::to_string(&snap.tasks).unwrap().len();
+        let chat_bytes = serde_json::to_string(&snap.chat).unwrap().len();
+        eprintln!(
+            "T256 file_bytes={} | snapshot_bytes={} cards={} (light={} of tasks_in_file={}) cardsBytes={} chatBytes={} chat={} | saved_bytes={} tasksSaved={} chatSaved={} transcriptEntriesSaved={}",
+            text.len(), snap_json.len(), snap_cards, snap_light, t.tasks.len(), card_bytes, chat_bytes, snap.chat.len(),
+            saved_json.len(), t.tasks.len(), t.chat.len(),
+            serde_json::from_str::<serde_json::Value>(&saved_json).unwrap()["transcripts"].as_object().map(|o| o.values().map(|v| v.as_array().map_or(0, |a| a.len())).sum::<usize>()).unwrap_or(0),
+        );
+    }
+}
+
+/// The snapshot's light cards: older finished cards go without their long text; the newest few keep it.
+#[cfg(test)]
+mod t256_light_tests {
+    use super::*;
+
+    fn done(id: &str, at: u64) -> Task {
+        Task {
+            slides: vec![],
+            id: id.into(),
+            title: format!("title {id}"),
+            goal: "goal".into(),
+            files: vec!["a.rs".into()],
+            done_when: vec!["check".into()],
+            requested_by: "lead".into(),
+            assignee: None,
+            role: "worker".into(),
+            model: None,
+            stage: "done".into(),
+            summary: Some("sum".into()),
+            branch: None,
+            base: Some("abc".into()),
+            created_at: 0,
+            updated_at: at,
+            follow_of: None,
+            check: None,
+            shots: vec![],
+            applied: None,
+            undone: false,
+            who: None,
+            started_at: None,
+            reported_at: None,
+            progress: None,
+        }
+    }
+
+    #[test]
+    fn older_finished_cards_go_light() {
+        let tasks: Vec<Task> = (0..15).map(|i| done(&format!("T-{i}"), i as u64)).collect();
+        let (out, light) = snapshot_tasks(&tasks, &[]);
+        assert_eq!(out.len(), 15);
+        assert_eq!(light.len(), 5, "15 finished, the newest 10 stay whole");
+        for t in &out {
+            let is_light = light.contains(&t.id);
+            assert_eq!(t.goal.is_empty(), is_light, "{}", t.id);
+            assert_eq!(t.files.is_empty(), is_light, "{}", t.id);
+            assert_eq!(t.summary.as_deref(), Some("sum"), "the summary is still sent");
+            assert_eq!(t.title, format!("title {}", t.id));
+        }
     }
 }
