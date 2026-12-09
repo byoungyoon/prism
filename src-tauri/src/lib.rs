@@ -387,6 +387,7 @@ pub fn run() {
             team::escalation_answer,
             team::permission_answer,
             team::task_files,
+            team::task_detail,
             team::task_diff,
             team::task_merge_check,
             team::task_merge,

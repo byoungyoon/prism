@@ -294,6 +294,8 @@ export interface TeamSnapshot {
   team: TeamConfig;
   agents: Agent[];
   tasks: Task[];
+  /** finished cards sent without their goal, done-when and files: `taskDetail` gives them whole */
+  lightTasks?: string[];
   chat: ChatMsg[];
   /** the PPTX tab's own conversation (apart from the 총괄's `chat`). Missing in demo snapshots */
   deckChat?: ChatMsg[];
@@ -774,6 +776,8 @@ export const api = {
   answerPermission: (projectId: string, msgId: number, answer: "allow" | "always" | "deny") =>
     call<void>("permission_answer", { projectId, msgId, answer }),
   taskFiles: (projectId: string, taskId: string) => call<FileStat[]>("task_files", { projectId, taskId }),
+  /** one card whole (a card the snapshot sent light) */
+  taskDetail: (projectId: string, taskId: string) => call<Task | null>("task_detail", { projectId, taskId }),
   taskDiff: (projectId: string, taskId: string, path: string) => call<string>("task_diff", { projectId, taskId, path }),
   taskFile: (projectId: string, taskId: string, path: string) => call<string>("task_file", { projectId, taskId, path }),
   /** raw bytes (base64) + stamp; the work copy's version if it exists, else the branch's */

@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { api, type GitChange } from "../lib/api";
+import { api, type GitChange, type Task } from "../lib/api";
 import { ModelPicker } from "../components/ModelPicker";
 import { useApp, useCurrent } from "../store";
 import { ROLE_NAME, STATUS, elapsed, usd } from "../data/types";
@@ -19,10 +19,26 @@ const Svg = ({ children }: { children: ReactNode }) => (
 
 const pill = "flex min-h-[34px] items-center gap-1.5 rounded-full px-3 text-[13px]";
 
+/// A finished card the snapshot sent light: its full text is fetched when it is shown.
+function useCardDetail(projectId: string | undefined, taskId: string | null, light: boolean): Task | null {
+  const [full, setFull] = useState<Task | null>(null);
+  useEffect(() => {
+    setFull(null);
+    if (!projectId || !taskId || !light) return;
+    let alive = true;
+    void api.taskDetail(projectId, taskId).then((c) => { if (alive && c) setFull(c); }).catch(() => {});
+    return () => { alive = false; };
+  }, [projectId, taskId, light]);
+  return full;
+}
+
 export function AgentScreen({ id }: { id: string }) {
   const { team } = useCurrent();
   const go = useApp((s) => s.go);
   const agent = team?.agents.find((a) => a.id === id);
+  const cardId = agent?.taskId ?? null;
+  const isLight = !!cardId && (team?.lightTasks?.includes(cardId) ?? false);
+  const detail = useCardDetail(team?.projectId, cardId, isLight);
 
   const [text, setText] = useState("");
   const [confirmKill, setConfirmKill] = useState(false);
@@ -83,6 +99,7 @@ export function AgentScreen({ id }: { id: string }) {
 
   const s = STATUS[agent.status];
   const task = team.tasks.find((t) => t.id === agent.taskId);
+  const shown = isLight && detail && task?.id === detail.id ? detail : task;
   const parent = team.agents.find((a) => a.id === agent.parentId);
   const children = team.agents.filter((a) => a.parentId === id);
   const escs = team.chat.filter((m) => m.escalation && !m.escalation.answer && m.escalation.agentId === id);
@@ -273,33 +290,33 @@ export function AgentScreen({ id }: { id: string }) {
           ))}
 
           <div className="glass flex flex-col gap-2.5 rounded-2xl p-4">
-            {task ? (
+            {shown ? (
               <>
                 <div className="flex items-center gap-2">
                   <span className="rounded-full px-[9px] py-[3px] font-mono text-[12px] font-medium" style={{ background: "var(--chip)" }}>
-                    {task.id}
+                    {shown.id}
                   </span>
-                  <span className="text-[12px] text-ink-2">맡은 작업 · {task.stage}</span>
+                  <span className="text-[12px] text-ink-2">맡은 작업 · {shown.stage}</span>
                 </div>
-                <h2 className="m-0 text-[16px] font-semibold leading-snug">{task.title}</h2>
-                {task.goal ? <p className="m-0 text-[12.5px] leading-normal text-ink-2">{task.goal}</p> : null}
+                <h2 className="m-0 text-[16px] font-semibold leading-snug">{shown.title}</h2>
+                {shown.goal ? <p className="m-0 text-[12.5px] leading-normal text-ink-2">{shown.goal}</p> : null}
                 <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1.5 text-[12.5px]">
-                  {task.files.length > 0 && (
+                  {shown.files.length > 0 && (
                     <>
                       <dt className="text-ink-2">파일</dt>
-                      <dd className="m-0 break-all font-mono">{task.files.join(", ")}</dd>
+                      <dd className="m-0 break-all font-mono">{shown.files.join(", ")}</dd>
                     </>
                   )}
-                  {task.doneWhen.length > 0 && (
+                  {shown.doneWhen.length > 0 && (
                     <>
                       <dt className="text-ink-2">완료 조건</dt>
-                      <dd className="m-0 font-mono">{task.doneWhen.join(" · ")}</dd>
+                      <dd className="m-0 font-mono">{shown.doneWhen.join(" · ")}</dd>
                     </>
                   )}
                   <dt className="text-ink-2">비용</dt>
                   <dd className="m-0 font-mono">{usd(agent.costUsd)}</dd>
                 </dl>
-                {task.summary ? <p className="m-0 text-[12.5px] leading-normal">{task.summary}</p> : null}
+                {shown.summary ? <p className="m-0 text-[12.5px] leading-normal">{shown.summary}</p> : null}
               </>
             ) : (
               <span className="text-[13px] text-ink-2">{ROLE_NAME[agent.role]} · 맡은 작업 없음</span>

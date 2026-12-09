@@ -21,6 +21,25 @@ let held: Prefs | null = null;
 
 /** 팀원마다 속한 팀을 붙인다 (고른 털색을 찾는 데 쓴다). 늘 새 객체라서, 털색이 바뀌었을 때 다시 하면 memo된 고양이도 다시 그려진다 */
 const tagTeam = (snap: TeamSnapshot): TeamSnapshot => ({ ...snap, agents: snap.agents.map((a) => ({ ...a, projectId: snap.projectId })) });
+/** The previous objects for items that didn't change (same id, same content), so the screens redraw only what did. */
+function reuseSame<T>(prev: T[] | undefined, next: T[], key: (x: T) => string): T[] {
+  if (!prev) return next;
+  const before = new Map(prev.map((x) => [key(x), x]));
+  const out = next.map((x) => {
+    const old = before.get(key(x));
+    return old !== undefined && JSON.stringify(old) === JSON.stringify(x) ? old : x;
+  });
+  return out.length === prev.length && out.every((x, i) => x === prev[i]) ? prev : out;
+}
+const sharedWith = (snap: TeamSnapshot, prev: TeamSnapshot | undefined): TeamSnapshot =>
+  prev
+    ? {
+        ...snap,
+        tasks: reuseSame(prev.tasks, snap.tasks, (t) => t.id),
+        chat: reuseSame(prev.chat, snap.chat, (m) => String(m.id)),
+        deckChat: snap.deckChat && reuseSame(prev.deckChat, snap.deckChat, (m) => String(m.id)),
+      }
+    : snap;
 
 let rewardSeq = 0;
 
@@ -382,8 +401,8 @@ export const useApp = create<AppState>((set, get) => {
 
     init: async () => {
       await api.onSnapshot((raw) => {
-        const snap = tagTeam(raw);
-        const prev = get().teams[snap.projectId];
+        const prev = get().teams[raw.projectId];
+        const snap = sharedWith(tagTeam(raw), prev);
         set((s) => ({ teams: { ...s.teams, [snap.projectId]: snap } }));
         const name = get().projects.find((p) => p.id === snap.projectId)?.name ?? "팀";
         const watching = isWatching(get(), snap.projectId);
