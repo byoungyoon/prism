@@ -199,20 +199,20 @@ export const GACHA_INFO = {
   ],
 };
 
-/** 고양이 강화표 (Rust enhance_info 와 같다): 단계마다 (가격, 성공%). 실패하면 단계 그대로 */
+/** 고양이 강화표 (Rust ENHANCE_STEPS 와 같다, scripts/test/enhance.test.mjs가 확인): 단계마다 [가격, 성공%, 하락%, 초기화%], 나머지는 유지 */
+const ENHANCE_ROWS = [
+  [20, 90, 0, 0], [30, 85, 0, 0], [40, 80, 0, 0], [50, 75, 0, 0], [60, 70, 0, 0],
+  [80, 60, 10, 0], [100, 55, 13, 0], [120, 50, 16, 0], [140, 45, 19, 0], [160, 40, 22, 0],
+  [200, 35, 30, 2], [240, 30, 33, 3], [280, 26, 36, 4], [320, 22, 39, 5], [360, 18, 42, 6],
+  [400, 14, 45, 8], [450, 11, 47, 10], [500, 9, 48, 12], [550, 7, 49, 14], [600, 5, 50, 15],
+];
 export const ENHANCE_INFO = {
-  maxLevel: 5,
-  steps: [
-    { level: 0, price: 20, success: 90 },
-    { level: 1, price: 40, success: 70 },
-    { level: 2, price: 60, success: 50 },
-    { level: 3, price: 80, success: 35 },
-    { level: 4, price: 100, success: 20 },
-  ],
+  maxLevel: 20,
+  steps: ENHANCE_ROWS.map(([price, success, drop, reset], level) => ({ level, price, success, keep: 100 - success - drop - reset, drop, reset })),
 };
 
-/** 강화 시연: 털색별 단계 (+0 ~ +5가 다 보이게). 강화 탭은 흰 고양이(+2)를 먼저 고른다 */
-const ENHANCE_LEVELS = { white: 2, grey: 0, cream: 1, ginger: 3, silver: 4, cow: 5, russian: 1, bengal: 2 };
+/** 강화 시연: 털색별 단계 (장식이 붙는 단계와 사이 단계가 고루 보이게). 강화 탭은 흰 고양이(+6)를 먼저 고른다 */
+const ENHANCE_LEVELS = { white: 6, grey: 0, cream: 2, ginger: 10, silver: 14, cow: 20, russian: 12, bengal: 18 };
 
 /** 뽑기 시연용: 고양이 탭에 일부만 가진 상태 (흰·회색·치즈·고등어·은색 고등어·젖소·러시안 블루·벵갈) */
 const PARTIAL_OWNED = ["cat:white", "cat:grey", "cat:cream", "cat:ginger", "cat:silver", "cat:cow", "cat:russian", "cat:bengal"];
@@ -463,11 +463,12 @@ const SCENARIOS = {
   "gacha": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:calico" }),
   "gacha-dup": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:grey" }),
   "gacha-legend": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(1000, PARTIAL_OWNED), gachaNext: "cat:siamese" }),
-  // 고양이 강화 시연 (fresh 사무실 위에): enhanceNext = 다음 강화 결과 (success·fail)
-  "enhance": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(500, PARTIAL_OWNED), enhance: ENHANCE_LEVELS }, enhanceNext: "success" }),
-  "enhance-fail": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(500, PARTIAL_OWNED), enhance: ENHANCE_LEVELS }, enhanceNext: "fail" }),
+  // 고양이 강화 시연 (fresh 사무실 위에): enhanceNext = 다음 강화 결과 (success·keep·drop·reset)
+  "enhance": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, PARTIAL_OWNED), enhance: ENHANCE_LEVELS }, enhanceNext: "success" }),
+  "enhance-fail": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, PARTIAL_OWNED), enhance: ENHANCE_LEVELS }, enhanceNext: "drop" }),
+  "enhance-reset": (now) => ({ ...SCENARIOS.fresh(now), prefs: { ...prefs(2000, PARTIAL_OWNED), enhance: { ...ENHANCE_LEVELS, white: 12 } }, enhanceNext: "reset" }),
   // 강화 단계가 사무실·휴게실 고양이 그림에 보이는 모습
-  "enhance-office": (now) => ({ ...SCENARIOS.demo(now), prefs: { ...prefs(0, ALL_OWNED), enhance: { white: 1, grey: 2, cream: 3, ginger: 4, bicolor: 5, silver: 5, black: 3, calico: 4, brown: 2, siamese: 5, pink: 1, tuxedo: 4 } } }),
+  "enhance-office": (now) => ({ ...SCENARIOS.demo(now), prefs: { ...prefs(0, ALL_OWNED), enhance: { white: 3, grey: 7, cream: 11, ginger: 15, bicolor: 20, silver: 19, black: 9, calico: 13, brown: 5, siamese: 17, pink: 1, tuxedo: 16 } } }),
   "gacha-poor": (now) => ({ ...SCENARIOS.fresh(now), prefs: prefs(120, PARTIAL_OWNED), gachaNext: "cat:calico" }),
 
   // Prism Slides 팀 작업 화면: 총괄 대화(작업 카드 칩·보고) + 작업자 J1·J2가 각자 다른 장을 맡아 편집 중 (-s slides-team)

@@ -1,10 +1,10 @@
 // 상점 '강화' 탭: 가진 고양이 하나를 골라 츄르로 강화한다. 연출 없이 결과(성공·실패, 새 단계)를 바로 한 줄로 보여 준다.
-// 단계가 오를수록 리본 → 망토 → 왕관 → 날개 → 후광이 하나씩 붙고 칭호가 오른다 (lib/enhance.ts).
-// 가격·확률은 Rust(enhance_info)가 정한다. 실패하면 단계는 그대로이고 츄르는 돌려주지 않는다.
+// +0~+20. 4단계마다 리본 → 망토 → 왕관 → 날개 → 후광이 하나씩 붙고, 사이 단계는 색이 바뀌며 칭호가 오른다 (lib/enhance.ts).
+// 가격·확률(성공·유지·하락·초기화)은 Rust(enhance_info)가 정하고, 누르기 전에 한 줄로 보여 준다. 츄르는 결과와 상관없이 낸다.
 import { useEffect, useState } from "react";
 import { useApp } from "../store";
 import { api, type EnhanceInfo } from "../lib/api";
-import { DECOR_WORD, ENHANCE_DECOR, ENHANCE_MAX, clampEnhance, enhanceTitle } from "../lib/enhance";
+import { DECOR_FROM, DECOR_WORD, ENHANCE_DECOR, ENHANCE_MAX, clampEnhance, enhanceTitle, oddsLine, outcomeLine, type Outcome } from "../lib/enhance";
 import { COATS, type Coat } from "./critters/pixel/coats";
 import { CatPicture } from "./ShopSheet";
 import { frameSize, strip } from "./critters/pixel/render";
@@ -32,13 +32,10 @@ function BigCat({ coat, level }: { coat: Coat; level: number }) {
   );
 }
 
-/** 'OO예요' / 'OO이에요' (마지막 글자에 받침이 있으면 이에요) */
-const yeyo = (word: string) => {
-  const c = word.charCodeAt(word.length - 1) - 0xac00;
-  return `${word}${c >= 0 && c < 11172 && c % 28 !== 0 ? "이에요" : "예요"}`;
-};
+type Result = { coat: string; outcome: Outcome; from: number; to: number };
 
-type Result = { coat: string; success: boolean; from: number; to: number };
+/** 결과 글자색: 성공 초록, 유지 회색, 하락·초기화 빨강 */
+const OUTCOME_INK: Record<Outcome, string> = { success: "var(--work-ink)", keep: "var(--ink-2)", drop: "var(--block-ink)", reset: "var(--block-ink)" };
 
 export function EnhancePanel() {
   const churu = useApp((s) => s.churu);
@@ -75,7 +72,7 @@ export function EnhancePanel() {
     setError(null);
     const r = await enhanceCat(coat.id);
     setBusy(false);
-    if (r.ok) setResult({ coat: r.res.coat, success: r.res.success, from: r.res.from, to: r.res.to });
+    if (r.ok) setResult({ coat: r.res.coat, outcome: r.res.outcome ?? (r.res.success ? "success" : "keep"), from: r.res.from, to: r.res.to });
     else setError(r.reason);
   };
 
@@ -97,11 +94,11 @@ export function EnhancePanel() {
           {/* 장식: 얻은 것은 또렷하게, 아직인 것은 흐리게 */}
           <ul aria-label="장식" className="m-0 flex list-none flex-wrap gap-1 p-0">
             {ENHANCE_DECOR.map((d, i) => {
-              const got = i < level;
+              const got = level >= DECOR_FROM[i];
               return (
                 <li
                   key={d}
-                  title={`+${i + 1} ${DECOR_WORD[d]}`}
+                  title={`+${DECOR_FROM[i]} ${DECOR_WORD[d]}`}
                   className="flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[11px]"
                   style={{ background: got ? "color-mix(in srgb, var(--amber) 20%, transparent)" : "var(--chip)", opacity: got ? 1 : 0.45 }}
                 >
@@ -116,8 +113,9 @@ export function EnhancePanel() {
               최고 단계예요! 더 강화할 수 없어요
             </span>
           ) : step ? (
-            <span className="text-[11.5px] text-ink-2">
-              다음: +{level + 1} {enhanceTitle(level + 1)} · 성공 {step.success}% · 실패해도 단계는 그대로예요
+            <span className="flex flex-col text-[11.5px] text-ink-2">
+              <span>다음: +{level + 1} {enhanceTitle(level + 1)}</span>
+              <span className="font-medium text-ink">{oddsLine(step)}</span>
             </span>
           ) : null}
           {!atMax && (
@@ -137,8 +135,8 @@ export function EnhancePanel() {
             </span>
           )}
           {/* 결과: 바로 한 줄 */}
-          <span role="status" aria-live="polite" className="text-[13px] font-semibold" style={{ color: shown?.success ? "var(--work-ink)" : "var(--ink-2)" }}>
-            {shown ? (shown.success ? `성공! 이제 +${shown.to} ${yeyo(enhanceTitle(shown.to))}` : `아쉽게 실패… +${shown.from} 그대로예요`) : ""}
+          <span role="status" aria-live="polite" className="text-[14px] font-semibold" style={{ color: shown ? OUTCOME_INK[shown.outcome] : undefined }}>
+            {shown ? outcomeLine(shown.outcome, shown.to) : ""}
           </span>
           {error && (
             <span className="text-[12px]" style={{ color: "var(--block-ink)" }}>
