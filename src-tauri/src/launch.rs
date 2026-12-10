@@ -502,14 +502,23 @@ fn antigravity(c: &Ctx) -> Result<Launch, String> {
         acp: Some(crate::structured::AcpSetup {
             cwd: c.cwd.into(),
             system: c.system.into(),
-            bridge: (exe, vec!["--mcp-bridge".into(), c.mcp_url()]),
+            bridge: (exe.clone(), vec!["--mcp-bridge".into(), c.mcp_url()]),
             // a Claude name left over from a preset would make Antigravity refuse the session's model
             model: if is_claude_model(c.model) { String::new() } else { c.model.into() },
             resume: c.resume.clone(),
             chrome: c.chrome,
+            engines: acp_engines(c, &engines_for(c), &exe),
+            effort: c.effort.into(),
         }),
         fallback_models: vec![],
     })
+}
+
+/// The design engines an Antigravity session gets. Antigravity takes stdio MCP servers only, so each
+/// engine is Prism's own executable in `--mcp-bridge <engine url>` mode: the same Prism endpoint
+/// (and the same folder limits) that Claude's and Codex's engine servers use.
+fn acp_engines(c: &Ctx, engines: &[(&str, PathBuf)], exe: &str) -> Vec<(String, String, Vec<String>)> {
+    engines.iter().map(|(name, _cli)| (name.to_string(), exe.to_string(), vec!["--mcp-bridge".into(), engine_url(c, name)])).collect()
 }
 
 /// Trust is passed per launch (`-c projects."…".trust_level`), nothing to write.
@@ -1157,5 +1166,42 @@ mod model_tests {
         assert_eq!(advisor_model("claude", "lead", "sonnet", "opus"), None, "the 총괄 itself");
         assert_eq!(advisor_model("claude", "mgr", "sonnet", "opus"), None, "a 팀장 itself");
         assert_eq!(advisor_model("claude", "deck", "sonnet", "opus"), None, "the PPTX AI");
+    }
+}
+
+#[cfg(test)]
+mod antigravity_tests {
+    use super::*;
+
+    fn ctx<'a>(dir: &'a Path, design: bool, effort: &'a str) -> Ctx<'a> {
+        Ctx {
+            kind: "antigravity", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
+            model: "", effort, permission_mode: "default", system: "", prompt: None, session_id: "s", resume: None,
+            cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: design, advisor: "", chrome: false,
+        }
+    }
+
+    #[test]
+    fn design_engines_become_stdio_bridges_to_the_same_endpoint_as_claude() {
+        let dir = std::env::temp_dir();
+        let c = ctx(&dir, true, "");
+        let got = acp_engines(&c, &[("figcraft", PathBuf::from("/opt/figcraft-cli"))], "/bin/prism");
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, "figcraft");
+        assert_eq!(got[0].1, "/bin/prism");
+        assert_eq!(got[0].2[0], "--mcp-bridge");
+        assert_eq!(got[0].2[1], "http://127.0.0.1:1/engine/figcraft/p1/a1?t=t&r=/work/wt&w=/work/wt");
+        assert!(acp_engines(&c, &[], "/bin/prism").is_empty(), "no engine installed: none");
+    }
+
+    #[test]
+    fn effort_and_engines_are_only_set_when_asked() {
+        let dir = std::env::temp_dir();
+        let off = antigravity(&ctx(&dir, false, "")).unwrap().acp.unwrap();
+        assert!(off.engines.is_empty(), "not design work: no engines");
+        assert!(off.effort.is_empty(), "no effort set: the session keeps its default");
+        let on = antigravity(&ctx(&dir, false, "high")).unwrap().acp.unwrap();
+        assert_eq!(on.effort, "high");
+        assert_eq!(on.mcp_servers().as_array().map(Vec::len), Some(1), "only Prism's bridge, as before");
     }
 }
