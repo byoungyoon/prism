@@ -46,6 +46,10 @@ pub struct TeamConfig {
     /// advice model must be stronger than the worker's own (see `launch::advisor_model`). Off: none.
     #[serde(default = "yes")]
     pub advisor: bool,
+    /// Members may open and drive Chrome (Claude: `--chrome`; Codex and Antigravity: the
+    /// chrome-devtools MCP server for that run only). Off by default; old team files read as off.
+    #[serde(default)]
+    pub chrome: bool,
 }
 
 fn yes() -> bool {
@@ -67,6 +71,7 @@ impl Default for TeamConfig {
             safe: true,
             auto_merge: true,
             advisor: true,
+            chrome: false,
         }
     }
 }
@@ -2047,6 +2052,33 @@ mod create_tests {
         eprintln!("BEFORE make {:.0} ms, screen stalled {:.0} ms", avg(&before, 0), avg(&before, 1));
         eprintln!("AFTER  make {:.0} ms, screen stalled {:.1} ms", avg(&after, 0), avg(&after, 1));
         let _ = std::fs::remove_dir_all(&root);
+    }
+}
+
+#[cfg(test)]
+mod chrome_setting_tests {
+    use super::*;
+
+    #[test]
+    fn chrome_is_off_by_default() {
+        assert!(!TeamConfig::default().chrome);
+    }
+
+    #[test]
+    fn a_team_file_from_before_chrome_reads_as_off() {
+        let mut v = serde_json::to_value(TeamConfig::default()).unwrap();
+        v.as_object_mut().unwrap().remove("chrome");
+        let old: TeamConfig = serde_json::from_value(v).expect("an old team file still reads");
+        assert!(!old.chrome);
+    }
+
+    #[test]
+    fn chrome_setting_round_trips_through_the_team_file() {
+        let mut t = TeamConfig::default();
+        t.chrome = true;
+        let back: TeamConfig = serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+        assert!(back.chrome);
+        assert!(serde_json::to_value(&back).unwrap()["chrome"] == true);
     }
 }
 

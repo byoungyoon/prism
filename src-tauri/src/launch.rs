@@ -40,6 +40,18 @@ pub struct Ctx<'a> {
     /// Claude 작업자 only: the stronger model that advises it when stuck ("" = none). Set by
     /// `advisor_model`; passed to the CLI only when it supports the option (see `advisor_supported`).
     pub advisor: &'a str,
+    /// the team lets members drive Chrome (see `chrome_mcp`; Claude gets `--chrome` instead)
+    pub chrome: bool,
+}
+
+/// The MCP server that gives Codex and Antigravity members Chrome: Google's chrome-devtools-mcp,
+/// pinned to a version. It is added to one run's config only (never to the user's ~/.codex or ~/.gemini).
+pub const CHROME_MCP_NAME: &str = "chrome-devtools";
+const CHROME_MCP_ARGS: &[&str] = &["-y", "chrome-devtools-mcp@1.16.0"];
+
+/// The stdio command and args that start the chrome-devtools MCP server.
+pub fn chrome_mcp() -> (String, Vec<String>) {
+    ("npx".into(), CHROME_MCP_ARGS.iter().map(|s| s.to_string()).collect())
 }
 
 pub struct Launch {
@@ -248,6 +260,8 @@ fn claude(c: &Ctx) -> Result<Launch, String> {
         "--permission-prompt-tool".into(), "mcp__prism__approve".into(),
         "--permission-mode".into(), c.permission_mode.into(),
     ]);
+    // Claude in Chrome: a flag only when the team has it on (off = no argument, as before)
+    args.extend(chrome_args_claude(c.chrome));
     let mut env: Vec<(String, String)> = c.home.clone().map(|h| ("CLAUDE_CONFIG_DIR".to_string(), h)).into_iter().collect();
     env.push(("MCP_TOOL_TIMEOUT".into(), "600000".into())); // approvals wait for a person
     env.extend(claude_model_env(c.model));
@@ -296,6 +310,12 @@ fn version_supports_advisor(version_out: &str) -> bool {
         (Some(Ok(a)), Some(Ok(b)), Some(Ok(c))) => (a, b, c) >= ADVISOR_MIN_VERSION,
         _ => false,
     }
+}
+
+/// Claude's argv for Chrome: `--chrome` when the team has it on, nothing otherwise (so an off team
+/// starts exactly as before).
+fn chrome_args_claude(on: bool) -> Vec<String> {
+    if on { vec!["--chrome".into()] } else { vec![] }
 }
 
 /// The argv pair that sets a member's advisor: none when the CLI lacks the option or there is no advisor.
@@ -359,6 +379,20 @@ fn codex_engine_config(c: &Ctx, name: &str) -> Vec<String> {
     vec!["-c".into(), format!("mcp_servers.{name}.url={}", serde_json::to_string(&engine_url(c, name)).unwrap_or_default())]
 }
 
+/// Codex `-c` overrides that add the chrome-devtools MCP server for this run (empty when chrome is off).
+fn codex_chrome_config(c: &Ctx) -> Vec<String> {
+    if !c.chrome {
+        return vec![];
+    }
+    let (command, args) = chrome_mcp();
+    let toml_str = |v: &str| serde_json::to_string(v).unwrap_or_default(); // JSON string == TOML basic string
+    let args: Vec<String> = args.iter().map(|a| toml_str(a)).collect();
+    vec![
+        "-c".into(), format!("mcp_servers.{CHROME_MCP_NAME}.command={}", toml_str(&command)),
+        "-c".into(), format!("mcp_servers.{CHROME_MCP_NAME}.args=[{}]", args.join(",")),
+    ]
+}
+
 /// The account's CODEX_HOME (default ~/.codex).
 pub fn codex_account_home(home: Option<&str>) -> PathBuf {
     home.map(PathBuf::from)
@@ -409,6 +443,7 @@ fn codex(c: &Ctx) -> Result<Launch, String> {
     for (name, _cli) in engines_for(c) {
         shared.extend(codex_engine_config(c, name));
     }
+    shared.extend(codex_chrome_config(c));
     if !c.model.is_empty() {
         shared.extend(["-m".into(), c.model.into()]);
     }
@@ -471,6 +506,7 @@ fn antigravity(c: &Ctx) -> Result<Launch, String> {
             // a Claude name left over from a preset would make Antigravity refuse the session's model
             model: if is_claude_model(c.model) { String::new() } else { c.model.into() },
             resume: c.resume.clone(),
+            chrome: c.chrome,
         }),
         fallback_models: vec![],
     })
@@ -589,7 +625,7 @@ mod figcraft_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
+            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "", chrome: false,
         }
     }
 
@@ -650,7 +686,7 @@ mod deckcraft_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
+            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "", chrome: false,
         }
     }
 
@@ -735,7 +771,7 @@ mod read_root_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: extra.iter().map(|s| s.to_string()).collect(), attach_dir: None, home: None, design_tools: false, advisor: "",
+            resume: None, cwd, extra_read_roots: extra.iter().map(|s| s.to_string()).collect(), attach_dir: None, home: None, design_tools: false, advisor: "", chrome: false,
         }
     }
 
@@ -937,11 +973,64 @@ mod budget_tests {
         let mut c = Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir: &dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s", resume: None,
-            cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
+            cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "", chrome: false,
         };
         assert!(engines_for(&c).is_empty(), "normal work gets no design engines");
         c.design_tools = true;
         assert_eq!(engines_for(&c).len(), installed_engines().len());
+    }
+}
+
+#[cfg(test)]
+mod chrome_tests {
+    use super::*;
+
+    fn ctx<'a>(dir: &'a Path, chrome: bool) -> Ctx<'a> {
+        Ctx {
+            kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
+            model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
+            resume: None, cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "", chrome,
+        }
+    }
+
+    /// A fresh folder for one test's config files.
+    fn scratch(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("prism-chrome-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn claude_gets_chrome_flag_only_when_on() {
+        let dir = scratch("claude");
+        let off = build(&ctx(&dir, false)).unwrap();
+        assert!(!off.args.iter().any(|a| a == "--chrome" || a == "--no-chrome"), "off = the argv as before");
+        let on = build(&ctx(&dir, true)).unwrap();
+        assert_eq!(on.args.iter().filter(|a| *a == "--chrome").count(), 1);
+        // the Claude MCP config gets no chrome server: the flag is what turns Chrome on for Claude
+        let mcp = std::fs::read_to_string(dir.join("a1.mcp.json")).unwrap();
+        assert!(!mcp.contains("chrome"), "{mcp}");
+    }
+
+    #[test]
+    fn codex_gets_the_chrome_devtools_server_only_when_on() {
+        let dir = scratch("codex");
+        assert!(codex_chrome_config(&ctx(&dir, false)).is_empty(), "off adds nothing");
+        let on = codex_chrome_config(&ctx(&dir, true));
+        assert_eq!(on, vec![
+            "-c".to_string(),
+            "mcp_servers.chrome-devtools.command=\"npx\"".to_string(),
+            "-c".to_string(),
+            "mcp_servers.chrome-devtools.args=[\"-y\",\"chrome-devtools-mcp@1.16.0\"]".to_string(),
+        ]);
+    }
+
+    #[test]
+    fn chrome_helpers_name_one_server_and_claude_gets_a_flag_instead() {
+        assert_eq!(chrome_mcp().0, "npx");
+        assert_eq!(CHROME_MCP_NAME, "chrome-devtools");
+        assert_eq!(chrome_args_claude(false), Vec::<String>::new());
+        assert_eq!(chrome_args_claude(true), vec!["--chrome".to_string()]);
     }
 }
 
@@ -993,7 +1082,7 @@ mod model_tests {
                 let l = build(&Ctx {
                     kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir: &dir,
                     model, effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-                    resume: resume.clone(), cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
+                    resume: resume.clone(), cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "", chrome: false,
                 })
                 .unwrap();
                 assert_eq!(arg_after(&l.args, "--model"), Some(model), "resume={resume:?}");

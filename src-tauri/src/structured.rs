@@ -658,15 +658,27 @@ pub struct AcpSetup {
     pub model: String,
     /// load this earlier session instead of creating one
     pub resume: Option<String>,
+    /// the team lets members drive Chrome: this session also gets the chrome-devtools MCP server
+    pub chrome: bool,
 }
 
 impl AcpSetup {
+    /// The MCP servers of this session: Prism's bridge, plus chrome-devtools when Chrome is on.
+    fn mcp_servers(&self) -> Value {
+        let mut servers = vec![json!({ "name": "prism", "command": self.bridge.0, "args": self.bridge.1, "env": [] })];
+        if self.chrome {
+            let (command, args) = crate::launch::chrome_mcp();
+            servers.push(json!({ "name": crate::launch::CHROME_MCP_NAME, "command": command, "args": args, "env": [] }));
+        }
+        Value::Array(servers)
+    }
+
     /// The part of `session/new` and `session/load` that is the same for both: the system prompt
-    /// and the stdio MCP bridge. Sent once per session (not per turn).
+    /// and the stdio MCP servers. Sent once per session (not per turn).
     fn session_params(&self) -> Value {
         json!({
             "cwd": self.cwd,
-            "mcpServers": [{ "name": "prism", "command": self.bridge.0, "args": self.bridge.1, "env": [] }],
+            "mcpServers": self.mcp_servers(),
             "_meta": { "antigravity": { "systemPrompt": { "append": self.system }, "disabledTools": ["run_workflow"] } },
         })
     }
@@ -1029,7 +1041,7 @@ mod tests {
             let _ = tx.lock().unwrap().send(s);
         });
         let spawn = Spawn { program: "sh".into(), args: vec!["-c".into(), script], cwd: ".".into(), env: vec![] };
-        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: None };
+        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: None, chrome: false };
         let acp = Acp::start(spawn, setup, sink, ask).unwrap();
         acp.send("hi").unwrap();
         // keep the driver alive for the test's duration
@@ -1097,7 +1109,7 @@ mod tests {
             let _ = tx.lock().unwrap().send(s);
         });
         let spawn = Spawn { program: "sh".into(), args: vec!["-c".into(), script.into()], cwd: ".".into(), env: vec![] };
-        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: Some("gone".into()) };
+        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: Some("gone".into()), chrome: false };
         let acp = Acp::start(spawn, setup, sink, no_ask()).unwrap();
         acp.send("hi").unwrap();
         let first = next(&rx);
@@ -1105,6 +1117,34 @@ mod tests {
         assert_eq!(next(&rx), "start");
         assert_eq!(next(&rx), "end:false:");
         drop(acp);
+    }
+}
+
+#[cfg(test)]
+mod chrome_session_tests {
+    use super::*;
+
+    fn setup(chrome: bool) -> AcpSetup {
+        AcpSetup { cwd: "/w".into(), system: String::new(), bridge: ("prism".into(), vec!["--mcp-bridge".into()]), model: String::new(), resume: None, chrome }
+    }
+
+    #[test]
+    fn chrome_off_gives_the_session_only_prisms_bridge() {
+        let servers = setup(false).mcp_servers();
+        assert_eq!(servers.as_array().map(Vec::len), Some(1));
+        assert_eq!(servers[0]["name"], "prism");
+    }
+
+    #[test]
+    fn chrome_on_adds_the_chrome_devtools_server_to_the_session() {
+        let servers = setup(true).mcp_servers();
+        let list = servers.as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["name"], "prism", "Prism's bridge stays first");
+        assert_eq!(list[1]["name"], "chrome-devtools");
+        assert_eq!(list[1]["command"], "npx");
+        assert_eq!(list[1]["args"][0], "-y");
+        assert_eq!(list[1]["args"][1], "chrome-devtools-mcp@1.16.0");
     }
 }
 

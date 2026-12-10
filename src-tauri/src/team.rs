@@ -4284,6 +4284,7 @@ impl TeamManager {
             home,
             design_tools,
             advisor: advisor.as_deref().unwrap_or(""),
+            chrome: cfg.chrome,
         })?;
 
         // which model each start really asks for (restarts and resumes included), for checking later

@@ -75,6 +75,8 @@ export interface TeamConfig {
   autoMerge: boolean;
   /** a stuck 작업자 may ask a stronger Claude (the 팀장, or the 총괄 without one) for advice */
   advisor: boolean;
+  /** members may open and drive Chrome (Claude in Chrome; chrome-devtools MCP for Codex and Antigravity) */
+  chrome: boolean;
 }
 
 /** Prism Slides 첫 화면: 최근에 연 작업 폴더 */
