@@ -486,6 +486,14 @@ export function SettingsScreen() {
             </span>
           </Card>
 
+          <Card title="어드바이저 (작업자가 막히면 상위 모델에게 조언받기)" aside={<Switch on={draft.advisor} onChange={(advisor) => setDraft({ ...draft, advisor })} label="어드바이저" />}>
+            <span className="text-[12px] leading-relaxed text-ink-2">
+              {draft.advisor
+                ? "작업자가 판단이 필요하면 팀장 모델(없으면 총괄 모델)에게 바로 조언을 받아요. 작업자 모델보다 강한 모델일 때만 붙고, 지원하지 않는 Claude 버전이면 평소처럼 실행돼요."
+                : "작업자는 판단이 필요해도 조언을 받지 않고, 막히면 팀장이나 총괄에게 올려요."}
+            </span>
+          </Card>
+
           <Card title="작업 공간 분리" aside={<Switch on={draft.isolate} onChange={(isolate) => setDraft({ ...draft, isolate })} label="작업 공간 분리" />}>
             <span className="text-[12px] leading-relaxed text-ink-2">
               팀장과 작업자가 각자 따로 복사한 작업 공간에서 일하고, 끝나면 윗선이 확인해서 적용해요. 끄면 같은 폴더를 함께 써서 서로 덮어쓸 수 있어요.

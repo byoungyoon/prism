@@ -4208,6 +4208,17 @@ impl TeamManager {
             (Some(home), Some(work)) if a.role == "lead" => Some((home, work)),
             _ => None,
         };
+        // a stuck Claude 작업자 may ask an advisor: the 팀장 (the 총괄 when it has none), if stronger
+        let parent_is_mgr = a.parent_id.as_deref().and_then(|p| team.agent(p)).is_some_and(|p| p.role == "mgr");
+        let leader_model = if parent_is_mgr { cfg.managers.model.as_str() } else { cfg.lead.model.as_str() };
+        let advisor = if cfg.advisor && crate::launch::advisor_supported() {
+            crate::launch::advisor_model(&a.kind, &a.role, &a.model, leader_model)
+        } else {
+            None
+        };
+        // the guidance says the advisor is there only where it really is (a worker with one; leaders
+        // when the team has advisors on)
+        let advisor_on = if a.role == "worker" { advisor.is_some() } else { cfg.advisor && crate::launch::advisor_supported() };
         // the app-wide work mode ("default" | "pptx"): PPTX gives everyone the design tools
         let work_mode = self.app.try_state::<Projects>().map(|p| p.work_mode()).unwrap_or_else(|| "default".into());
         let system = prompts::system(&prompts::Scope {
@@ -4220,6 +4231,7 @@ impl TeamManager {
             workers_dir: reads_workers.then_some(workers_dir_s.as_str()),
             run: &team.run,
             slides: self.app.try_state::<Projects>().is_some_and(|p| p.is_slides()),
+            advisor: advisor_on,
         });
         let pid = team.project.id.clone();
         // a Claude session that never got a message has nothing saved to resume: start it fresh
@@ -4271,6 +4283,7 @@ impl TeamManager {
             attach_dir: Some(attachments_dir(&team.project.path).to_string_lossy().into_owned()),
             home,
             design_tools,
+            advisor: advisor.as_deref().unwrap_or(""),
         })?;
 
         // which model each start really asks for (restarts and resumes included), for checking later
