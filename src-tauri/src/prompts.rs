@@ -17,6 +17,8 @@ pub struct Scope<'a> {
     pub run: &'a str,
     /// Prism Slides (team mode for decks): the 총괄 splits slides among workers, each worker saves its own slides
     pub slides: bool,
+    /// the advisor is on for this member (a 작업자 that has one, or the team with it on): see `advisor_note`
+    pub advisor: bool,
 }
 
 /// Every member keeps the model the user set: it never switches up, and the sub-agents it starts
@@ -43,7 +45,19 @@ pub fn system(s: &Scope) -> String {
     if s.slides {
         out += &slides_team(s.role);
     }
+    if s.advisor {
+        out += &advisor_note(s.role);
+    }
     out
+}
+
+/// Guidance for an advisor-backed member: a 작업자 may ask its advisor, so the 팀장 and 총괄 keep trivial questions from coming up to them.
+pub fn advisor_note(role: &str) -> String {
+    match role {
+        "worker" => "\n\n[어드바이저] 판단이 애매하면 더 강한 모델의 어드바이저에게 조언을 받을 수 있다. 그러니 사소한 질문은 총괄이나 팀장에게 올리지 않고 스스로 정한다.".into(),
+        "lead" | "mgr" => "\n\n[어드바이저] 작업자는 막히면 더 강한 모델의 어드바이저에게 판단을 받을 수 있으니, 작업자의 사소한 질문은 위로 올리지 않는다.".into(),
+        _ => String::new(),
+    }
 }
 
 /// Prism Slides only: decks are made by the 총괄 with workers, each on its own slides. Workers never
@@ -279,6 +293,7 @@ mod tests {
             workers_dir: None,
             run: "r",
             slides: false,
+            advisor: false,
         };
         assert_eq!(system(&scope("deck")), lead_pptx() + MODEL_RULE);
         assert_eq!(system(&scope("lead")), lead(true, true) + MODEL_RULE);
@@ -303,6 +318,7 @@ mod tests {
             workers_dir: None,
             run: "r",
             slides: false,
+            advisor: false,
         };
         assert!(!system(&scope).contains("발표 자료 팀 방식"));
         scope.slides = true;
@@ -328,6 +344,7 @@ mod tests {
             workers_dir: None,
             run: "r",
             slides,
+            advisor: false,
         };
         let lead = system(&scope(true));
         assert!(lead.contains("[문서로 초안]"), "the 총괄 knows the document draft request");
@@ -336,5 +353,27 @@ mod tests {
         assert!(lead.contains("장별/장-NN.pptx"), "one part file per chapter");
         assert!(lead.contains("'저장할 파일'"), "the file name comes from the request");
         assert!(!system(&scope(false)).contains("[문서로 초안]"), "not in the default lead text");
+    }
+
+    #[test]
+    fn advisor_guidance_is_added_only_when_the_advisor_is_on() {
+        let scope = |role: &'static str, advisor: bool| Scope {
+            role,
+            can_use_managers: true,
+            auto_merge: true,
+            task_id: "T-1",
+            knowledge: ("", ""),
+            workspace: None,
+            workers_dir: None,
+            run: "r",
+            slides: false,
+            advisor,
+        };
+        for role in ["lead", "mgr", "worker"] {
+            assert!(!system(&scope(role, false)).contains("[어드바이저]"), "{role} off");
+            assert!(system(&scope(role, true)).contains("[어드바이저]"), "{role} on");
+        }
+        assert!(system(&scope("worker", true)).contains("사소한 질문은 총괄이나 팀장에게 올리지 않고"));
+        assert!(system(&scope("lead", true)).contains("작업자의 사소한 질문은 위로 올리지 않는다"));
     }
 }

@@ -73,6 +73,8 @@ export interface TeamConfig {
   safe: boolean;
   /** the 총괄 merges finished work into the team branch itself (asks only on a clash or failing check) */
   autoMerge: boolean;
+  /** a stuck 작업자 may ask a stronger Claude (the 팀장, or the 총괄 without one) for advice */
+  advisor: boolean;
 }
 
 /** Prism Slides 첫 화면: 최근에 연 작업 폴더 */

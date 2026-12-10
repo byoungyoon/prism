@@ -37,6 +37,9 @@ pub struct Ctx<'a> {
     pub home: Option<String>,
     /// design work: also attach figcraft and deckcraft (their tool lists are long, so others get none)
     pub design_tools: bool,
+    /// Claude 작업자 only: the stronger model that advises it when stuck ("" = none). Set by
+    /// `advisor_model`; passed to the CLI only when it supports the option (see `advisor_supported`).
+    pub advisor: &'a str,
 }
 
 pub struct Launch {
@@ -236,6 +239,7 @@ fn claude(c: &Ctx) -> Result<Launch, String> {
     if !c.effort.is_empty() {
         args.extend(["--effort".into(), c.effort.into()]);
     }
+    args.extend(advisor_args(advisor_supported(), c.advisor));
     args.extend([
         "-p".into(),
         "--input-format".into(), "stream-json".into(),
@@ -265,6 +269,43 @@ fn claude_model_env(model: &str) -> Vec<(String, String)> {
         ]);
     }
     env
+}
+
+/// The CLI option that names a Claude 작업자's advisor model. Unconfirmed: the installed Claude Code
+/// (2.1.337) has no such option in `--help`, so until T-258 confirms the name nothing is passed.
+/// The option is only added when `claude --help` lists it, so a wrong name just stays off.
+const ADVISOR_FLAG: &str = "--advisor";
+
+/// Whether the installed `claude` lists `ADVISOR_FLAG` in its help. Checked once per process.
+pub fn advisor_supported() -> bool {
+    static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *SUPPORTED.get_or_init(|| {
+        let help = std::process::Command::new("claude").arg("--help").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        help.is_ok_and(|h| help_lists_flag(&h, ADVISOR_FLAG))
+    })
+}
+
+/// Whether a `--help` text lists `flag` as an option (its first word on a line, not a prefix of another).
+fn help_lists_flag(help: &str, flag: &str) -> bool {
+    help.lines().any(|l| l.trim_start().split(|c: char| c.is_whitespace() || c == ',').next() == Some(flag))
+}
+
+/// The argv pair that sets a member's advisor: none when the CLI lacks the option or there is no advisor.
+fn advisor_args(supported: bool, model: &str) -> Vec<String> {
+    if supported && !model.is_empty() { vec![ADVISOR_FLAG.into(), model.into()] } else { vec![] }
+}
+
+/// The advisor for a member: only a Claude 작업자 gets one, and only when `leader_model` (the 팀장's,
+/// or the 총괄's without one) is a stronger Claude model than its own `worker_model`. None when it is
+/// the same or weaker, or a model we can't rank (a worker on the CLI default has nothing to compare with).
+pub fn advisor_model(kind: &str, role: &str, worker_model: &str, leader_model: &str) -> Option<String> {
+    let leader_model = leader_model.trim();
+    let for_claude_worker = kind == "claude" && role == "worker";
+    if for_claude_worker && !leader_model.is_empty() && above_model(leader_model, worker_model) {
+        Some(leader_model.to_string())
+    } else {
+        None
+    }
 }
 
 /// How strong (and costly) a Claude model is: haiku < sonnet < opus < fable. None = not a Claude
@@ -533,7 +574,7 @@ mod figcraft_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
+            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
         }
     }
 
@@ -594,7 +635,7 @@ mod deckcraft_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
+            resume: None, cwd, extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
         }
     }
 
@@ -679,7 +720,7 @@ mod read_root_tests {
         Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-            resume: None, cwd, extra_read_roots: extra.iter().map(|s| s.to_string()).collect(), attach_dir: None, home: None, design_tools: false,
+            resume: None, cwd, extra_read_roots: extra.iter().map(|s| s.to_string()).collect(), attach_dir: None, home: None, design_tools: false, advisor: "",
         }
     }
 
@@ -838,6 +879,7 @@ mod budget_tests {
                     workers_dir: matches!(role, "lead" | "mgr").then_some(workers_dir),
                     run: "ab12",
                     slides: false,
+                    advisor: false,
                 });
                 let prism = TeamManager::prism_tools(role, true).len();
                 let prism_json = serde_json::to_string(&TeamManager::prism_tools(role, true)).unwrap();
@@ -880,7 +922,7 @@ mod budget_tests {
         let mut c = Ctx {
             kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir: &dir,
             model: "", effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s", resume: None,
-            cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
+            cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
         };
         assert!(engines_for(&c).is_empty(), "normal work gets no design engines");
         c.design_tools = true;
@@ -936,7 +978,7 @@ mod model_tests {
                 let l = build(&Ctx {
                     kind: "claude", agent_id: "a1", project_id: "p1", base: "http://127.0.0.1:1", token: "t", dir: &dir,
                     model, effort: "", permission_mode: "default", system: "", prompt: None, session_id: "s",
-                    resume: resume.clone(), cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false,
+                    resume: resume.clone(), cwd: "/work/wt", extra_read_roots: vec![], attach_dir: None, home: None, design_tools: false, advisor: "",
                 })
                 .unwrap();
                 assert_eq!(arg_after(&l.args, "--model"), Some(model), "resume={resume:?}");
@@ -953,5 +995,45 @@ mod model_tests {
         let env = claude_model_env("");
         assert_eq!(env_of(&env, "CLAUDE_CODE_SUBAGENT_MODEL"), None);
         assert_eq!(env_of(&env, "CLAUDE_CODE_DISABLE_FAST_MODE"), Some("1"));
+    }
+
+    #[test]
+    fn advisor_option_is_passed_only_when_on_and_supported() {
+        assert_eq!(advisor_args(true, "opus"), vec!["--advisor".to_string(), "opus".to_string()]);
+        assert!(advisor_args(false, "opus").is_empty(), "an older CLI without the option gets none");
+        assert!(advisor_args(true, "").is_empty(), "no advisor, no option");
+    }
+
+    #[test]
+    fn help_text_must_list_the_option_itself() {
+        let help = "  --model <model>      Model\n  --advisor <model>    Advisor\n";
+        assert!(help_lists_flag(help, "--advisor"));
+        assert!(!help_lists_flag("  --advisor-mode x\n", "--advisor"), "a longer flag is not this one");
+        assert!(!help_lists_flag("  --model <model>   the advisor is elsewhere\n", "--advisor"));
+        assert!(!help_lists_flag("", "--advisor"));
+    }
+
+    #[test]
+    fn advisor_is_a_stronger_claude_model_for_a_claude_worker() {
+        // the 팀장 (or 총괄) must be stronger than the worker
+        assert_eq!(advisor_model("claude", "worker", "sonnet", "opus").as_deref(), Some("opus"));
+        assert_eq!(advisor_model("claude", "worker", "haiku", "fable").as_deref(), Some("fable"));
+        assert_eq!(advisor_model("claude", "worker", "claude-sonnet-5-5", "claude-opus-5-5").as_deref(), Some("claude-opus-5-5"));
+        // same or weaker: nothing attached
+        assert_eq!(advisor_model("claude", "worker", "opus", "opus"), None);
+        assert_eq!(advisor_model("claude", "worker", "opus", "sonnet"), None);
+        // no advisor model, or nothing to compare with (CLI default worker model)
+        assert_eq!(advisor_model("claude", "worker", "sonnet", ""), None);
+        assert_eq!(advisor_model("claude", "worker", "", "opus"), None);
+        assert_eq!(advisor_model("claude", "worker", "sonnet", "gpt-5"), None, "a model we can't rank is ignored");
+    }
+
+    #[test]
+    fn advisor_never_goes_to_other_clis_or_to_the_leads() {
+        assert_eq!(advisor_model("codex", "worker", "sonnet", "opus"), None, "a Codex worker");
+        assert_eq!(advisor_model("antigravity", "worker", "sonnet", "opus"), None, "another CLI");
+        assert_eq!(advisor_model("claude", "lead", "sonnet", "opus"), None, "the 총괄 itself");
+        assert_eq!(advisor_model("claude", "mgr", "sonnet", "opus"), None, "a 팀장 itself");
+        assert_eq!(advisor_model("claude", "deck", "sonnet", "opus"), None, "the PPTX AI");
     }
 }
