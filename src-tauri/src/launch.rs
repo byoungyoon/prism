@@ -271,23 +271,31 @@ fn claude_model_env(model: &str) -> Vec<(String, String)> {
     env
 }
 
-/// The CLI option that names a Claude 작업자's advisor model. Unconfirmed: the installed Claude Code
-/// (2.1.337) has no such option in `--help`, so until T-258 confirms the name nothing is passed.
-/// The option is only added when `claude --help` lists it, so a wrong name just stays off.
+/// The CLI option that names a Claude 작업자's advisor model. It is hidden (not in `--help`), so the
+/// check is by CLI version: `--advisor <model>` exists from Claude Code 2.1.337 on.
 const ADVISOR_FLAG: &str = "--advisor";
+/// The first Claude Code version with `ADVISOR_FLAG`.
+const ADVISOR_MIN_VERSION: (u32, u32, u32) = (2, 1, 337);
 
-/// Whether the installed `claude` lists `ADVISOR_FLAG` in its help. Checked once per process.
+/// Whether the installed `claude` is new enough for `ADVISOR_FLAG`. Checked once per process;
+/// if the version can't be read, the advisor stays off.
 pub fn advisor_supported() -> bool {
     static SUPPORTED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *SUPPORTED.get_or_init(|| {
-        let help = std::process::Command::new("claude").arg("--help").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-        help.is_ok_and(|h| help_lists_flag(&h, ADVISOR_FLAG))
+        let out = std::process::Command::new("claude").arg("--version").output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
+        out.is_ok_and(|v| version_supports_advisor(&v))
     })
 }
 
-/// Whether a `--help` text lists `flag` as an option (its first word on a line, not a prefix of another).
-fn help_lists_flag(help: &str, flag: &str) -> bool {
-    help.lines().any(|l| l.trim_start().split(|c: char| c.is_whitespace() || c == ',').next() == Some(flag))
+/// Whether a `claude --version` text ("2.1.337 (Claude Code)") is `ADVISOR_MIN_VERSION` or newer.
+/// Anything unreadable counts as too old.
+fn version_supports_advisor(version_out: &str) -> bool {
+    let Some(first) = version_out.split_whitespace().next() else { return false };
+    let mut parts = first.split('.').map(|p| p.parse::<u32>());
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(Ok(a)), Some(Ok(b)), Some(Ok(c))) => (a, b, c) >= ADVISOR_MIN_VERSION,
+        _ => false,
+    }
 }
 
 /// The argv pair that sets a member's advisor: none when the CLI lacks the option or there is no advisor.
@@ -295,17 +303,24 @@ fn advisor_args(supported: bool, model: &str) -> Vec<String> {
     if supported && !model.is_empty() { vec![ADVISOR_FLAG.into(), model.into()] } else { vec![] }
 }
 
-/// The advisor for a member: only a Claude 작업자 gets one, and only when `leader_model` (the 팀장's,
-/// or the 총괄's without one) is a stronger Claude model than its own `worker_model`. None when it is
-/// the same or weaker, or a model we can't rank (a worker on the CLI default has nothing to compare with).
+/// The advisor for a member: only a Claude 작업자 on sonnet or opus gets one (other models make the
+/// CLI stop with "does not support the advisor tool"). The advisor is `leader_model` (the 팀장's, or the
+/// 총괄's without one) and must be opus or sonnet and stronger than the worker. fable is swapped for
+/// opus, since fable as advisor needs a consent step that blocks the run. None otherwise.
 pub fn advisor_model(kind: &str, role: &str, worker_model: &str, leader_model: &str) -> Option<String> {
     let leader_model = leader_model.trim();
-    let for_claude_worker = kind == "claude" && role == "worker";
-    if for_claude_worker && !leader_model.is_empty() && above_model(leader_model, worker_model) {
-        Some(leader_model.to_string())
-    } else {
-        None
+    if kind != "claude" || role != "worker" || leader_model.is_empty() {
+        return None;
     }
+    if !matches!(claude_model_rank(worker_model), Some(2) | Some(3)) {
+        return None; // haiku, the CLI default (unknown), or another model: no advisor
+    }
+    let advisor = match claude_model_rank(leader_model) {
+        Some(4) => "opus", // fable: avoid the consent step
+        Some(2) | Some(3) => leader_model,
+        _ => return None, // haiku or a model we can't rank
+    };
+    above_model(advisor, worker_model).then(|| advisor.to_string())
 }
 
 /// How strong (and costly) a Claude model is: haiku < sonnet < opus < fable. None = not a Claude
@@ -1005,27 +1020,45 @@ mod model_tests {
     }
 
     #[test]
-    fn help_text_must_list_the_option_itself() {
-        let help = "  --model <model>      Model\n  --advisor <model>    Advisor\n";
-        assert!(help_lists_flag(help, "--advisor"));
-        assert!(!help_lists_flag("  --advisor-mode x\n", "--advisor"), "a longer flag is not this one");
-        assert!(!help_lists_flag("  --model <model>   the advisor is elsewhere\n", "--advisor"));
-        assert!(!help_lists_flag("", "--advisor"));
+    fn advisor_needs_claude_code_2_1_337_or_newer() {
+        assert!(version_supports_advisor("2.1.337 (Claude Code)\n"), "the installed minimum");
+        assert!(version_supports_advisor("2.1.338 (Claude Code)"));
+        assert!(version_supports_advisor("2.2.0 (Claude Code)"));
+        assert!(version_supports_advisor("3.0.0 (Claude Code)"));
+        assert!(!version_supports_advisor("2.1.336 (Claude Code)"), "one patch too old");
+        assert!(!version_supports_advisor("2.0.99 (Claude Code)"));
+        assert!(!version_supports_advisor(""), "version unknown: no advisor");
+        assert!(!version_supports_advisor("claude: command not found"), "unreadable: no advisor");
+        assert!(!version_supports_advisor("2.1 (Claude Code)"), "incomplete version: no advisor");
     }
 
     #[test]
     fn advisor_is_a_stronger_claude_model_for_a_claude_worker() {
-        // the 팀장 (or 총괄) must be stronger than the worker
+        // sonnet worker, the 팀장 (or 총괄) stronger
         assert_eq!(advisor_model("claude", "worker", "sonnet", "opus").as_deref(), Some("opus"));
-        assert_eq!(advisor_model("claude", "worker", "haiku", "fable").as_deref(), Some("fable"));
         assert_eq!(advisor_model("claude", "worker", "claude-sonnet-5-5", "claude-opus-5-5").as_deref(), Some("claude-opus-5-5"));
+        // fable advisor is swapped for opus (fable needs a consent step)
+        assert_eq!(advisor_model("claude", "worker", "sonnet", "fable").as_deref(), Some("opus"));
+        assert_eq!(advisor_model("claude", "worker", "sonnet", "claude-fable-5-2").as_deref(), Some("opus"));
         // same or weaker: nothing attached
         assert_eq!(advisor_model("claude", "worker", "opus", "opus"), None);
         assert_eq!(advisor_model("claude", "worker", "opus", "sonnet"), None);
+        assert_eq!(advisor_model("claude", "worker", "opus", "fable"), None, "fable becomes opus, which is not above opus");
+        assert_eq!(advisor_model("claude", "worker", "sonnet", "sonnet"), None);
         // no advisor model, or nothing to compare with (CLI default worker model)
         assert_eq!(advisor_model("claude", "worker", "sonnet", ""), None);
         assert_eq!(advisor_model("claude", "worker", "", "opus"), None);
         assert_eq!(advisor_model("claude", "worker", "sonnet", "gpt-5"), None, "a model we can't rank is ignored");
+    }
+
+    #[test]
+    fn advisor_only_for_sonnet_or_opus_workers_and_sonnet_or_opus_advisors() {
+        // haiku worker: the CLI would refuse the advisor tool, so none
+        assert_eq!(advisor_model("claude", "worker", "haiku", "opus"), None);
+        assert_eq!(advisor_model("claude", "worker", "haiku", "fable"), None);
+        assert_eq!(advisor_model("claude", "worker", "claude-haiku-5-5", "claude-opus-5-5"), None);
+        // haiku advisor is not in the allowed list
+        assert_eq!(advisor_model("claude", "worker", "sonnet", "haiku"), None);
     }
 
     #[test]
