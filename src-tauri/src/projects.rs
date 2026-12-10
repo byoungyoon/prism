@@ -42,6 +42,10 @@ pub struct TeamConfig {
     /// failing check). Off: the user presses 적용하기 on each report.
     #[serde(default = "yes")]
     pub auto_merge: bool,
+    /// A stuck 작업자 may ask a stronger Claude (the 팀장, or the 총괄 without one) for advice; the
+    /// advice model must be stronger than the worker's own (see `launch::advisor_model`). Off: none.
+    #[serde(default = "yes")]
+    pub advisor: bool,
 }
 
 fn yes() -> bool {
@@ -62,6 +66,7 @@ impl Default for TeamConfig {
             isolate: true,
             safe: true,
             auto_merge: true,
+            advisor: true,
         }
     }
 }
