@@ -223,8 +223,9 @@ pub fn handoff_start(memo: Option<&str>, tasks: &str, recent: &str) -> String {
 /// Asked of a 작업자·팀장 whose conversation grew too long mid-card: its answer becomes the note the new
 /// conversation starts with. Images stay out of it (only their file paths).
 pub fn worker_handover_request() -> String {
-    "[Prism 인수인계 요청] 대화가 길어져 이 카드를 새 대화에서 이어갈 거예요. 새 대화가 바로 이어서 할 수 있게 요약을 10~15줄로 써 주세요. \
-내용: ① 카드 목표 한 줄 ② 지금까지 바꾼 파일 경로 ③ 커밋 해시와 메시지 ④ 남은 일 ⑤ 막힌 점과 주의사항. \
+    "[Prism 인수인계 요청] 대화가 길어져 이 카드를 새 대화에서 이어갈 거예요. 새 대화가 바로 이어서 할 수 있게 요약을 20~30줄로 자세히 써 주세요. \
+내용: ① 카드 목표 한 줄 ② 지금까지 바꾼 파일 경로와 각 파일에서 바꾼 것 ③ 커밋 해시와 메시지 (커밋을 안 했으면 그 사실) \
+④ 남은 일을 순서대로 ⑤ 시도했다가 실패한 것과 실패한 이유 (다시 하지 않도록) ⑥ 막힌 점과 주의사항(사용자가 정한 것 포함). \
 이미지나 화면 캡처는 내용을 옮겨 적지 말고 파일 경로만 적으세요. 도구는 쓰지 말고 요약 본문만 답하세요."
         .into()
 }
