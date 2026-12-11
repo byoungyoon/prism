@@ -4265,6 +4265,10 @@ impl TeamManager {
             _ => true,
         });
         let session_id = resume.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if resume.is_none() {
+            // a new conversation: the screens show only what comes after this mark; the saved record keeps all of it
+            self.push_entry(&pid, aid, "session", "새 대화 시작".into());
+        }
         // figcraft·deckcraft add a long tool list, so only members doing design or slide work get them:
         // a 작업자 when its card (or its folder, for a resumed card) has such work; a 팀장·총괄 when
         // any card of the team does, since they supervise all of them

@@ -61,8 +61,8 @@ function keepReadingPosition(term: Terminal, host: HTMLElement): () => void {
   const parsed = term.onWriteParsed(() => {
     if (line != null && term.buffer.active.baseY >= line) restore();
   });
-  // the reader moving by hand wins over putting them back
-  const hands = ["wheel", "pointerdown", "touchstart"] as const;
+  // the reader moving by hand (or typing, which xterm answers by going to the bottom) wins over putting them back
+  const hands = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
   for (const e of hands) host.addEventListener(e, stop, { capture: true, passive: true });
   return () => {
     stop();
@@ -101,7 +101,7 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
       cursorInactiveStyle: "none",
       disableStdin: !!preview,
       allowTransparency: true,
-      scrollback: 10_000,
+      scrollback: 5_000, // about 3–5 thousand lines kept; the oldest go first
       theme,
     });
     const fit = new FitAddon();

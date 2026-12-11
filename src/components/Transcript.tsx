@@ -1,9 +1,30 @@
 // A structured agent's conversation: what it was asked, what it said, what it did — no terminal.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { api, type TranscriptEntry } from "../lib/api";
 import { ReportFold, isReport, isReportBundle, splitReports } from "./ReportFold";
 import { Markdown } from "./Markdown";
+
+/** What the screen shows: only the current conversation (after its last "session" mark), at most 400 lines. The saved record keeps all of it. */
+function shown(list: TranscriptEntry[]): TranscriptEntry[] {
+  let from = 0;
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i].kind === "session") {
+      from = i + 1;
+      break;
+    }
+  }
+  return list.slice(Math.max(from, list.length - 400)); // a long one drawn whole gets heavy
+}
+
+// React keys by entry identity, so a row keeps its key while older rows drop off the top
+const keys = new WeakMap<TranscriptEntry, number>();
+let keySeq = 0;
+const keyOf = (e: TranscriptEntry) => {
+  let k = keys.get(e);
+  if (k == null) keys.set(e, (k = ++keySeq));
+  return k;
+};
 
 /** Loads an agent's conversation and keeps it live. */
 export function useTranscript(projectId: string | null, agentId: string) {
@@ -12,10 +33,10 @@ export function useTranscript(projectId: string | null, agentId: string) {
     if (!projectId) return;
     let alive = true;
     let off: (() => void) | undefined;
-    void api.transcript(projectId, agentId).then((list) => alive && setEntries(list.slice(-400))); // a long one drawn whole gets heavy
+    void api.transcript(projectId, agentId).then((list) => alive && setEntries(shown(list)));
     void api
       .onEntry((e) => {
-        if (e.projectId === projectId && e.agentId === agentId) setEntries((x) => [...x.slice(-399), e.entry]);
+        if (e.projectId === projectId && e.agentId === agentId) setEntries((x) => shown([...x, e.entry]));
       })
       .then((u) => (alive ? (off = u) : u()));
     return () => {
@@ -75,7 +96,20 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
   // follow new lines only while the reader is at the bottom; otherwise offer a way back down
   const pinned = useRef(true);
   const lastTop = useRef(0);
+  // while the reader is up: the row at the top edge and how far it sits below that edge, so the view can
+  // stay on the same text when rows above it come or go (the 400-line cap drops the oldest)
+  const anchor = useRef<{ key: number; gap: number } | null>(null);
   const [away, setAway] = useState(false);
+  const topRow = () => {
+    const el = box.current;
+    const inner = content.current;
+    if (!el || !inner) return null;
+    for (const row of Array.from(inner.children) as HTMLElement[]) {
+      if (!row.dataset.row) continue;
+      if (row.offsetTop + row.offsetHeight > el.scrollTop) return { key: Number(row.dataset.row), gap: row.offsetTop - el.scrollTop };
+    }
+    return null;
+  };
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
@@ -85,32 +119,55 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
     if (gap < 48) pinned.current = true;
     else if (el.scrollTop < lastTop.current) pinned.current = false;
     lastTop.current = el.scrollTop;
+    if (!pinned.current) anchor.current = topRow();
     setAway(!pinned.current);
   };
+  // after every change of the rows: keep the reader on the same row (not pinned), the offsets are layout
+  // values, so animations in flight don't shift them
+  useLayoutEffect(() => {
+    const el = box.current;
+    const inner = content.current;
+    if (!el || !inner) return;
+    if (pinned.current) {
+      anchor.current = null;
+      return;
+    }
+    const a = anchor.current;
+    const row = a && inner.querySelector<HTMLElement>(`[data-row="${a.key}"]`);
+    if (a && row) {
+      el.scrollTop = row.offsetTop - a.gap;
+      lastTop.current = el.scrollTop;
+    }
+    anchor.current = topRow();
+  }, [entries]);
   useEffect(() => {
     const el = box.current;
     const inner = content.current;
     if (!el || !inner) return;
-    // any height change (new line, a long last line, the working dots, a box resize) re-pins while following
-    const stick = () => {
+    // any height change (new line, a long last line, the working dots, a box resize) re-pins while following;
+    // a smooth glide to the new bottom, so a fast stream reads as a slide, not a jump
+    const stick = (smooth: boolean) => {
       if (!pinned.current) return;
-      el.scrollTop = el.scrollHeight;
-      lastTop.current = el.scrollTop;
+      if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      else {
+        el.scrollTop = el.scrollHeight;
+        lastTop.current = el.scrollTop;
+      }
     };
-    const ro = new ResizeObserver(stick);
+    const ro = new ResizeObserver(() => stick(true));
     ro.observe(inner);
     ro.observe(el);
-    stick();
+    stick(false);
     return () => ro.disconnect();
   }, []);
   return (
     <div className="relative flex min-h-0 flex-auto flex-col">
     <div ref={box} onScroll={onScroll} className="flex min-h-0 flex-auto flex-col overflow-y-auto p-4">
-     <div ref={content} className="flex min-h-full flex-col gap-2">
+     <div ref={content} className="relative flex min-h-full flex-col gap-2">
       {entries.length === 0 && <span className="m-auto text-[13px] text-ink-2">아직 주고받은 내용이 없어요.</span>}
       <AnimatePresence initial={false}>
         {entries.map((e, i) => (
-          <motion.div key={`${e.at}-${i}`} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex flex-col">
+          <motion.div key={keyOf(e)} data-row={keyOf(e)} layout initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex flex-col">
             <Row e={e} />
             {i > 0 && e.at - entries[i - 1].at > 5 * 60_000 && <span className="self-center text-[10.5px] text-ink-2">{clock(e.at)}</span>}
           </motion.div>
