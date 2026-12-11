@@ -10,8 +10,19 @@ import { doneLine, features, stateOf } from "./featureBoard.ts";
 export type Status = "run" | "need" | "done";
 export const STATUS_WORD: Record<Status, string> = { run: "진행 중", need: "확인 필요", done: "적용됨" };
 
+/** 내가 해 줄 일 하나: 답하기 · 적용하기 · 결과 보기 */
+export type Waiting = {
+  kind: "answer" | "apply" | "result";
+  /** 버튼을 누르면 가는 카드 */
+  task: Task;
+  /** 무엇을 하면 되는지 한 줄 */
+  line: string;
+};
+
 export type Request = {
   key: string;
+  /** 일의 짧은 이름: 첫 카드 제목 (카드가 없으면 내가 한 말) */
+  title: string;
   /** 내가 한 말 (옛 일은 첫 카드 제목) */
   said: string;
   /** 시킨 때 */
@@ -25,7 +36,14 @@ export type Request = {
   old: boolean;
   /** 막힌(또는 실패한) 카드가 있으면 그 카드와 이유·할 수 있는 행동. 없으면 null */
   block: Block | null;
+  /** 내가 해 줄 일이 있으면 (나를 기다려요 묶음). 없으면 null */
+  waiting: Waiting | null;
+  /** 마지막으로 소식이 온 때 (카드 변화·팀원 알림 중 가장 새것) */
+  lastAt: number;
 };
+
+/** 이 시간 동안 소식이 없는 진행 중인 일은 '멈춘 것 같아요'로 따로 보인다 */
+export const STALE_MS = 20 * 60_000;
 
 /** 막힌 카드 하나: 왜 막혔는지 한 줄과, 사용자가 할 수 있는 행동을 정하는 데 쓴다 */
 export type Block = {
@@ -50,14 +68,7 @@ export function statusOf(cards: Task[], agents: Who[]): Status {
   return "done";
 }
 
-/** 보고 글에서 뽑은 한 줄들을 겹치지 않게 이어 한 덩어리로 */
-function joinLines(lines: string[]): string | null {
-  const seen = new Set<string>();
-  const out = lines.map((l) => l.trim()).filter((l) => l && !seen.has(l) && (seen.add(l), true));
-  return out.length ? out.join(" · ") : null;
-}
-
-/** 요청의 최종 요약: 채팅에 올라온 보고(카드마다 가장 새것), 보고 글이 없는 끝난 카드는 그 카드의 보고 */
+/** 요청의 최종 요약 한 문장: 채팅에 올라온 보고와 보고 글 없는 끝난 카드 중 가장 새것 (여러 조각을 이어 붙이지 않는다) */
 export function summaryOf(cards: Task[], chat: ChatMsg[]): string | null {
   const ids = new Set(cards.map((t) => t.id));
   const newest = new Map<string, ChatMsg>();
@@ -65,10 +76,28 @@ export function summaryOf(cards: Task[], chat: ChatMsg[]): string | null {
     if (m.kind !== "report") continue;
     for (const id of m.batch?.length ? m.batch : m.taskIds) if (ids.has(id)) newest.set(id, m);
   }
-  const msgs = [...new Set(newest.values())].sort((a, b) => a.id - b.id);
-  const lines = msgs.map((m) => doneLine({ title: "", summary: m.text }));
-  for (const t of cards) if (!newest.has(t.id) && t.stage === "done" && t.summary) lines.push(doneLine(t));
-  return joinLines(lines);
+  const msgs = [...new Set(newest.values())];
+  const cand: { at: number; text: string }[] = msgs.map((m) => ({ at: m.at, text: doneLine({ title: "", summary: m.text }) }));
+  for (const t of cards) if (!newest.has(t.id) && t.stage === "done" && t.summary) cand.push({ at: t.updatedAt, text: doneLine(t) });
+  cand.sort((a, b) => b.at - a.at);
+  return cand.find((c) => c.text.trim())?.text.trim() ?? null;
+}
+
+/** 카드들에서 마지막으로 소식이 온 때 */
+const lastOf = (cards: Task[], at: number) => Math.max(at, ...cards.map((t) => Math.max(t.updatedAt, t.progress?.at ?? 0)));
+
+/** 나를 기다리는 일: 답해야 하는 질문 > 적용할 결과 > 실패한 결과. 없으면 null */
+export function waitingOf(cards: Task[], block: Block | null): Waiting | null {
+  if (block?.ask) return { kind: "answer", task: block.task, line: block.reason ? `답해 주세요: ${block.reason}` : "총괄이 물어보는 게 있어요. 답해 주세요" };
+  const review = cards.filter((t) => t.stage === "review").sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  if (review) return { kind: "apply", task: review, line: "결과를 보고 적용할지 정해 주세요" };
+  if (block?.task.stage === "failed") return { kind: "result", task: block.task, line: "실패했어요. 결과를 보고 다시 시킬지 정해 주세요" };
+  return null;
+}
+
+/** 진행 중인데 STALE_MS 동안 소식이 없는 일 */
+export function isStale(r: Request, now = Date.now()): boolean {
+  return r.status === "run" && !r.waiting && r.cards.length > 0 && now - r.lastAt > STALE_MS;
 }
 
 /** 팀장이 작업자에게 나눠 준 카드면 팀장 자기 카드 */
@@ -114,7 +143,20 @@ export function requests(chat: ChatMsg[], tasks: Task[], agents: Who[]): Request
 
   const make = (key: string, said: string, at: number, list: Task[], old: boolean): Request => {
     const cards = [...list].sort((a, b) => a.createdAt - b.createdAt);
-    return { key, said, at, cards, status: statusOf(cards, agents), summary: summaryOf(cards, chat), old, block: blockOf(cards, chat, agents) };
+    const block = blockOf(cards, chat, agents);
+    return {
+      key,
+      title: cards[0]?.title ?? said,
+      said,
+      at,
+      cards,
+      status: statusOf(cards, agents),
+      summary: summaryOf(cards, chat),
+      old,
+      block,
+      waiting: waitingOf(cards, block),
+      lastAt: lastOf(cards, at),
+    };
   };
   const out: Request[] = [];
   for (const m of chat) {
@@ -124,7 +166,7 @@ export function requests(chat: ChatMsg[], tasks: Task[], agents: Who[]): Request
   // 방금 시킨 말: 아직 카드는 없지만 총괄이 붙잡고 있으면 진행 중으로 먼저 보인다
   const last = [...chat].reverse().find((m) => m.kind === "me");
   if (last && !cardsBy.has(last.id) && agents.some((a) => a.role === "lead" && a.status === "work")) {
-    out.push({ ...make(`r:${last.id}`, last.text, last.at, [], false), status: "run", block: null });
+    out.push({ ...make(`r:${last.id}`, last.text, last.at, [], false), status: "run", block: null, waiting: null });
   }
   for (const f of features(rest, (t) => climb(t, true))) {
     out.push(make(`f:${f.key}`, f.title, Math.min(...f.cards.map((t) => t.createdAt)), f.cards, true));
@@ -148,13 +190,26 @@ export function blockOf(cards: Task[], chat: ChatMsg[], agents: Who[]): Block | 
   return { task: t, reason, ask: !!ask, stuckId: stuck };
 }
 
-/** 진행 중(막힘·확인 필요 포함)과 적용됨으로 나눈다. 진행 중은 확인 필요가 맨 위, 둘 다 최신이 위 */
-export function split(list: Request[]): { live: Request[]; done: Request[] } {
-  const live = list.filter((r) => r.status !== "done");
-  const done = list.filter((r) => r.status === "done");
+/** 나를 기다려요 / 진행 중 / 끝남으로 나눈다. 진행 중은 막힌(멈춘) 일이 맨 위, 셋 다 최신이 위 */
+export function split(list: Request[]): { waiting: Request[]; live: Request[]; done: Request[] } {
+  const waiting = list.filter((r) => r.waiting).sort((a, b) => b.at - a.at);
+  const live = list.filter((r) => !r.waiting && r.status !== "done");
+  const done = list.filter((r) => !r.waiting && r.status === "done");
   live.sort((a, b) => (a.status === "need" ? 0 : 1) - (b.status === "need" ? 0 : 1) || b.at - a.at);
   done.sort((a, b) => b.at - a.at);
-  return { live, done };
+  return { waiting, live, done };
+}
+
+/** 실제 날짜: "오늘 17:29" · "어제 09:10" · "12/9" (다른 해면 "2025/12/9") */
+export function whenLabel(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  const y = new Date(now);
+  y.setDate(y.getDate() - 1);
+  if (dayKey(ms) === dayKey(now)) return `오늘 ${hm}`;
+  if (dayKey(ms) === dayKey(y.getTime())) return `어제 ${hm}`;
+  const md = `${d.getMonth() + 1}/${d.getDate()}`;
+  return d.getFullYear() === new Date(now).getFullYear() ? md : `${d.getFullYear()}/${md}`;
 }
 
 // ── 날짜 구분선 ─────────────────────────────────────────
