@@ -494,6 +494,14 @@ export function SettingsScreen() {
             </span>
           </Card>
 
+          <Card title="크롬 쓰기 (팀원이 크롬을 열고 조작해요)" aside={<Switch on={draft.chrome} onChange={(chrome) => setDraft({ ...draft, chrome })} label="크롬 쓰기" />}>
+            <span className="text-[12px] leading-relaxed text-ink-2">
+              {draft.chrome
+                ? "팀원이 웹을 열어 확인하거나 화면을 테스트하고 조사할 수 있어요. Claude는 Claude in Chrome 확장을 쓰고(크롬에 확장이 연결돼 있어야 해요), Codex와 Antigravity는 chrome-devtools 도구를 써요. 크롬 조작은 자동 허락 대상이 아니에요."
+                : "팀원은 크롬을 쓰지 않아요."}
+            </span>
+          </Card>
+
           <Card title="작업 공간 분리" aside={<Switch on={draft.isolate} onChange={(isolate) => setDraft({ ...draft, isolate })} label="작업 공간 분리" />}>
             <span className="text-[12px] leading-relaxed text-ink-2">
               팀장과 작업자가 각자 따로 복사한 작업 공간에서 일하고, 끝나면 윗선이 확인해서 적용해요. 끄면 같은 폴더를 함께 써서 서로 덮어쓸 수 있어요.

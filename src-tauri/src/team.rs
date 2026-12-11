@@ -4284,6 +4284,7 @@ impl TeamManager {
             home,
             design_tools,
             advisor: advisor.as_deref().unwrap_or(""),
+            chrome: cfg.chrome,
         })?;
 
         // which model each start really asks for (restarts and resumes included), for checking later
@@ -4351,7 +4352,9 @@ impl TeamManager {
             _ => crate::structured::Claude::start(spawn, sink)?,
         };
         if let Some(first) = &launch.first_message {
-            driver.send(first)?;
+            // photos the opening message names go in as images (see `structured::attached_images`)
+            let images = crate::structured::attached_images(first, &attachments_dir(&team.project.path).to_string_lossy());
+            driver.send(first, &images)?;
         }
         self.drivers.lock().unwrap().insert(format!("{pid}/{aid}"), driver);
         let briefed = launch.first_message.is_some();
@@ -4409,7 +4412,8 @@ impl TeamManager {
         let pid = team.project.id.clone();
         let driver = self.drivers.lock().unwrap().get(&format!("{pid}/{aid}")).cloned();
         if let Some(d) = driver {
-            if d.send(&text).is_ok() {
+            let images = crate::structured::attached_images(&text, &attachments_dir(&team.project.path).to_string_lossy());
+            if d.send(&text, &images).is_ok() {
                 team.set_status(aid, "work");
                 self.push_entry(&pid, aid, "in", text);
                 return true;

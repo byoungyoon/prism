@@ -11,6 +11,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Stdio};
 use std::sync::{Arc, Mutex, Weak};
 
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -44,9 +45,74 @@ pub enum Event {
 /// event for its own thread).
 pub type Sink = Arc<dyn Fn(Event) + Send + Sync>;
 
+/// Photos a message names (see `attached_images`), read at send time. Empty when there are none.
+pub type Images = Vec<std::path::PathBuf>;
+
+/// The image types every structured CLI here takes (Claude, Codex and Antigravity all read these).
+const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp"];
+/// The biggest photo sent inline: Claude's API refuses an image over 5 MB (the path text still says where it is).
+const MAX_INLINE_IMAGE: u64 = 5 * 1024 * 1024;
+
+/// The photos a message refers to: paths under the project's attachment folder with an image
+/// extension, in the order they appear, each once. A file name may hold spaces, so a path runs to
+/// the first image extension that ends a word and never across a line break.
+pub fn attached_images(text: &str, attach_dir: &str) -> Images {
+    let prefix = format!("{}/", attach_dir.trim_end_matches('/'));
+    let mut out: Images = vec![];
+    let mut rest = text;
+    while let Some(i) = rest.find(&prefix) {
+        let from = &rest[i..];
+        // a path stops before the next attachment's path (a file that isn't a photo, say, ends there)
+        let stop = from[prefix.len()..].find(&prefix).map_or(from.len(), |j| j + prefix.len());
+        match image_path_end(&from[..stop]) {
+            Some(end) => {
+                let p = std::path::PathBuf::from(&from[..end]);
+                let small = std::fs::metadata(&p).is_ok_and(|m| m.is_file() && m.len() <= MAX_INLINE_IMAGE);
+                if small && !out.contains(&p) {
+                    out.push(p);
+                }
+                rest = &from[end..];
+            }
+            None => rest = &from[prefix.len()..],
+        }
+    }
+    out
+}
+
+/// Where a path that starts `s` ends: just after the first `.ext` (an image extension) that ends a word.
+fn image_path_end(s: &str) -> Option<usize> {
+    for (k, c) in s.char_indices() {
+        if c == '\n' {
+            return None;
+        }
+        if c != '.' {
+            continue;
+        }
+        let word: String = s[k + 1..].chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if IMAGE_EXTS.contains(&word.to_ascii_lowercase().as_str()) {
+            return Some(k + 1 + word.len());
+        }
+    }
+    None
+}
+
+/// The MIME type and base64 bytes of a photo file, when it is an image type we send inline.
+fn inline_image(path: &std::path::Path) -> Option<(&'static str, String)> {
+    let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => return None,
+    };
+    let bytes = std::fs::read(path).ok()?;
+    Some((mime, base64::engine::general_purpose::STANDARD.encode(bytes)))
+}
+
 pub trait Driver: Send + Sync {
-    /// Send the user's (or a manager's) message as the next turn.
-    fn send(&self, text: &str) -> Result<(), String>;
+    /// Send the user's (or a manager's) message as the next turn, with the photos it refers to.
+    fn send(&self, text: &str, images: &[std::path::PathBuf]) -> Result<(), String>;
     fn kill(&self);
     /// Ask the agent to stop the turn it's on (best effort; `kill` follows when it doesn't).
     fn cancel(&self) {}
@@ -371,11 +437,27 @@ fn claude_tokens(v: &Value, model: &str, seen: &mut std::collections::HashMap<St
     }
 }
 
+/// Claude's user message content: the plain text when there is no photo (as before), else the text
+/// and one `image` block per photo it could read.
+fn claude_content(text: &str, images: &[std::path::PathBuf]) -> Value {
+    let blocks: Vec<Value> = images
+        .iter()
+        .filter_map(|p| inline_image(p))
+        .map(|(mime, data)| json!({ "type": "image", "source": { "type": "base64", "media_type": mime, "data": data } }))
+        .collect();
+    if blocks.is_empty() {
+        return json!(text);
+    }
+    let mut content = vec![json!({ "type": "text", "text": text })];
+    content.extend(blocks);
+    Value::Array(content)
+}
+
 impl Driver for Claude {
-    fn send(&self, text: &str) -> Result<(), String> {
+    fn send(&self, text: &str, images: &[std::path::PathBuf]) -> Result<(), String> {
         let mut g = self.stdin.lock().unwrap();
         let w = g.as_mut().ok_or("에이전트가 종료됐어요")?;
-        let msg = json!({ "type": "user", "message": { "role": "user", "content": text } });
+        let msg = json!({ "type": "user", "message": { "role": "user", "content": claude_content(text, images) } });
         writeln!(w, "{msg}").map_err(|e| e.to_string())?;
         w.flush().map_err(|e| e.to_string())?;
         self.busy.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -398,18 +480,40 @@ impl Driver for Claude {
 
 // ── Codex (exec --json, one process per turn) ─────────
 
+/// One message waiting for, or running as, a Codex turn: its text and the photos it refers to.
+#[derive(Clone)]
+struct Turn {
+    text: String,
+    images: Images,
+}
+
+/// The argv of one `codex exec` turn. `head` is `exec` (+ its options) for a new conversation, or
+/// `exec resume` (+ options) with `thread` for a saved one. Each photo goes in with `-i`, then `--`
+/// so the prompt is never read as a photo name. No photos = the argv as it was before.
+fn codex_turn_argv(mut head: Vec<String>, thread: Option<String>, turn: &Turn) -> Vec<String> {
+    for img in &turn.images {
+        head.extend(["-i".into(), img.to_string_lossy().into_owned()]);
+    }
+    if !turn.images.is_empty() {
+        head.push("--".into());
+    }
+    head.extend(thread);
+    head.push(turn.text.clone());
+    head
+}
+
 pub struct Codex {
     program: String,
     first_args: Mutex<Vec<String>>,
     resume_args: Mutex<Vec<String>>,
     /// models to try when the plan doesn't allow the chosen one
     fallbacks: Mutex<std::collections::VecDeque<String>>,
-    current: Mutex<Option<String>>,
+    current: Mutex<Option<Turn>>,
     cwd: String,
     env: Vec<(String, String)>,
     sink: Sink,
     thread: Mutex<Option<String>>,
-    queue: Mutex<std::collections::VecDeque<String>>,
+    queue: Mutex<std::collections::VecDeque<Turn>>,
     running: Mutex<Option<Child>>,
     killed: std::sync::atomic::AtomicBool,
     /// what a brand-new conversation needs to pick up the work (the card) when the saved one is gone
@@ -448,11 +552,11 @@ impl Codex {
         if running.is_some() || self.killed.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
-        let Some(text) = self.queue.lock().unwrap().pop_front() else { return };
-        *self.current.lock().unwrap() = Some(text.clone());
+        let Some(turn) = self.queue.lock().unwrap().pop_front() else { return };
+        *self.current.lock().unwrap() = Some(turn.clone());
         let args = match self.thread.lock().unwrap().clone() {
-            Some(id) => [vec!["exec".to_string(), "resume".to_string()], self.resume_args.lock().unwrap().clone(), vec![id, text]].concat(),
-            None => [vec!["exec".to_string()], self.first_args.lock().unwrap().clone(), vec![text]].concat(),
+            Some(id) => codex_turn_argv([vec!["exec".to_string(), "resume".to_string()], self.resume_args.lock().unwrap().clone()].concat(), Some(id), &turn),
+            None => codex_turn_argv([vec!["exec".to_string()], self.first_args.lock().unwrap().clone()].concat(), None, &turn),
         };
         let spawned = spawn(&Spawn { program: self.program.clone(), args, cwd: self.cwd.clone(), env: self.env.clone() });
         let mut child = match spawned {
@@ -595,13 +699,13 @@ impl Codex {
         if self.thread.lock().unwrap().take().is_none() {
             return false;
         }
-        let Some(text) = self.current.lock().unwrap().clone() else { return true };
+        let Some(turn) = self.current.lock().unwrap().clone() else { return true };
         let note = "(이전 대화 기록을 찾을 수 없어서 새 대화로 이어서 해요. 지금까지 한 일은 이 폴더의 파일과 git 기록에 있어요.)";
         let text = match self.fresh_context.lock().unwrap().take() {
-            Some(ctx) => format!("{ctx}\n\n{note}\n\n{text}"),
-            None => format!("{note}\n\n{text}"),
+            Some(ctx) => format!("{ctx}\n\n{note}\n\n{}", turn.text),
+            None => format!("{note}\n\n{}", turn.text),
         };
-        self.queue.lock().unwrap().push_front(text);
+        self.queue.lock().unwrap().push_front(Turn { text, images: turn.images });
         true
     }
 
@@ -628,11 +732,11 @@ impl Codex {
 pub struct CodexHandle(pub Arc<Codex>);
 
 impl Driver for CodexHandle {
-    fn send(&self, text: &str) -> Result<(), String> {
+    fn send(&self, text: &str, images: &[std::path::PathBuf]) -> Result<(), String> {
         if self.0.killed.load(std::sync::atomic::Ordering::Relaxed) {
             return Err("에이전트가 종료됐어요".into());
         }
-        self.0.queue.lock().unwrap().push_back(text.to_string());
+        self.0.queue.lock().unwrap().push_back(Turn { text: text.to_string(), images: images.to_vec() });
         self.0.pump();
         Ok(())
     }
@@ -658,15 +762,35 @@ pub struct AcpSetup {
     pub model: String,
     /// load this earlier session instead of creating one
     pub resume: Option<String>,
+    /// the team lets members drive Chrome: this session also gets the chrome-devtools MCP server
+    pub chrome: bool,
+    /// design engines (figcraft, deckcraft): stdio servers, each `(name, command, args)` — Prism's
+    /// bridge in `--mcp-bridge <engine url>` mode. Empty unless the member does design work.
+    pub engines: Vec<(String, String, Vec<String>)>,
+    /// reasoning effort for the session ("" = Antigravity's default); set only if it offers that level
+    pub effort: String,
 }
 
 impl AcpSetup {
+    /// The MCP servers of this session: Prism's bridge, the design engines, plus chrome-devtools when Chrome is on.
+    pub(crate) fn mcp_servers(&self) -> Value {
+        let mut servers = vec![json!({ "name": "prism", "command": self.bridge.0, "args": self.bridge.1, "env": [] })];
+        for (name, command, args) in &self.engines {
+            servers.push(json!({ "name": name, "command": command, "args": args, "env": [] }));
+        }
+        if self.chrome {
+            let (command, args) = crate::launch::chrome_mcp();
+            servers.push(json!({ "name": crate::launch::CHROME_MCP_NAME, "command": command, "args": args, "env": [] }));
+        }
+        Value::Array(servers)
+    }
+
     /// The part of `session/new` and `session/load` that is the same for both: the system prompt
-    /// and the stdio MCP bridge. Sent once per session (not per turn).
+    /// and the stdio MCP servers. Sent once per session (not per turn).
     fn session_params(&self) -> Value {
         json!({
             "cwd": self.cwd,
-            "mcpServers": [{ "name": "prism", "command": self.bridge.0, "args": self.bridge.1, "env": [] }],
+            "mcpServers": self.mcp_servers(),
             "_meta": { "antigravity": { "systemPrompt": { "append": self.system }, "disabledTools": ["run_workflow"] } },
         })
     }
@@ -682,9 +806,36 @@ pub struct Acp {
     busy: std::sync::atomic::AtomicBool,
     /// id of the `session/prompt` request in flight: its answer (result *or* error) ends the turn
     prompt: Mutex<Option<u64>>,
-    queue: Mutex<std::collections::VecDeque<String>>,
+    queue: Mutex<std::collections::VecDeque<Turn>>,
     next_id: std::sync::atomic::AtomicU64,
+    /// the agent said in `initialize` that its prompts take images (`promptCapabilities.image`)
+    image_ok: std::sync::atomic::AtomicBool,
     sink: Sink,
+}
+
+/// The `session/prompt` content blocks of a turn: its text, then one `image` block per photo when
+/// the agent takes images (else the photos stay only as paths in the text).
+fn acp_prompt(turn: &Turn, image_ok: bool) -> Value {
+    let mut blocks = vec![json!({ "type": "text", "text": turn.text })];
+    if image_ok {
+        for p in &turn.images {
+            if let Some((mime, data)) = inline_image(p) {
+                blocks.push(json!({ "type": "image", "data": data, "mimeType": mime }));
+            }
+        }
+    }
+    Value::Array(blocks)
+}
+
+/// The thought levels (reasoning effort) a session offers, from its `configOptions` (`thought_level`).
+fn thought_levels(session: &Value) -> Vec<String> {
+    session
+        .get("configOptions")
+        .and_then(Value::as_array)
+        .and_then(|opts| opts.iter().find(|o| o.get("id").and_then(Value::as_str) == Some("thought_level")))
+        .and_then(|o| o.get("options").and_then(Value::as_array))
+        .map(|v| v.iter().filter_map(|x| x.get("value").and_then(Value::as_str).map(String::from)).collect())
+        .unwrap_or_default()
 }
 
 /// A JSON-RPC id as we got it: agents may use numbers or strings, and a reply must echo it as-is.
@@ -720,14 +871,15 @@ impl Acp {
         if self.busy.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return;
         }
-        let Some(text) = self.queue.lock().unwrap().pop_front() else {
+        let Some(turn) = self.queue.lock().unwrap().pop_front() else {
             self.busy.store(false, std::sync::atomic::Ordering::SeqCst);
             return;
         };
         (self.sink)(Event::TurnStart);
         // hold the slot while writing so a fast reply can't arrive before we know its id
         let mut slot = self.prompt.lock().unwrap();
-        match self.request("session/prompt", json!({ "sessionId": sid, "prompt": [{ "type": "text", "text": text }] })) {
+        let prompt = acp_prompt(&turn, self.image_ok.load(std::sync::atomic::Ordering::SeqCst));
+        match self.request("session/prompt", json!({ "sessionId": sid, "prompt": prompt })) {
             Ok(id) => *slot = Some(id),
             Err(e) => {
                 drop(slot);
@@ -750,6 +902,7 @@ impl Acp {
             prompt: Mutex::new(None),
             queue: Mutex::new(Default::default()),
             next_id: std::sync::atomic::AtomicU64::new(1),
+            image_ok: Default::default(),
             sink: sink.clone(),
         });
         let init = me.request(
@@ -819,6 +972,8 @@ impl Acp {
                             continue;
                         }
                         if id == init {
+                            let images = v.pointer("/result/agentCapabilities/promptCapabilities/image").and_then(Value::as_bool).unwrap_or(false);
+                            me.image_ok.store(images, std::sync::atomic::Ordering::SeqCst);
                             let mut params = setup.session_params();
                             let method = match &setup.resume {
                                 Some(sid) => {
@@ -837,6 +992,15 @@ impl Acp {
                                 (me.sink)(Event::Started(sid.to_string()));
                                 if !setup.model.is_empty() {
                                     set_model_id = me.request("session/set_model", json!({ "sessionId": sid, "modelId": setup.model })).ok();
+                                }
+                                // reasoning effort: only a level this session offers (a loaded session lists none: just try it)
+                                if !setup.effort.is_empty() {
+                                    let levels = thought_levels(v.get("result").unwrap_or(&Value::Null));
+                                    if levels.is_empty() || levels.contains(&setup.effort) {
+                                        let _ = me.request("session/set_config_option", json!({ "sessionId": sid, "configId": "thought_level", "value": setup.effort }));
+                                    } else {
+                                        (me.sink)(Event::Text(format!("⚠ 이 추론 강도({})는 Antigravity에 없어 기본 강도로 진행해요 (고를 수 있는 것: {})", setup.effort, levels.join(", "))));
+                                    }
                                 }
                                 me.pump();
                             }
@@ -961,11 +1125,11 @@ impl Drop for Claude {
 }
 
 impl Driver for Acp {
-    fn send(&self, text: &str) -> Result<(), String> {
+    fn send(&self, text: &str, images: &[std::path::PathBuf]) -> Result<(), String> {
         if self.stdin.lock().unwrap().is_none() {
             return Err("에이전트가 종료됐어요".into());
         }
-        self.queue.lock().unwrap().push_back(text.to_string());
+        self.queue.lock().unwrap().push_back(Turn { text: text.to_string(), images: images.to_vec() });
         self.pump();
         Ok(())
     }
@@ -1029,9 +1193,9 @@ mod tests {
             let _ = tx.lock().unwrap().send(s);
         });
         let spawn = Spawn { program: "sh".into(), args: vec!["-c".into(), script], cwd: ".".into(), env: vec![] };
-        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: None };
+        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: None, chrome: false, engines: vec![], effort: String::new() };
         let acp = Acp::start(spawn, setup, sink, ask).unwrap();
-        acp.send("hi").unwrap();
+        acp.send("hi", &[]).unwrap();
         // keep the driver alive for the test's duration
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_secs(10));
@@ -1097,14 +1261,42 @@ mod tests {
             let _ = tx.lock().unwrap().send(s);
         });
         let spawn = Spawn { program: "sh".into(), args: vec!["-c".into(), script.into()], cwd: ".".into(), env: vec![] };
-        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: Some("gone".into()) };
+        let setup = AcpSetup { cwd: ".".into(), system: String::new(), bridge: ("x".into(), vec![]), model: String::new(), resume: Some("gone".into()), chrome: false, engines: vec![], effort: String::new() };
         let acp = Acp::start(spawn, setup, sink, no_ask()).unwrap();
-        acp.send("hi").unwrap();
+        acp.send("hi", &[]).unwrap();
         let first = next(&rx);
         assert!(first.starts_with("text:") && first.contains("새 대화"), "{first}");
         assert_eq!(next(&rx), "start");
         assert_eq!(next(&rx), "end:false:");
         drop(acp);
+    }
+}
+
+#[cfg(test)]
+mod chrome_session_tests {
+    use super::*;
+
+    fn setup(chrome: bool) -> AcpSetup {
+        AcpSetup { cwd: "/w".into(), system: String::new(), bridge: ("prism".into(), vec!["--mcp-bridge".into()]), model: String::new(), resume: None, chrome, engines: vec![], effort: String::new() }
+    }
+
+    #[test]
+    fn chrome_off_gives_the_session_only_prisms_bridge() {
+        let servers = setup(false).mcp_servers();
+        assert_eq!(servers.as_array().map(Vec::len), Some(1));
+        assert_eq!(servers[0]["name"], "prism");
+    }
+
+    #[test]
+    fn chrome_on_adds_the_chrome_devtools_server_to_the_session() {
+        let servers = setup(true).mcp_servers();
+        let list = servers.as_array().unwrap();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0]["name"], "prism", "Prism's bridge stays first");
+        assert_eq!(list[1]["name"], "chrome-devtools");
+        assert_eq!(list[1]["command"], "npx");
+        assert_eq!(list[1]["args"][0], "-y");
+        assert_eq!(list[1]["args"][1], "chrome-devtools-mcp@1.16.0");
     }
 }
 
@@ -1231,7 +1423,7 @@ mod token_tests {
     fn a_lost_codex_conversation_starts_a_new_one_without_an_error() {
         for (name, on_stderr) in [("event", false), ("stderr", true)] {
             let (codex, rx) = fake_codex(name, on_stderr);
-            CodexHandle(codex.clone()).send("이어서 해 줘").unwrap();
+            CodexHandle(codex.clone()).send("이어서 해 줘", &[]).unwrap();
             let seen = until_end(&rx);
             assert!(seen.iter().all(|e| !e.starts_with("end:true")), "{name}: 오류가 화면에 나오면 안 된다: {seen:?}");
             assert!(seen.contains(&"started:new-thread".to_string()), "{name}: 새 대화가 시작된다: {seen:?}");
@@ -1248,7 +1440,7 @@ mod token_tests {
         assert!(codex_thread_lost("thread/resume failed: no rollout found for thread id x"));
         assert!(!codex_thread_lost("You've hit your usage limit"));
         let (codex, _rx) = fake_codex("once", false);
-        *codex.current.lock().unwrap() = Some("hi".into());
+        *codex.current.lock().unwrap() = Some(Turn { text: "hi".into(), images: vec![] });
         assert!(codex.start_over());
         assert!(!codex.start_over(), "no saved conversation left: report the error");
     }
@@ -1340,5 +1532,94 @@ mod cli_update_tests {
         let s = Spawn { program: "sh".into(), args: vec![], cwd: "/no/such/prism/folder".into(), env: vec![] };
         let err = spawn_with(&s, &[Duration::from_millis(10)]).unwrap_err();
         assert!(!cli_missing(&err), "{err}");
+    }
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    /// A fresh attachments folder with the given files (name, bytes).
+    fn folder(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("prism-t263-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        for (f, bytes) in files {
+            std::fs::write(d.join(f), bytes).unwrap();
+        }
+        d
+    }
+
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_message_names_its_photos_and_nothing_else() {
+        let dir = folder("names", &[("1-a.png", b"png"), ("2-스크린샷 3.JPG", b"jpg"), ("3-notes.txt", b"txt")]);
+        let d = dir.to_string_lossy().into_owned();
+        let text = format!("첨부 파일: {d}/1-a.png, {d}/2-스크린샷 3.JPG, {d}/3-notes.txt, {d}/9-missing.png");
+        let got = attached_images(&text, &d);
+        assert_eq!(got, vec![dir.join("1-a.png"), dir.join("2-스크린샷 3.JPG")]);
+        // the same photo named twice is sent once; a path outside the folder is not a photo of this project
+        assert_eq!(attached_images(&format!("{d}/1-a.png {d}/1-a.png /elsewhere/x.png"), &d), vec![dir.join("1-a.png")]);
+        assert!(attached_images("글만 있어요", &d).is_empty());
+    }
+
+    #[test]
+    fn a_path_never_runs_across_a_line_break() {
+        let dir = folder("lines", &[("1-a.png", b"png")]);
+        let d = dir.to_string_lossy().into_owned();
+        let text = format!("첨부\n{d}/1-a.png\n다음 줄");
+        assert_eq!(attached_images(&text, &d), vec![dir.join("1-a.png")]);
+    }
+
+    #[test]
+    fn claude_gets_the_photo_as_an_image_block_and_plain_text_without_one() {
+        let dir = folder("claude", &[("a.png", b"\x89PNG")]);
+        let plain = claude_content("안녕", &[]);
+        assert_eq!(plain, json!("안녕"), "no photo: the content stays a plain string, as before");
+        let with = claude_content("이 사진 봐", &[dir.join("a.png")]);
+        assert_eq!(with[0], json!({ "type": "text", "text": "이 사진 봐" }));
+        assert_eq!(with[1]["type"], "image");
+        assert_eq!(with[1]["source"]["type"], "base64");
+        assert_eq!(with[1]["source"]["media_type"], "image/png");
+        assert_eq!(with[1]["source"]["data"], base64::engine::general_purpose::STANDARD.encode(b"\x89PNG"));
+    }
+
+    #[test]
+    fn a_photo_type_claude_cannot_read_stays_a_path() {
+        let dir = folder("heic", &[("a.heic", b"x")]);
+        assert_eq!(claude_content("사진", &[dir.join("a.heic")]), json!("사진"));
+    }
+
+    #[test]
+    fn codex_argv_without_photos_is_unchanged_and_with_photos_passes_each_as_image() {
+        let plain = Turn { text: "해 줘".into(), images: vec![] };
+        let head = vec!["exec".to_string(), "--json".into()];
+        assert_eq!(codex_turn_argv(head.clone(), None, &plain), vec!["exec", "--json", "해 줘"]);
+        assert_eq!(codex_turn_argv(head.clone(), Some("t1".into()), &plain), vec!["exec", "--json", "t1", "해 줘"]);
+        let pics = Turn { text: "봐".into(), images: vec![PathBuf::from("/p/a.png"), PathBuf::from("/p/b.jpg")] };
+        assert_eq!(codex_turn_argv(head.clone(), None, &pics), vec!["exec", "--json", "-i", "/p/a.png", "-i", "/p/b.jpg", "--", "봐"]);
+        assert_eq!(codex_turn_argv(head, Some("t1".into()), &pics), vec!["exec", "--json", "-i", "/p/a.png", "-i", "/p/b.jpg", "--", "t1", "봐"]);
+    }
+
+    #[test]
+    fn acp_prompt_adds_image_blocks_only_when_the_agent_takes_them() {
+        let dir = folder("acp", &[("a.webp", b"web")]);
+        let turn = Turn { text: "봐".into(), images: vec![dir.join("a.webp")] };
+        assert_eq!(acp_prompt(&turn, false), json!([{ "type": "text", "text": "봐" }]));
+        let with = acp_prompt(&turn, true);
+        assert_eq!(with[1]["type"], "image");
+        assert_eq!(with[1]["mimeType"], "image/webp");
+        assert_eq!(with[1]["data"], base64::engine::general_purpose::STANDARD.encode(b"web"));
+    }
+
+    #[test]
+    fn antigravity_reads_the_thought_levels_it_offers() {
+        let s = json!({ "configOptions": [
+            { "id": "model", "options": [{ "value": "m" }] },
+            { "id": "thought_level", "options": [{ "value": "low" }, { "value": "high" }, { "value": "xhigh" }] }
+        ] });
+        assert_eq!(thought_levels(&s), vec!["low", "high", "xhigh"]);
+        assert!(thought_levels(&json!({})).is_empty(), "a loaded session lists none");
     }
 }
