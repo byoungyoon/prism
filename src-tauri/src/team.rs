@@ -3343,13 +3343,22 @@ const HANDOFF_CHAT_CUT: usize = 160;
 const RENEW_CONTEXT: u64 = 100_000;
 /// A worker's earlier conversation this big isn't continued for a follow-up: it starts fresh with a summary.
 const FRESH_CONTEXT: u64 = 150_000;
-/// A 작업자·팀장 whose conversation grows past this in the middle of its card is handed over to a new
-/// one in the same folder (see `TeamManager::begin_handover`). Every turn re-reads the whole conversation.
+/// A 작업자·팀장 on an engine that can't shrink its own conversation, whose conversation grows past this
+/// on its card, is handed over to a new one in the same folder — only between turns, never mid-turn (see
+/// `handover_due`). Engines that compact by themselves (`self_compacts`) are never handed over for size.
 const WORKER_CONTEXT: u64 = 150_000;
 /// How long a 작업자's hand-over waits for its summary before the new conversation starts without it.
 const HANDOVER_WAIT: std::time::Duration = std::time::Duration::from_secs(120);
 /// The longest summary carried into the new conversation.
-const HANDOVER_MEMO_MAX: usize = 4000;
+const HANDOVER_MEMO_MAX: usize = 8000;
+
+/// Whether the engine shrinks its own conversation when it gets full (Claude Code's auto-compact, Codex's
+/// auto-compact), in the middle of a turn too. Such a card is never cut short for its size.
+/// agy (ACP) is not in the list: its auto-compaction is unverified (it has a manual `/compact`), and it
+/// reports no context size to Prism, so the between-turns handover never triggers for it either.
+fn self_compacts(kind: &str) -> bool {
+    matches!(kind, "claude" | "codex")
+}
 
 /// Where a 작업자·팀장 conversation handover is: its turn is stopped first, then it writes the summary.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -3375,10 +3384,23 @@ fn auto_switch_due(lead: &Agent) -> bool {
     !(lead.status == "work" && lead.stuck.is_none())
 }
 
-/// Whether a 작업자·팀장 should move its card to a new conversation now: its conversation is past
-/// `WORKER_CONTEXT` and it is still working on the card. (The 총괄 has its own rule, `RENEW_CONTEXT`.)
+/// Whether a 작업자·팀장 should move its card to a new conversation, asked once its turn has ended (never
+/// in the middle of one): its engine can't shrink its own conversation, the conversation is past
+/// `WORKER_CONTEXT`, and the card is still open and not waiting on a person. (The 총괄 has its own rule,
+/// `RENEW_CONTEXT`. Its status is not checked here: a turn that just ended leaves it "wait".)
 fn handover_due(a: &Agent, tasks: &[Task]) -> bool {
-    a.role != "lead" && a.context >= WORKER_CONTEXT && on_running_card(a, tasks)
+    a.role != "lead"
+        && !self_compacts(&a.kind)
+        && a.context >= WORKER_CONTEXT
+        && a.stuck.is_none()
+        && !matches!(a.status.as_str(), "block" | "off" | "done")
+        && a.task_id.as_deref().and_then(|t| tasks.iter().find(|x| x.id == t)).is_some_and(|t| t.stage == "running")
+}
+
+/// Whether the 총괄's own shrink (`/compact`) must wait for a later turn's end: something is held for it
+/// (reports, messages it missed) or it is asking the user something. A shrink never comes in between them.
+fn lead_shrink_wait(reports_held: bool, missed: usize, lead: &Agent) -> bool {
+    reports_held || missed > 0 || lead.status == "block"
 }
 
 /// The summary a handover carries over: trimmed, and capped. Nothing usable → `None` (start with the card alone).
@@ -4243,6 +4265,10 @@ impl TeamManager {
             _ => true,
         });
         let session_id = resume.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        if resume.is_none() {
+            // a new conversation: the screens show only what comes after this mark; the saved record keeps all of it
+            self.push_entry(&pid, aid, "session", "새 대화 시작".into());
+        }
         // figcraft·deckcraft add a long tool list, so only members doing design or slide work get them:
         // a 작업자 when its card (or its folder, for a resumed card) has such work; a 팀장·총괄 when
         // any card of the team does, since they supervise all of them
@@ -4581,6 +4607,13 @@ impl TeamManager {
                         a.status_since = now_ms();
                     }
                 }
+                // a 작업자·팀장 whose engine can't shrink itself, grown too big on its card: the turn has ended, so
+                // its summary is asked now and the new conversation takes over (never in the middle of a turn)
+                if role != "lead" && !error && team.agent(aid).is_some_and(|a| handover_due(a, &team.tasks)) && !self.handovers.lock().unwrap().contains_key(&format!("{pid}/{aid}")) {
+                    let name = team.name_of(aid);
+                    team.log(format!("{name}의 대화가 길어서 쉬는 틈에 요약을 받고 새 대화로 이어간다."), None);
+                    self.ask_summary_now(team, aid);
+                }
                 // an error turn leaves the card unfinished with nobody working on it: mark it, tell the boss.
                 // (For the 총괄 the mark alone matters: it shows "멈추고 다시" and fails a 묶음 지시.)
                 if error {
@@ -4657,12 +4690,8 @@ impl TeamManager {
                     a.context = n;
                 }
                 self.tokens.lock().unwrap().note_context(pid, aid, n);
-                // a worker's card grown too big: hand it over to a new conversation (mid-turn is fine: it's stopped)
-                if team.agent(aid).is_some_and(|a| handover_due(a, &team.tasks)) && !self.handovers.lock().unwrap().contains_key(&format!("{pid}/{aid}")) {
-                    let why = format!("{}의 대화가 길어져 새 대화로 이어간다.", team.name_of(aid));
-                    self.begin_handover(team, aid, why);
-                    self.emit(team);
-                }
+                // a long conversation is never cut short here: the engine shrinks it itself, or a handover waits
+                // for the turn's end (see `handover_due`)
                 return; // nothing to show: no need to wake the screen
             }
             Event::Tokens { model, input, output, cache_read, cache_write, context } => {
@@ -5026,6 +5055,13 @@ impl TeamManager {
         if self.lead_switching(&pid) || !auto_switch_due(&lead) {
             return; // it is answering now: its next turn's end asks again
         }
+        // reports held for the 총괄, messages it missed, or a question waiting on the user: the shrink waits for
+        // a later turn's end (every turn end asks again), so it never comes in between them
+        let reports_held = self.report_queue.lock().unwrap().waiting(&pid);
+        let missed = self.missed.lock().unwrap().get(&pid).map_or(0, Vec::len);
+        if lead_shrink_wait(reports_held, missed, &lead) {
+            return;
+        }
         if self.compacted.lock().unwrap().remove(&pid) {
             team.log("요약으로 줄였는데도 대화가 커서 새 대화로 이어간다.", None);
             let _ = self.start_renew(team, true);
@@ -5146,7 +5182,7 @@ impl TeamManager {
         }
     }
 
-    /// A 작업자·팀장 whose conversation grew past `WORKER_CONTEXT` on its card: its turn is stopped (the
+    /// A 작업자·팀장 whose model is changed mid-turn (see `set_model`): its turn is stopped (the
     /// folder and branch stay), it writes a summary, and a new conversation takes over the card. The
     /// member stays "작업 중" on the board the whole time.
     fn begin_handover(&self, team: &mut Team, aid: &str, why: String) {
@@ -5190,6 +5226,20 @@ impl TeamManager {
             }
         }
         true
+    }
+
+    /// A 작업자·팀장 that is idle on its card (its turn has ended): asks for its summary now. Its end starts
+    /// the new conversation (see `handover_turn_end`); a summary that doesn't come in time is skipped.
+    fn ask_summary_now(&self, team: &mut Team, aid: &str) {
+        let pid = team.project.id.clone();
+        let key = format!("{pid}/{aid}");
+        let started = now_ms();
+        self.handovers.lock().unwrap().insert(key, Handover { phase: HandoverPhase::Summarizing, started });
+        if self.inject(team, aid, prompts::worker_handover_request()) {
+            self.arm_handover_timeout(&pid, aid, started);
+        } else {
+            self.finish_handover(team, aid, None);
+        }
     }
 
     fn arm_handover_timeout(&self, pid: &str, aid: &str, started: u64) {
@@ -5485,7 +5535,6 @@ impl TeamManager {
     /// (see `switch_plan`). Returns the chat line.
     fn switch_worker_model(&self, team: &mut Team, aid: &str, model: &str) -> String {
         let pid = team.project.id.clone();
-        let key = format!("{pid}/{aid}");
         let name = team.name_of(aid);
         let plan = team.agent(aid).map(|a| switch_plan(a, &team.tasks)).unwrap_or(SwitchPlan::Rest);
         if let Some(a) = team.agent_mut(aid) {
@@ -5509,13 +5558,7 @@ impl TeamManager {
             }
             SwitchPlan::Between => {
                 // idle on its card: ask for the summary right away
-                let started = now_ms();
-                self.handovers.lock().unwrap().insert(key, Handover { phase: HandoverPhase::Summarizing, started });
-                if self.inject(team, aid, prompts::worker_handover_request()) {
-                    self.arm_handover_timeout(&pid, aid, started);
-                } else {
-                    self.finish_handover(team, aid, None);
-                }
+                self.ask_summary_now(team, aid);
                 done
             }
             SwitchPlan::Card => {
@@ -9863,23 +9906,59 @@ mod handover_tests {
     }
 
     #[test]
-    fn a_worker_on_a_running_card_past_the_limit_is_handed_over() {
-        let (a, tasks) = worker("worker", "work", "running", WORKER_CONTEXT);
+    fn a_worker_on_an_engine_without_its_own_shrink_is_handed_over_between_turns() {
+        // agy (ACP) has no auto-compaction Prism can rely on: its turn-end check hands the card over
+        let (mut a, tasks) = worker("worker", "wait", "running", WORKER_CONTEXT);
+        a.kind = "agy".into();
         assert!(handover_due(&a, &tasks));
-        let (mgr, tasks) = worker("mgr", "work", "running", WORKER_CONTEXT + 1);
+        let (mut mgr, tasks) = worker("mgr", "wait", "running", WORKER_CONTEXT + 1);
+        mgr.kind = "agy".into();
         assert!(handover_due(&mgr, &tasks), "팀장도 같은 상한을 따른다");
     }
 
     #[test]
+    fn a_claude_or_codex_worker_is_never_cut_short_for_its_size() {
+        // both shrink their own conversation (auto-compact), mid-turn included: no handover, even mid-card
+        for kind in ["claude", "codex"] {
+            let (mut a, tasks) = worker("worker", "work", "running", WORKER_CONTEXT * 3);
+            a.kind = kind.into();
+            assert!(!handover_due(&a, &tasks), "{kind} 작업자는 자체 요약에 맡긴다");
+            let (mut b, tasks) = worker("worker", "wait", "running", WORKER_CONTEXT * 3);
+            b.kind = kind.into();
+            assert!(!handover_due(&b, &tasks), "{kind}도 쉬는 틈에 넘기지 않는다");
+        }
+        assert!(self_compacts("claude") && self_compacts("codex"));
+        assert!(!self_compacts("agy"));
+    }
+
+    #[test]
     fn nothing_is_handed_over_below_the_limit_or_when_it_should_not_be() {
-        let (under, tasks) = worker("worker", "work", "running", WORKER_CONTEXT - 1);
+        let (mut under, tasks) = worker("worker", "wait", "running", WORKER_CONTEXT - 1);
+        under.kind = "agy".into();
         assert!(!handover_due(&under, &tasks));
-        let (lead, tasks) = worker("lead", "work", "running", WORKER_CONTEXT * 2);
+        let (mut lead, tasks) = worker("lead", "wait", "running", WORKER_CONTEXT * 2);
+        lead.kind = "agy".into();
         assert!(!handover_due(&lead, &tasks), "총괄은 자기 규칙(RENEW_CONTEXT)으로 간다");
-        let (waiting, tasks) = worker("worker", "block", "running", WORKER_CONTEXT * 2);
+        let (mut waiting, tasks) = worker("worker", "block", "running", WORKER_CONTEXT * 2);
+        waiting.kind = "agy".into();
         assert!(!handover_due(&waiting, &tasks), "허락을 기다리는 중에는 멈추지 않는다");
-        let (reported, tasks) = worker("worker", "work", "review", WORKER_CONTEXT * 2);
+        let (mut reported, tasks) = worker("worker", "wait", "review", WORKER_CONTEXT * 2);
+        reported.kind = "agy".into();
         assert!(!handover_due(&reported, &tasks), "보고가 끝난 카드는 넘기지 않는다");
+        let (mut stuck, tasks) = worker("worker", "wait", "running", WORKER_CONTEXT * 2);
+        stuck.kind = "agy".into();
+        stuck.stuck = Some("오류".into());
+        assert!(!handover_due(&stuck, &tasks), "멈춘 팀원은 넘기기 전에 사람이 본다");
+    }
+
+    #[test]
+    fn the_lead_waits_for_held_reports_missed_messages_or_a_question() {
+        let (lead, _) = worker("lead", "wait", "running", 0);
+        assert!(!lead_shrink_wait(false, 0, &lead), "아무것도 없으면 지금 줄인다");
+        assert!(lead_shrink_wait(true, 0, &lead), "보류된 보고가 있으면 기다린다");
+        assert!(lead_shrink_wait(false, 2, &lead), "놓친 메시지가 있으면 기다린다");
+        let (asking, _) = worker("lead", "block", "running", 0);
+        assert!(lead_shrink_wait(false, 0, &asking), "사용자에게 묻는 중이면 기다린다");
     }
 
     #[test]
@@ -9913,6 +9992,7 @@ mod handover_tests {
         assert!(without.contains("새로 시작") && !without.contains("요약을"));
         let ask = prompts::worker_handover_request();
         assert!(ask.contains("파일 경로") && ask.contains("이미지"));
+        assert!(ask.contains("20~30줄") && ask.contains("실패한 이유") && ask.contains("커밋"), "a fuller summary: files, commits, what's left, what failed");
     }
 
     #[test]

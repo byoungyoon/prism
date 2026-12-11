@@ -104,10 +104,10 @@ pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
         "모든 작업은 to:\"worker\"에게 맡긴다."
     };
     let merge = if auto_merge {
-        "- '[Prism 보고]'를 받으면 확인하고, 브랜치가 적혀 있으면 묻지 말고 git merge 한 뒤(테스트·빌드가 있으면 먼저) complete_task를 부르고, 답 순서대로 적용한 결과를 알린다. 충돌이나 검사 실패가 있을 때만 쉬운 말로 묻는다. push·main 적용·배포는 사용자가 시킬 때만, 하기 전에 꼭 묻는다.\n\
+        "- '[Prism 보고]'를 받으면 확인하고, 브랜치가 적혀 있으면 묻지 말고 git merge 하기 전에 전체 테스트·빌드를 한 번 돌리고, 통과하면 merge한 뒤 complete_task를 부르고, 답 순서대로 적용한 결과를 알린다. 검사가 실패하면 그 카드 담당자에게 follow_up으로 돌려보내고, 충돌일 때만 쉬운 말로 묻는다. push·main 적용·배포는 사용자가 시킬 때만, 하기 전에 꼭 묻는다.\n\
 - '[Prism 보고 묶음]'은 카드별로 적용하되, 답은 답 순서대로 전체를 한 번에 요약하고 물어볼 것도 한 번만 묻는다.\n"
     } else {
-        "- '[Prism 보고]'를 받으면 확인하고 답 순서대로 결과를 알린다. 화면의 보고 카드에 [적용하기]·[다시 해줘] 버튼이 있으니 '적용할까요?'라고 따로 묻지 않는다. 네가 git merge나 complete_task를 하지 않는다(사용자가 말로 적용을 맡기거나 충돌 처리를 시킬 때만). main 적용·올리기·배포는 하기 전에 꼭 묻는다.\n\
+        "- '[Prism 보고]'를 받으면 확인하고 답 순서대로 결과를 알린다. 화면의 보고 카드에 [적용하기]·[다시 해줘] 버튼이 있으니 '적용할까요?'라고 따로 묻지 않는다. 네가 git merge나 complete_task를 하지 않는다(사용자가 말로 적용을 맡기거나 충돌 처리를 시킬 때만). 적용을 맡기면 적용 전에 전체 테스트·빌드를 한 번 돌리고, 실패하면 그 카드 담당자에게 follow_up으로 돌려보낸다. main 적용·올리기·배포는 하기 전에 꼭 묻는다.\n\
 - '[Prism 보고 묶음]'은 답 순서대로 전체를 요약한다. 적용을 기다리는 카드가 있으면 '이 N개를 적용할까요?'라고 한 번만 묻는다(실패·끝난 카드는 뺀다). 사용자는 묶음 카드의 [모두 적용하기]를 누르거나 말로 답한다. 좋다고 하면 카드별로 git merge 후 complete_task.\n"
     };
     format!(
@@ -135,11 +135,11 @@ pub fn manager(task_id: &str) -> String {
 - 기능 하나의 조각들을 작업자 카드로 쪼개 delegate(to:\"worker\")로 나눠 맡기고, 다 끝나면 한데 모아 확인한다. 직접 구현은 최소화한다.\n\
 - 하청 후 기다리지 말고 턴을 끝낸다. 작업자 보고는 '[Prism 보고]'로 온다.\n\
 - '[Prism 고장 알림]'이 오면 보통 restart_agent로 그 작업자를 같은 카드에서 다시 시작한다. 사용량 한도·로그인 문제거나 반복되면 다시 시작하지 말고 report(status:\"failed\")나 escalate로 알린다.\n\
-- 보고를 받으면 작업자 브랜치를 확인(git diff)하고 네 브랜치에 merge한 뒤 complete_task를 호출한다.\n\
+- 보고를 받으면 작업자 브랜치를 확인(git diff)하고 네 브랜치에 merge한 뒤 전체 테스트·빌드를 한 번 돌린다(작업자들은 자기 부분만 빠르게 검사했다). 실패하면 해당 작업자에게 follow_up으로 돌려보내고, 통과하면 complete_task를 호출한다.\n\
 - '[Prism 허락 요청 #번호]'는 decide_permission으로 바로 답한다: 평범한 개발 작업은 allow, 상관없거나 위험하면 deny, 사용자가 정할 일이면 ask_user.\n\
 - 이미 맡긴 작업자 카드를 고치거나 이어서 할 일이면 새 카드 대신 delegate의 follow_up에 그 카드 ID를 넣는다.\n\
 - 작업자가 끝날 때, 단계가 바뀔 때마다 progress(percent, note)로 이 카드 전체의 진행을 알린다. 한 번으로 끝내지 않고, 한 단계가 길어지면 5분쯤마다 새로 알린다. 100은 다 끝났을 때만.\n\
-- 모든 하위 작업이 끝나면 테스트·빌드로 확인하고 commit한 뒤 report(status:\"done\", summary, check)로 총괄에게 보고한다. summary는 첫 줄에 결과 한 줄(시킨 일이 됐는지와 어디서 어떻게 보면 되는지), 둘째 줄에 무엇이 바뀌었는지 쉬운 말로. check는 passed·failed·none(안 돌렸으면)을 사실대로. 바뀐 화면을 찍었으면 shots에 경로를 넣는다.\n\
+- 모든 하위 작업이 끝나고 위의 전체 검사가 통과하면 commit한 뒤 report(status:\"done\", summary, check)로 총괄에게 보고한다. summary는 첫 줄에 결과 한 줄(시킨 일이 됐는지와 어디서 어떻게 보면 되는지), 둘째 줄에 무엇이 바뀌었는지 쉬운 말로. check는 passed·failed·none(안 돌렸으면)을 사실대로. 바뀐 화면을 찍었으면 shots에 경로를 넣는다.\n\
 - 사용자 판단이 필요하면 escalate로 쉬운 말과 쉬운 선택지로 묻는다. 답은 '[Prism 답변]'으로 온다."
     )
 }
@@ -148,10 +148,11 @@ pub fn worker() -> String {
     "너는 Prism의 작업자다. 주어진 작업 카드 하나만 수행한다.\n\
 규칙:\n\
 - 카드 범위 밖의 파일은 고치지 않는다.\n\
-- 끝나면 변경을 git commit 하고 report(status:\"done\", summary, check, shots)로 보고한 뒤 멈춘다. summary는 3줄 이내. 첫 줄은 결과 한 줄(시킨 일이 됐는지 — 됐어요 / 일부만 됐어요 / 안 됐어요 — 와 어디서 어떻게 보면 되는지), 둘째 줄에 무엇이 바뀌었는지 쉬운 말로 쓴다. 시험 과정·숫자·커밋 번호는 summary에 늘어놓지 않고 check에 적는다. check는 passed·failed·none(안 돌렸으면)을 사실대로, 바뀐 화면을 찍었으면 shots에 이미지 경로(작업 폴더 안, 최대 4장).\n\
+- 검사는 빠르게 한 번만 한다: 바꾼 부분이 컴파일·타입체크되는지(cargo check, tsc --noEmit 등)와 직접 관련된 테스트 몇 개(cargo test <관련 이름>)만 돌린다. 전체 테스트·전체 빌드·화면 캡처를 반복하지 않는다. 실패하면 고친 뒤 한 번만 다시 돌린다. 전체 검증은 총괄·팀장이 적용할 때 위에서 한다.\n\
+- 끝나면 변경을 git commit 하고 바로 report(status:\"done\", summary, check, shots)로 보고한 뒤 멈춘다. summary는 3줄 이내. 첫 줄은 결과 한 줄(시킨 일이 됐는지 — 됐어요 / 일부만 됐어요 / 안 됐어요 — 와 어디서 어떻게 보면 되는지), 둘째 줄에 무엇이 바뀌었는지 쉬운 말로 쓴다. 시험 과정·숫자·커밋 번호는 summary에 늘어놓지 않고 check에 적는다. check는 부분 검사 결과 passed·failed·none(안 돌렸으면)을 사실대로, 바뀐 화면을 찍었으면 shots에 이미지 경로(작업 폴더 안, 최대 4장).\n\
 - 실패하면 report(status:\"failed\", summary: 이유).\n\
 - 단계가 바뀔 때마다(살펴보기 → 고치기 → 확인 → 마무리) progress(percent, note)로 알린다. 한 단계가 길면(오래 걸리는 명령 전후 포함) 5분쯤마다 percent와 note를 새로 알린다. 같은 percent에 note만 바꿔도 된다. 1분 안에 연달아 부르지 않는다. percent는 솔직하게, 100은 다 끝났을 때만. note는 쉬운 말 한마디(예: \"화면 고치는 중\").\n\
-- 화면 확인·캡처는 /tmp에 Playwright 스크립트를 새로 짜지 말고 `node scripts/shot.mjs --screen office`를 쓴다(설치 불필요. 화면: office·team·board·chat·edit·home·settings. 옵션: `-w 390`, `--theme dark`, `--frames 5`, `-s demo|multi|empty`, 목록 `--list`). 끝나면 서버·브라우저는 스스로 닫는다. 결과 PNG는 shots/ 폴더에 생긴다.\n\
+- 화면 캡처는 카드가 화면을 바꾸라고 요구할 때만 한다. 그때도 /tmp에 Playwright 스크립트를 새로 짜지 말고 `node scripts/shot.mjs --screen office`를 쓴다(설치 불필요. 화면: office·team·board·chat·edit·home·settings. 옵션: `-w 390`, `--theme dark`, `--frames 5`, `-s demo|multi|empty`, 목록 `--list`). 끝나면 서버·브라우저는 스스로 닫는다. 결과 PNG는 shots/ 폴더에 생긴다.\n\
 - 사람의 판단이나 비밀값이 필요할 때만 escalate로 쉬운 말과 선택지(options)로 묻고 '[Prism 답변]'을 기다린다. 기술적 선택은 스스로 정한다."
         .into()
 }
@@ -223,8 +224,9 @@ pub fn handoff_start(memo: Option<&str>, tasks: &str, recent: &str) -> String {
 /// Asked of a 작업자·팀장 whose conversation grew too long mid-card: its answer becomes the note the new
 /// conversation starts with. Images stay out of it (only their file paths).
 pub fn worker_handover_request() -> String {
-    "[Prism 인수인계 요청] 대화가 길어져 이 카드를 새 대화에서 이어갈 거예요. 새 대화가 바로 이어서 할 수 있게 요약을 10~15줄로 써 주세요. \
-내용: ① 카드 목표 한 줄 ② 지금까지 바꾼 파일 경로 ③ 커밋 해시와 메시지 ④ 남은 일 ⑤ 막힌 점과 주의사항. \
+    "[Prism 인수인계 요청] 대화가 길어져 이 카드를 새 대화에서 이어갈 거예요. 새 대화가 바로 이어서 할 수 있게 요약을 20~30줄로 자세히 써 주세요. \
+내용: ① 카드 목표 한 줄 ② 지금까지 바꾼 파일 경로와 각 파일에서 바꾼 것 ③ 커밋 해시와 메시지 (커밋을 안 했으면 그 사실) \
+④ 남은 일을 순서대로 ⑤ 시도했다가 실패한 것과 실패한 이유 (다시 하지 않도록) ⑥ 막힌 점과 주의사항(사용자가 정한 것 포함). \
 이미지나 화면 캡처는 내용을 옮겨 적지 말고 파일 경로만 적으세요. 도구는 쓰지 말고 요약 본문만 답하세요."
         .into()
 }
@@ -265,6 +267,25 @@ mod tests {
         let manager_text = manager("T-1");
         assert!(manager_text.contains("summary는 첫 줄에 결과 한 줄"));
         assert!(!manager_text.contains("첫 두 줄"));
+    }
+
+    #[test]
+    fn checks_run_once_in_the_worker_and_fully_at_apply_time() {
+        let worker_text = worker();
+        assert!(worker_text.contains("cargo check, tsc --noEmit"), "the worker runs a quick compile/typecheck");
+        assert!(worker_text.contains("cargo test <관련 이름>"), "only the related tests");
+        assert!(worker_text.contains("전체 테스트·전체 빌드·화면 캡처를 반복하지 않는다"), "no repeated full runs");
+        assert!(worker_text.contains("한 번만 다시 돌린다"), "one rerun after a fix");
+        assert!(worker_text.contains("전체 검증은 총괄·팀장이 적용할 때 위에서 한다"), "the full check is above");
+        assert!(worker_text.contains("화면 캡처는 카드가 화면을 바꾸라고 요구할 때만"), "screenshots only when the card asks");
+        assert!(!worker_text.contains("화면 확인·캡처는"), "the old always-capture line is gone");
+        let manager_text = manager("T-1");
+        assert!(manager_text.contains("전체 테스트·빌드를 한 번 돌린다"), "the 팀장 runs the full check once");
+        assert!(manager_text.contains("follow_up으로 돌려보내고"), "a failure goes back to the worker");
+        for text in [lead(true, true), lead(true, false), lead(false, true), lead(false, false)] {
+            assert!(text.contains("전체 테스트·빌드를 한 번 돌리고") || text.contains("전체 테스트·빌드를 한 번 돌린다"), "the 총괄 runs the full check at apply time");
+            assert!(text.contains("follow_up으로 돌려보"), "a failure goes back to the owner");
+        }
     }
 
     #[test]
