@@ -442,8 +442,8 @@ export interface ModelInfo {
 
 export interface TranscriptEntry {
   at: number;
-  /** "in" message to the agent · "text" agent said · "tool" agent did · "done" turn result · "error" */
-  kind: "in" | "text" | "tool" | "done" | "error";
+  /** "in" message to the agent · "text" agent said · "tool" agent did · "done" turn result · "error" · "session" a new conversation began here (not shown) */
+  kind: "in" | "text" | "tool" | "done" | "error" | "session";
   text: string;
 }
 

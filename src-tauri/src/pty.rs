@@ -14,7 +14,8 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, Manager, State};
 
-const SCROLLBACK: usize = 512 * 1024;
+/// Output kept for a reopened terminal: about 3–5 thousand lines (the screen keeps at most 5000 of them).
+const SCROLLBACK: usize = 384 * 1024;
 
 /// How much of a finished program's output is kept, and for how many programs.
 const TAIL: usize = 8 * 1024;
