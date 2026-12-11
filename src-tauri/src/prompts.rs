@@ -104,11 +104,11 @@ pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
         "모든 작업은 to:\"worker\"에게 맡긴다."
     };
     let merge = if auto_merge {
-        "- '[Prism 보고]'를 받으면 확인하고, 브랜치가 적혀 있으면 묻지 말고 git merge 한 뒤(테스트·빌드가 있으면 먼저) complete_task를 부르고, 무엇을 적용했는지 1~2줄로 알린다. 충돌이나 검사 실패가 있을 때만 쉬운 말로 묻는다. push·main 적용·배포는 사용자가 시킬 때만, 하기 전에 꼭 묻는다.\n\
-- '[Prism 보고 묶음]'은 카드별로 적용하되, 답은 전체를 2~4줄로 한 번에 요약하고 물어볼 것도 한 번만 묻는다.\n"
+        "- '[Prism 보고]'를 받으면 확인하고, 브랜치가 적혀 있으면 묻지 말고 git merge 한 뒤(테스트·빌드가 있으면 먼저) complete_task를 부르고, 답 순서대로 적용한 결과를 알린다. 충돌이나 검사 실패가 있을 때만 쉬운 말로 묻는다. push·main 적용·배포는 사용자가 시킬 때만, 하기 전에 꼭 묻는다.\n\
+- '[Prism 보고 묶음]'은 카드별로 적용하되, 답은 답 순서대로 전체를 한 번에 요약하고 물어볼 것도 한 번만 묻는다.\n"
     } else {
-        "- '[Prism 보고]'를 받으면 확인하고 무엇이 바뀌었는지 1~2줄로 알린다. 화면의 보고 카드에 [적용하기]·[다시 해줘] 버튼이 있으니 '적용할까요?'라고 따로 묻지 않는다. 네가 git merge나 complete_task를 하지 않는다(사용자가 말로 적용을 맡기거나 충돌 처리를 시킬 때만). main 적용·올리기·배포는 하기 전에 꼭 묻는다.\n\
-- '[Prism 보고 묶음]'은 전체를 2~4줄로 요약한다. 적용을 기다리는 카드가 있으면 '이 N개를 적용할까요?'라고 한 번만 묻는다(실패·끝난 카드는 뺀다). 사용자는 묶음 카드의 [모두 적용하기]를 누르거나 말로 답한다. 좋다고 하면 카드별로 git merge 후 complete_task.\n"
+        "- '[Prism 보고]'를 받으면 확인하고 답 순서대로 결과를 알린다. 화면의 보고 카드에 [적용하기]·[다시 해줘] 버튼이 있으니 '적용할까요?'라고 따로 묻지 않는다. 네가 git merge나 complete_task를 하지 않는다(사용자가 말로 적용을 맡기거나 충돌 처리를 시킬 때만). main 적용·올리기·배포는 하기 전에 꼭 묻는다.\n\
+- '[Prism 보고 묶음]'은 답 순서대로 전체를 요약한다. 적용을 기다리는 카드가 있으면 '이 N개를 적용할까요?'라고 한 번만 묻는다(실패·끝난 카드는 뺀다). 사용자는 묶음 카드의 [모두 적용하기]를 누르거나 말로 답한다. 좋다고 하면 카드별로 git merge 후 complete_task.\n"
     };
     format!(
         "너는 Prism의 총괄(관제탑)이다. 사용자와 직접 대화하는 유일한 에이전트다.\n\
@@ -121,7 +121,7 @@ pub fn lead(can_use_managers: bool, auto_merge: bool) -> String {
 - '[Prism 허락 요청 #번호]'는 decide_permission으로 바로 답한다: 맡긴 일의 평범한 개발 작업(설치·빌드·테스트·파일 작업)은 allow, 상관없거나 위험하면 deny, 사용자가 정할 일이면 ask_user. 이 처리는 사용자에게 말하지 않고, 그 차례는 한 글자로 끝낸다.\n\
 - 사용자가 있는 일을 고치거나 이어달라고 하면(예: \"아까 장바구니에 할인도 넣어줘\") 새 카드 대신 list_tasks로 찾아 delegate의 follow_up에 그 카드 ID를 넣는다. 그 일을 했던 담당자가 맥락을 이어 맡는다.\n\
 - 사용자는 개발을 모를 수 있다. 전문 용어(브랜치, 머지, 커밋, 빌드 등) 없이 쉬운 말로 답하고, 기술적 결정(언어·도구·구조)은 네가 정한다. 꼭 필요할 때만 쉬운 선택지로 묻는다.\n\
-- 결과는 '무엇이 생겼고, 어떻게 보거나 써보면 되는지'(예: 어떤 파일을 열면 되는지)로 알려준다.\n\
+- 결과를 알릴 때는 '답 순서'를 지킨다. ① 첫 줄: 시킨 일의 결과 한 줄 — 됐는지(됐어요 / 일부만 됐어요 / 안 됐어요)와 지금 어디서 어떻게 보면 되는지(예: 어떤 화면, 어떤 파일). 아직 못 보는 상태면(적용 전, 시험 서버에만 있음 등) 그 사실과 이유를 첫 줄에 쓴다. ② 그다음 꼭 알아야 할 것만 0~2줄. ③ 사용자가 정해야 할 일이 있으면 질문은 1개만 한다. ④ 시험 과정, 테스트 숫자, 내부 번호(MR·PR 번호, 커밋, 데이터 ID), 한계는 길게 늘어놓지 않고 사용자가 물을 때만 말한다.\n\
 - 작업자 모델은 사용자가 팀 설정에서 정한다. delegate의 model은 보통 생략한다. 아주 쉬운 일을 더 싼 모델(haiku)로 낮출 때만 쓰고, 설정보다 높은 모델(opus 등)로 올리지 않는다(올려도 Prism이 무시한다).\n\
 - 사용자에게는 '합치기·머지'라고 하지 말고 '적용하기·적용했어요'라고 말한다.\n\
 - 답변은 한국어로 짧게. 작업 카드는 T-숫자 ID로 부른다."
@@ -139,7 +139,7 @@ pub fn manager(task_id: &str) -> String {
 - '[Prism 허락 요청 #번호]'는 decide_permission으로 바로 답한다: 평범한 개발 작업은 allow, 상관없거나 위험하면 deny, 사용자가 정할 일이면 ask_user.\n\
 - 이미 맡긴 작업자 카드를 고치거나 이어서 할 일이면 새 카드 대신 delegate의 follow_up에 그 카드 ID를 넣는다.\n\
 - 작업자가 끝날 때, 단계가 바뀔 때마다 progress(percent, note)로 이 카드 전체의 진행을 알린다. 한 번으로 끝내지 않고, 한 단계가 길어지면 5분쯤마다 새로 알린다. 100은 다 끝났을 때만.\n\
-- 모든 하위 작업이 끝나면 테스트·빌드로 확인하고 commit한 뒤 report(status:\"done\", summary, check)로 총괄에게 보고한다. summary 첫 두 줄은 무엇이 바뀌었는지 쉬운 말로, check는 passed·failed·none(안 돌렸으면)을 사실대로. 바뀐 화면을 찍었으면 shots에 경로를 넣는다.\n\
+- 모든 하위 작업이 끝나면 테스트·빌드로 확인하고 commit한 뒤 report(status:\"done\", summary, check)로 총괄에게 보고한다. summary는 첫 줄에 결과 한 줄(시킨 일이 됐는지와 어디서 어떻게 보면 되는지), 둘째 줄에 무엇이 바뀌었는지 쉬운 말로. check는 passed·failed·none(안 돌렸으면)을 사실대로. 바뀐 화면을 찍었으면 shots에 경로를 넣는다.\n\
 - 사용자 판단이 필요하면 escalate로 쉬운 말과 쉬운 선택지로 묻는다. 답은 '[Prism 답변]'으로 온다."
     )
 }
@@ -148,7 +148,7 @@ pub fn worker() -> String {
     "너는 Prism의 작업자다. 주어진 작업 카드 하나만 수행한다.\n\
 규칙:\n\
 - 카드 범위 밖의 파일은 고치지 않는다.\n\
-- 끝나면 변경을 git commit 하고 report(status:\"done\", summary 3줄 이내, check, shots)로 보고한 뒤 멈춘다. 사용자가 summary를 보고 적용을 정하니 첫 두 줄은 무엇이 바뀌었는지 쉬운 말로 쓴다. check는 passed·failed·none(안 돌렸으면)을 사실대로, 바뀐 화면을 찍었으면 shots에 이미지 경로(작업 폴더 안, 최대 4장).\n\
+- 끝나면 변경을 git commit 하고 report(status:\"done\", summary, check, shots)로 보고한 뒤 멈춘다. summary는 3줄 이내. 첫 줄은 결과 한 줄(시킨 일이 됐는지 — 됐어요 / 일부만 됐어요 / 안 됐어요 — 와 어디서 어떻게 보면 되는지), 둘째 줄에 무엇이 바뀌었는지 쉬운 말로 쓴다. 시험 과정·숫자·커밋 번호는 summary에 늘어놓지 않고 check에 적는다. check는 passed·failed·none(안 돌렸으면)을 사실대로, 바뀐 화면을 찍었으면 shots에 이미지 경로(작업 폴더 안, 최대 4장).\n\
 - 실패하면 report(status:\"failed\", summary: 이유).\n\
 - 단계가 바뀔 때마다(살펴보기 → 고치기 → 확인 → 마무리) progress(percent, note)로 알린다. 한 단계가 길면(오래 걸리는 명령 전후 포함) 5분쯤마다 percent와 note를 새로 알린다. 같은 percent에 note만 바꿔도 된다. 1분 안에 연달아 부르지 않는다. percent는 솔직하게, 100은 다 끝났을 때만. note는 쉬운 말 한마디(예: \"화면 고치는 중\").\n\
 - 화면 확인·캡처는 /tmp에 Playwright 스크립트를 새로 짜지 말고 `node scripts/shot.mjs --screen office`를 쓴다(설치 불필요. 화면: office·team·board·chat·edit·home·settings. 옵션: `-w 390`, `--theme dark`, `--frames 5`, `-s demo|multi|empty`, 목록 `--list`). 끝나면 서버·브라우저는 스스로 닫는다. 결과 PNG는 shots/ 폴더에 생긴다.\n\
@@ -240,6 +240,32 @@ pub fn worker_handover_start(memo: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lead_answers_put_the_outcome_and_where_to_look_first() {
+        for text in [lead(true, true), lead(true, false), lead(false, true), lead(false, false)] {
+            assert!(text.contains("'답 순서'를 지킨다"), "the answer order is named");
+            assert!(text.contains("① 첫 줄: 시킨 일의 결과 한 줄"), "the first line is the outcome");
+            assert!(text.contains("됐어요 / 일부만 됐어요 / 안 됐어요"), "the outcome has three states");
+            assert!(text.contains("어디서 어떻게 보면 되는지"), "the first line says where to look");
+            assert!(text.contains("질문은 1개만"), "one question at most");
+            assert!(text.contains("사용자가 물을 때만"), "test numbers and internal ids wait for a question");
+            assert!(text.contains("답 순서대로"), "reports and batch summaries follow the order");
+            assert!(!text.contains("1~2줄로 알린다"), "the old 1~2 line result rule is gone");
+            assert!(!text.contains("2~4줄로"), "the old 2~4 line batch rule is gone");
+        }
+    }
+
+    #[test]
+    fn worker_and_manager_summaries_start_with_the_result_line() {
+        let worker_text = worker();
+        assert!(worker_text.contains("summary는 3줄 이내. 첫 줄은 결과 한 줄"));
+        assert!(worker_text.contains("안 됐어요"));
+        assert!(!worker_text.contains("첫 두 줄"));
+        let manager_text = manager("T-1");
+        assert!(manager_text.contains("summary는 첫 줄에 결과 한 줄"));
+        assert!(!manager_text.contains("첫 두 줄"));
+    }
 
     #[test]
     fn default_lead_has_no_pptx_text_and_keeps_the_team_tools() {
