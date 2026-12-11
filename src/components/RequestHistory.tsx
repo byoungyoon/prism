@@ -1,39 +1,43 @@
-// 팀 탭: '내가 시킨 일' 히스토리. 한 줄이 내가 채팅에서 시킨 요청 하나 — 내가 한 말, 상태, 최종 요약.
-// 최신이 위, 날짜마다 구분선. 누가 어떤 카드로 어떻게 했는지는 펼쳤을 때만 보인다.
-// 한 일을 돌아보는 화면이라 여기서는 아무것도 결정하지 않는다 (적용은 작업 보드·채팅에서).
-import { useState } from "react";
+// 팀 탭: '내가 시킨 일'. 맨 위 '나를 기다려요'(내 답·적용·결과 확인이 필요한 일, 할 일 한 줄과 버튼),
+// 그 아래 '진행 중'(멈춘 일은 따로 표시하고 다시 시작), 맨 아래 접힌 '끝남'. 카드 전체를 누르면 자세히가 열린다.
+// 제목은 일의 짧은 이름, 내가 한 말은 작은 글씨 한 줄, 상태는 가장 최근 한 문장 (조각을 이어 붙이지 않는다).
+// 답·적용·결과는 여기서 직접 하지 않고 그 카드(채팅)로 간다.
+import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { Agent, ChatMsg, Task } from "../lib/api";
 import { useApp } from "../store";
 import { EtaBar } from "./EtaBar";
 import { RestartButton } from "./RestartButton";
 import { catName } from "./critters/pixel/coats";
-import { leading, steps } from "../lib/featureBoard";
-import { STATUS_WORD, dayLabel, requests, split, type Block, type Request, type Status } from "../lib/requestHistory";
+import { OVERDUE, eta, leading, steps } from "../lib/featureBoard";
+import { isStale, requests, split, whenLabel, type Request, type Waiting } from "../lib/requestHistory";
 
-const TONE: Record<Status, { ink: string; bg: string }> = {
-  run: { ink: "var(--text)", bg: "var(--chip)" },
-  need: { ink: "var(--block-ink)", bg: "color-mix(in srgb, var(--block) 14%, transparent)" },
-  done: { ink: "var(--text2)", bg: "transparent" },
-};
+type Mode = "wait" | "live" | "done";
 
-const clock = (ms: number) => {
-  const d = new Date(ms);
-  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-};
+const ACT = "min-h-8 shrink-0 cursor-pointer rounded-full border-0 px-3.5 text-[12.5px] font-semibold";
+const stop = (e: MouseEvent) => e.stopPropagation();
+const WARN_BG = "color-mix(in srgb, var(--block) 10%, transparent)";
+const WAIT_BTN: Record<Waiting["kind"], string> = { answer: "답하기", apply: "적용하기", result: "결과 보기" };
+const WAIT_TAG: Record<Waiting["kind"], string> = { answer: "질문", apply: "적용 대기", result: "실패" };
+
+/** 상태 표지: 주의(막힘·멈춤·기다림) / 진행 / 끝남 */
+function Badge({ label, tone }: { label: string; tone: "warn" | "run" | "done" }) {
+  const style =
+    tone === "warn"
+      ? { color: "var(--block-ink)", background: "color-mix(in srgb, var(--block) 14%, transparent)" }
+      : tone === "run"
+        ? { color: "var(--text)", background: "var(--chip)" }
+        : { color: "var(--text2)", border: "1px solid var(--line)" };
+  return (
+    <span className="shrink-0 rounded-full px-2 py-px text-[11px] font-semibold" style={style}>
+      {label}
+    </span>
+  );
+}
+
 const day = (ms: number) => {
   const d = new Date(ms);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 };
-const ACT = "min-h-7 shrink-0 cursor-pointer rounded-full border-0 px-3 text-[12px] font-semibold";
-
-function StatusPill({ status }: { status: Status }) {
-  const t = TONE[status];
-  return (
-    <span className="shrink-0 rounded-full px-2 py-px text-[11px] font-semibold" style={{ color: t.ink, background: t.bg, border: status === "done" ? "1px solid var(--line)" : undefined }}>
-      {STATUS_WORD[status]}
-    </span>
-  );
-}
 
 /** 펼친 세부: 카드마다 날짜 · 맡은 팀원 · 카드 번호 · 한 일(또는 지금 상태) */
 function Details({ r, agents }: { r: Request; agents: Agent[] }) {
@@ -63,36 +67,19 @@ function Details({ r, agents }: { r: Request; agents: Agent[] }) {
   );
 }
 
-/** 막힌 카드: 막힘 줄 → 이유(길면 줄이고 펼치기) → 할 수 있는 행동 한 개 */
-function BlockBox({ b, pid, agents }: { b: Block; pid: string; agents: Agent[] }) {
+/** 멈춘 일 또는 막힌 일: 무슨 상태인지 한 줄과 다시 시작 (멈춘 팀원이 없으면 총괄에게 묻기) */
+function Recover({ pid, task, who, label }: { pid: string; task: Task; who: Agent | undefined; label: string }) {
   const goChat = useApp((s) => s.goChat);
-  const [more, setMore] = useState(false);
-  const who = b.stuckId ? agents.find((a) => a.id === b.stuckId) : undefined;
-  const long = (b.reason?.length ?? 0) > 70;
   return (
-    <div className="flex min-w-0 flex-col gap-1.5 rounded-lg px-2.5 py-2" style={{ background: "color-mix(in srgb, var(--block) 10%, transparent)" }}>
-      <span className="min-w-0 text-[12px] leading-snug font-semibold break-words" style={{ color: "var(--block-ink)" }}>
-        <span className="font-mono">{b.task.id}</span> {b.task.stage === "failed" ? "실패" : "막힘"} · {b.task.title}
+    <div onClick={stop} className="flex min-w-0 flex-col gap-2 rounded-lg px-2.5 py-2" style={{ background: WARN_BG }}>
+      <span className="text-[12.5px] leading-snug font-semibold break-words" style={{ color: "var(--block-ink)" }}>
+        {label}
       </span>
-      {b.reason && (
-        <span className="flex min-w-0 items-start gap-1.5">
-          <span className={`min-w-0 flex-auto text-[12px] leading-snug break-words select-text ${more ? "" : "line-clamp-2"}`}>{b.reason}</span>
-          {long && (
-            <button type="button" aria-expanded={more} onClick={() => setMore(!more)} className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11.5px] text-ink-2 underline">
-              {more ? "접기" : "펼치기"}
-            </button>
-          )}
-        </span>
-      )}
       <div className="flex flex-wrap items-center gap-1.5">
-        {b.ask ? (
-          <button type="button" onClick={() => goChat(pid, b.task.id)} className={ACT} style={{ background: "var(--block)", color: "#fff" }}>
-            답하기
-          </button>
-        ) : who ? (
+        {who ? (
           <RestartButton projectId={pid} agentId={who.id} name={catName(who)} />
         ) : (
-          <button type="button" onClick={() => goChat(pid, b.task.id, `${b.task.id} 왜 막혔어?`)} className={ACT} style={{ background: "var(--block)", color: "#fff" }}>
+          <button type="button" onClick={() => goChat(pid, task.id, `${task.id} 왜 멈췄어?`)} className={ACT} style={{ background: "var(--block)", color: "#fff" }}>
             총괄에게 물어보기
           </button>
         )}
@@ -101,62 +88,100 @@ function BlockBox({ b, pid, agents }: { b: Block; pid: string; agents: Agent[] }
   );
 }
 
-function Item({ r, pid, agents, all }: { r: Request; pid: string; agents: Agent[]; all: Task[] }) {
+const whoOf = (t: Task, agents: Agent[]) => agents.find((a) => a.id === t.assignee) ?? agents.find((a) => a.role !== "lead" && a.taskId === t.id);
+
+/** 요청 한 장. 카드 전체를 누르면 자세히가 열린다 (안의 버튼은 펼치지 않는다) */
+function Card({ r, pid, agents, all, now, mode }: { r: Request; pid: string; agents: Agent[]; all: Task[]; now: number; mode: Mode }) {
   const [open, setOpen] = useState(false);
   const goChat = useApp((s) => s.goChat);
-  const openIn = useApp((s) => s.openIn);
-  const lead = r.status === "run" && r.cards.length ? leading({ key: r.key, title: r.said, cards: r.cards, last: r.at, now: true }, agents) : undefined;
-  const b = r.block;
-  // 확인 필요 배지: 막힌 카드로 바로 간다 (멈춘 팀원은 작업 화면, 질문·실패는 채팅)
-  const goBlock = () => (b?.stuckId ? openIn(pid, { name: "agent", id: b.stuckId }) : b && goChat(pid, b.task.id));
+  const w = mode === "wait" ? r.waiting : null;
+  const stale = mode === "live" && isStale(r, now);
+  const stuck = mode === "live" && !stale && r.block && !r.waiting ? r.block : null;
+  const lead = mode === "live" && r.status === "run" && r.cards.length ? leading({ key: r.key, title: r.said, cards: r.cards, last: r.at, now: true }, agents) : undefined;
+  // 퍼센트를 팀원이 직접 알렸고 시간으로 짐작한 값이 아닐 때만 막대를 보인다
+  const trusted = (() => {
+    if (!lead || stale) return false;
+    const e = eta(lead, all, now);
+    return !!e && e.percent != null && !e.guess && e.left !== OVERDUE && e.left !== "예상 중";
+  })();
+  const note = lead?.progress?.note ?? null;
+  // 상태 한 문장: 결과가 있으면 결과, 없으면 지금 하는 일 한마디
+  const status = r.summary ?? (mode === "done" ? "끝났어요" : mode === "live" && !stale && !stuck && r.status === "run" ? (note ?? "하는 중이에요") : null);
+
+  const badge = w
+    ? { label: WAIT_TAG[w.kind], tone: "warn" as const }
+    : stale
+      ? { label: "멈춘 것 같아요", tone: "warn" as const }
+      : stuck
+        ? { label: "막힘", tone: "warn" as const }
+        : mode === "done"
+          ? { label: "끝남", tone: "done" as const }
+          : { label: "진행 중", tone: "run" as const };
+
   const toggle = () => setOpen(!open);
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggle();
+    }
+  };
+  const anchors = r.cards.map((t) => `task:${pid}:${t.id} report:${pid}:${t.id}`).join(" ") || undefined;
+
   return (
-    <li className="flex flex-col gap-2 rounded-xl px-3 py-2.5" style={{ background: "var(--glass2)", boxShadow: open ? "0 0 0 2px var(--amber)" : "var(--shadow-sm)" }}>
-      <span className="flex min-w-0 items-start gap-2">
-        <button
-          type="button"
-          aria-expanded={open}
-          data-critter-anchor={r.cards.map((t) => `task:${pid}:${t.id} report:${pid}:${t.id}`).join(" ") || undefined}
-          onClick={toggle}
-          className="line-clamp-2 min-w-0 flex-auto cursor-pointer border-0 bg-transparent p-0 text-left text-[13px] leading-snug font-semibold"
-        >
-          {r.old ? r.said : `“${r.said.trim()}”`}
-        </button>
-        {b ? (
-          <button
-            type="button"
-            onClick={goBlock}
-            title="막힌 카드로 가요"
-            aria-label={`${STATUS_WORD[r.status]} · 막힌 카드로 가기`}
-            className="shrink-0 cursor-pointer rounded-full border-0 px-2 py-px text-[11px] font-semibold"
-            style={{ color: TONE[r.status].ink, background: TONE[r.status].bg }}
-          >
-            {STATUS_WORD[r.status]}
-          </button>
-        ) : (
-          <StatusPill status={r.status} />
-        )}
-      </span>
-      {b && <BlockBox b={b} pid={pid} agents={agents} />}
-      <button type="button" aria-expanded={open} onClick={toggle} className="flex w-full min-w-0 cursor-pointer flex-col gap-1.5 border-0 bg-transparent p-0 text-left">
-        {r.summary ? (
-          <span className="line-clamp-2 text-[12.5px] leading-snug text-ink-2">{r.summary}</span>
-        ) : (
-          r.status === "run" && <span className="text-[12px] text-ink-2">{lead?.progress?.note ?? "하는 중이에요"}</span>
-        )}
-        {lead?.stage === "running" && <EtaBar task={lead} all={all} />}
-        <span className="flex items-center gap-1.5 text-[11px] text-ink-2">
-          {!r.old && <span>{dayLabel(r.at)} {clock(r.at)}</span>}
-          {r.old && <span>예전 일</span>}
-          <span aria-hidden="true">·</span>
-          <span>{open ? "접기" : "자세히"}</span>
+    <li className="min-w-0">
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        data-critter-anchor={anchors}
+        onClick={toggle}
+        onKeyDown={onKey}
+        className="flex min-w-0 cursor-pointer flex-col gap-2 rounded-xl px-3.5 py-3"
+        style={{ background: "var(--glass2)", boxShadow: open ? "0 0 0 2px var(--amber)" : "var(--shadow-sm)" }}
+      >
+        <span className="flex min-w-0 items-start gap-2">
+          <span className="line-clamp-1 min-w-0 flex-auto text-[13.5px] leading-snug font-semibold">{r.title}</span>
+          <Badge {...badge} />
         </span>
-      </button>
-      {open && (
-        <div className="pt-2.5" style={{ borderTop: "1px solid var(--line)" }}>
-          <Details r={r} agents={agents} />
-        </div>
-      )}
+        {r.said.trim() !== r.title.trim() && <span className="line-clamp-1 text-[11.5px] text-ink-2">“{r.said.trim()}”</span>}
+
+        {w && (
+          <span className="rounded-lg px-2.5 py-1.5 text-[12.5px] leading-snug font-semibold break-words" style={{ background: WARN_BG, color: "var(--block-ink)" }}>
+            {w.line}
+          </span>
+        )}
+        {status && <span className="line-clamp-2 text-[12.5px] leading-snug text-ink-2">{status}</span>}
+
+        {stale && <Recover pid={pid} task={lead ?? r.cards[0]} who={whoOf(lead ?? r.cards[0], agents)} label={`멈춘 것 같아요 · 마지막 소식 ${whenLabel(r.lastAt, now)}`} />}
+        {stuck && (
+          <Recover
+            pid={pid}
+            task={stuck.task}
+            who={stuck.stuckId ? agents.find((a) => a.id === stuck.stuckId) : undefined}
+            label={stuck.reason ? `막혔어요 · ${stuck.reason}` : "막혔어요"}
+          />
+        )}
+        {w && (
+          <div onClick={stop} className="flex flex-wrap items-center gap-1.5">
+            <button type="button" onClick={() => goChat(pid, w.task.id)} className={ACT} style={{ background: "var(--block)", color: "#fff" }}>
+              {WAIT_BTN[w.kind]}
+            </button>
+          </div>
+        )}
+        {lead?.stage === "running" && trusted && <EtaBar task={lead} all={all} />}
+
+        <span className="flex items-center gap-1.5 text-[11.5px] text-ink-2">
+          <span>{whenLabel(r.at, now)}</span>
+          <span aria-hidden="true">·</span>
+          <span className="text-[12.5px] font-semibold text-ink">{open ? "접기" : "자세히"}</span>
+        </span>
+
+        {open && (
+          <div onClick={stop} className="pt-2.5 select-text" style={{ borderTop: "1px solid var(--line)" }}>
+            <Details r={r} agents={agents} />
+          </div>
+        )}
+      </div>
     </li>
   );
 }
@@ -173,22 +198,38 @@ function GroupTitle({ label, count }: { label: string; count: number }) {
   );
 }
 
+const LIST = "m-0 grid list-none grid-cols-1 gap-2 p-0 xl:grid-cols-2";
+
 export function RequestHistory({ pid, chat, tasks, agents }: { pid: string; chat: ChatMsg[]; tasks: Task[]; agents: Agent[] }) {
   const [doneOpen, setDoneOpen] = useState(false);
+  const now = Date.now();
   const list = requests(chat, tasks, agents);
   if (!list.length) return null;
-  const { live, done } = split(list);
+  const { waiting, live, done } = split(list);
   return (
-    <div aria-label="내가 시킨 일" className="flex min-w-0 flex-col gap-3">
+    <div aria-label="내가 시킨 일" className="flex min-w-0 flex-col gap-4">
+      {waiting.length > 0 && (
+        <section aria-label="나를 기다려요" className="flex flex-col gap-1.5">
+          <h3 className="m-0 flex items-center gap-2 px-1">
+            <GroupTitle label="나를 기다려요" count={waiting.length} />
+            <span className="h-px flex-auto" style={{ background: "var(--line)" }} />
+          </h3>
+          <ul className={LIST}>
+            {waiting.map((r) => (
+              <Card key={r.key} r={r} pid={pid} agents={agents} all={tasks} now={now} mode="wait" />
+            ))}
+          </ul>
+        </section>
+      )}
       <section aria-label="진행 중" className="flex flex-col gap-1.5">
         <h3 className="m-0 flex items-center gap-2 px-1">
           <GroupTitle label="진행 중" count={live.length} />
           <span className="h-px flex-auto" style={{ background: "var(--line)" }} />
         </h3>
         {live.length ? (
-          <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+          <ul className={LIST}>
             {live.map((r) => (
-              <Item key={r.key} r={r} pid={pid} agents={agents} all={tasks} />
+              <Card key={r.key} r={r} pid={pid} agents={agents} all={tasks} now={now} mode="live" />
             ))}
           </ul>
         ) : (
@@ -196,22 +237,22 @@ export function RequestHistory({ pid, chat, tasks, agents }: { pid: string; chat
         )}
       </section>
       {done.length > 0 && (
-        <section aria-label="적용됨" className="flex flex-col gap-1.5">
+        <section aria-label="끝남" className="flex flex-col gap-1.5">
           <h3 className="m-0">
             <button
               type="button"
               aria-expanded={doneOpen}
               onClick={() => setDoneOpen(!doneOpen)}
-              className="flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent px-1 p-0 text-left"
+              className="flex w-full cursor-pointer items-center gap-2 border-0 bg-transparent p-0 px-1 text-left"
             >
-              <GroupTitle label={`적용됨 ${doneOpen ? "▾" : "▸"}`} count={done.length} />
+              <GroupTitle label={`끝남 ${doneOpen ? "▾" : "▸"}`} count={done.length} />
               <span className="h-px flex-auto" style={{ background: "var(--line)" }} />
             </button>
           </h3>
           {doneOpen && (
-            <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
+            <ul className={LIST}>
               {done.map((r) => (
-                <Item key={r.key} r={r} pid={pid} agents={agents} all={tasks} />
+                <Card key={r.key} r={r} pid={pid} agents={agents} all={tasks} now={now} mode="done" />
               ))}
             </ul>
           )}

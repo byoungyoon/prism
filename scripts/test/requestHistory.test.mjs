@@ -1,7 +1,7 @@
 // 팀 탭의 '내가 시킨 일' 히스토리 (src/lib/requestHistory.ts)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { blockOf, byDay, requests, split, statusOf } from "../../src/lib/requestHistory.ts";
+import { blockOf, byDay, isStale, requests, split, statusOf, whenLabel } from "../../src/lib/requestHistory.ts";
 
 const H = 3_600_000;
 const NOW = new Date(2026, 11, 8, 15, 0).getTime();
@@ -36,7 +36,7 @@ test("요청 하나가 한 줄: 나눠 맡긴 카드까지 묶이고, 보고 요
   assert.equal(list[0].status, "run");
   assert.deepEqual(list[1].cards.map((t) => t.id), ["T-1", "T-2", "T-3"]);
   assert.equal(list[1].status, "need"); // 적용 기다리는 카드가 있다
-  assert.equal(list[1].summary, "표 디자인을 새로 바꿈 · 요금 데이터를 정리함");
+  assert.equal(list[1].summary, "요금 데이터를 정리함"); // 조각을 이어 붙이지 않고 가장 새 한 문장
 });
 
 test("보고 묶음(batch)도 요약에 들어가고, 다 끝나면 적용됨", () => {
@@ -106,8 +106,36 @@ test("진행 중과 적용됨을 나누고, 진행 중은 확인 필요가 맨 �
     task("T-2", "나", "failed", NOW - 2 * H),
     task("T-3", "다", "running", NOW - H, { assignee: "m1" }),
   ];
-  const { live, done } = split(requests(chat, tasks, agents));
-  assert.deepEqual(live.map((r) => r.said), ["나", "다"]);
+  const { waiting, live, done } = split(requests(chat, tasks, agents));
+  assert.deepEqual(waiting.map((r) => r.said), ["나"]); // 실패한 일은 나를 기다려요
+  assert.deepEqual(live.map((r) => r.said), ["다"]);
   assert.deepEqual(done.map((r) => r.said), ["가"]);
-  assert.equal(live[0].block.task.id, "T-2");
+  assert.equal(waiting[0].waiting.kind, "result");
+  assert.equal(waiting[0].block.task.id, "T-2");
+});
+
+test("나를 기다려요: 답해야 할 질문은 답하기, 검토 중인 카드는 적용하기", () => {
+  const chat = [msg("me", "배너 만들어줘", NOW - H), msg("lead", "T-5 맡겼어요", NOW - H, ["T-5"]), msg("escalation", "색을 고를까요?", NOW, [], { escalation: { agentId: "m1", taskId: "T-5", path: ["m1"], options: ["파랑"], answer: null } })];
+  const tasks = [task("T-5", "배너 만들기", "running", NOW - H, { assignee: "m1" })];
+  const stuck = [{ id: "lead", role: "lead", taskId: null, status: "wait" }, { id: "m1", role: "mgr", taskId: "T-5", status: "block" }];
+  const [r] = requests(chat, tasks, stuck);
+  assert.equal(r.title, "배너 만들기");
+  assert.equal(r.waiting.kind, "answer");
+  assert.equal(r.waiting.task.id, "T-5");
+  const review = requests([msg("me", "표 고쳐줘", NOW - H)], [task("T-6", "표", "review", NOW - H)], agents)[0];
+  assert.equal(review.waiting.kind, "apply");
+});
+
+test("멈춘 일: 소식이 20분 넘게 없으면 멈춘 것 같아요", () => {
+  const chat = [msg("me", "로고 키워줘", NOW - 2 * H), msg("lead", "T-4 맡겼어요", NOW - 2 * H, ["T-4"])];
+  const tasks = [task("T-4", "로고", "running", NOW - 2 * H, { assignee: "m1" })];
+  const [r] = requests(chat, tasks, agents);
+  assert.equal(isStale(r, NOW), true);
+  assert.equal(isStale(r, NOW - 2 * H + 60_000), false);
+});
+
+test("실제 날짜: 오늘 · 어제 · 날짜", () => {
+  assert.equal(whenLabel(NOW, NOW), "오늘 15:00");
+  assert.equal(whenLabel(NOW - 24 * H, NOW), "어제 15:00");
+  assert.equal(whenLabel(new Date(2026, 11, 9, 14, 55).getTime(), NOW), "12/9");
 });

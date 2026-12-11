@@ -189,7 +189,7 @@ export type Eta = {
 const MIN = 60_000;
 /** 예상을 넘긴 막대를 올릴 때 기준으로 삼는 가장 짧은 전체 시간 (시작하자마자 알린 값으로는 막대가 확 뛰지 않게) */
 const SLOWEST = 5 * MIN;
-const OVERDUE = "예상보다 길어지는 중";
+export const OVERDUE = "예상보다 길어지는 중";
 
 /**
  * 예상 시간(`total`)을 넘긴 뒤의 막대: 알린 값(`from`)에서 시간이 갈수록 점점 느리게 95%로 다가간다.
