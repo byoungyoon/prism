@@ -46,7 +46,7 @@ export function LiveScreen({
       </div>
       <div className={agent.structured ? "flex min-h-0 flex-auto flex-col" : "min-h-0 flex-auto p-3"}>
         {agent.structured ? (
-          <Transcript projectId={projectId} agentId={agent.id} working={agent.status === "work"} />
+          <Transcript key={agent.id} projectId={projectId} agentId={agent.id} working={agent.status === "work"} />
         ) : live ? (
           <TerminalView ptyId={agent.ptyId} className="h-full w-full" />
         ) : (
