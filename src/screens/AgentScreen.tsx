@@ -3,8 +3,7 @@ import { api, type GitChange, type Task } from "../lib/api";
 import { ModelPicker } from "../components/ModelPicker";
 import { useApp, useCurrent } from "../store";
 import { ROLE_NAME, STATUS, elapsed, usd } from "../data/types";
-import { TerminalView } from "../components/LazyTerminal";
-import { Transcript } from "../components/Transcript";
+import { LiveScreen } from "../components/LiveScreen";
 import { ChevronLeft } from "../components/icons";
 import { MemberUsage } from "../components/TokenUse";
 import { catName } from "../components/critters/pixel/coats";
@@ -40,7 +39,6 @@ export function AgentScreen({ id }: { id: string }) {
   const isLight = !!cardId && (team?.lightTasks?.includes(cardId) ?? false);
   const detail = useCardDetail(team?.projectId, cardId, isLight);
 
-  const [text, setText] = useState("");
   const [confirmKill, setConfirmKill] = useState(false);
   const [changes, setChanges] = useState<GitChange[]>([]);
   const [sel, setSel] = useState<string | null>(null);
@@ -103,18 +101,10 @@ export function AgentScreen({ id }: { id: string }) {
   const parent = team.agents.find((a) => a.id === agent.parentId);
   const children = team.agents.filter((a) => a.parentId === id);
   const escs = team.chat.filter((m) => m.escalation && !m.escalation.answer && m.escalation.agentId === id);
-  const live = (agent.structured || agent.ptyId != null) && agent.status !== "off" && agent.status !== "done";
   const app = useApp.getState();
   const broken = isBroken(agent, team.tasks);
   const limitWait = !broken && isLimitWait(agent) && agent.status !== "off" && agent.status !== "done";
   const waitWord = waitingWord(agent, team);
-
-  const send = () => {
-    const v = text.trim();
-    if (!v) return;
-    void app.messageAgent(id, v);
-    setText("");
-  };
 
   return (
     <div className="flex min-h-0 flex-auto flex-col" style={{ color: "var(--text)" }}>
@@ -193,63 +183,8 @@ export function AgentScreen({ id }: { id: string }) {
 
       {/* wide: one row that fills the height, so each column scrolls inside itself; narrow: stacked and the page scrolls */}
       <div className="flex min-h-0 flex-auto flex-nowrap gap-3 overflow-hidden p-3 max-[820px]:flex-wrap max-[820px]:overflow-auto">
-        <section
-          aria-label={`${catName(agent)} 작업 화면`}
-          className={`flex min-h-0 min-w-0 flex-[999_1_560px] flex-col overflow-hidden rounded-2xl max-[820px]:h-[68dvh] max-[820px]:min-h-[420px] ${agent.structured ? "glass" : ""}`}
-          style={agent.structured ? undefined : { background: "var(--term-bg)", color: "#e9e1d5", boxShadow: "0 20px 40px rgba(120,90,50,0.22)" }}
-        >
-          <div
-            className="flex items-center gap-2.5 px-3.5 py-2.5 text-[12.5px]"
-            style={agent.structured ? { borderBottom: "1px solid var(--line)", color: "var(--text2)" } : { borderBottom: "1px solid rgba(255,240,220,0.10)", color: "#a89c8e" }}
-          >
-            <span className="truncate font-mono">claude · {agent.model} · {agent.cwd}</span>
-            <span className="flex-auto" />
-            <span className="shrink-0 whitespace-nowrap">{live ? "실시간 화면" : "작업 종료"}</span>
-          </div>
-          <div className={agent.structured ? "flex min-h-0 flex-auto flex-col" : "min-h-0 flex-auto p-3"}>
-            {agent.structured ? (
-              <Transcript projectId={team?.projectId ?? null} agentId={agent.id} working={agent.status === "work"} />
-            ) : live ? (
-              <TerminalView ptyId={agent.ptyId} className="h-full w-full" />
-            ) : (
-              <div className="flex h-full items-center justify-center text-[13px]" style={{ color: "#a89c8e" }}>
-                작업 종료
-              </div>
-            )}
-          </div>
-          <div
-            className="mx-3 mb-3 flex items-center gap-2.5 rounded-xl py-1.5 pl-3.5 pr-1.5"
-            style={
-              agent.structured
-                ? { background: "var(--chip)", border: "1px solid var(--line)" }
-                : { background: "rgba(255,248,238,0.07)", border: "1px solid rgba(255,240,220,0.14)" }
-            }
-          >
-            <span className="font-mono" style={{ color: "var(--amber)" }}>›</span>
-            <input
-              aria-label={`${catName(agent)}에게 메시지 보내기`}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  send();
-                }
-              }}
-              disabled={!live}
-              placeholder={parent ? `직접 지시하기 — 입력하면 ${catName(parent)}에게도 기록돼요` : "메시지 보내기"}
-              className="min-h-[34px] min-w-0 flex-auto border-0 bg-transparent font-mono text-[13px] outline-none"
-              style={{ color: agent.structured ? "var(--text)" : "#f3ece2" }}
-            />
-            <button
-              onClick={send}
-              disabled={!live || !text.trim()}
-              className="min-h-[34px] rounded-[9px] px-3.5 text-[13px] font-semibold disabled:opacity-50"
-              style={{ background: "var(--amber)", color: "#1c1814" }}
-            >
-              메시지 보내기
-            </button>
-          </div>
+        <section aria-label={`${catName(agent)} 작업 화면`} className="flex min-h-0 min-w-0 flex-[999_1_560px] flex-col max-[820px]:h-[68dvh] max-[820px]:min-h-[420px]">
+          <LiveScreen projectId={team?.projectId ?? null} agent={agent} parent={parent} className="min-h-0 flex-auto" />
         </section>
 
         <aside aria-label={`${catName(agent)} 정보`} className="flex min-h-0 min-w-0 max-w-[360px] flex-[1_1_320px] flex-col gap-3 overflow-y-auto">
