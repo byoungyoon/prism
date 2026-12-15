@@ -26,6 +26,121 @@ export function LeadColumn() {
   return many ? <UnifiedChat /> : <LeadChat />;
 }
 
+// The 총괄 chat's width on a desktop window: dragged on its right edge, kept on this device.
+const LEAD_KEY = "prism.leadWidth";
+const LEAD_MIN = 280;
+const LEAD_DEFAULT = 400;
+const CENTER_MIN = 400; // the office in the middle keeps at least this much
+const BOARD_W = 360; // the 작업 보드 on the right, when it is shown
+
+/** the widest the chat may be at this window width: 60% of the window, and the middle (and board) keep room */
+const leadMax = (vw: number, boardOn: boolean) =>
+  Math.max(LEAD_MIN, Math.min(Math.floor(vw * 0.6), vw - CENTER_MIN - (boardOn ? BOARD_W : 0) - 60));
+
+const readLeadWidth = () => {
+  try {
+    const n = Number(localStorage.getItem(LEAD_KEY));
+    return Number.isFinite(n) && n > 0 ? n : LEAD_DEFAULT;
+  } catch {
+    return LEAD_DEFAULT;
+  }
+};
+
+/** the 총괄 column with a drag handle on its right edge (the gap to the middle) */
+function ResizableLead({ boardOn }: { boardOn: boolean }) {
+  const [want, setWant] = useState(readLeadWidth);
+  const [vw, setVw] = useState(() => window.innerWidth);
+  const [dragging, setDragging] = useState(false);
+  useEffect(() => {
+    const on = () => setVw(window.innerWidth);
+    window.addEventListener("resize", on);
+    return () => window.removeEventListener("resize", on);
+  }, []);
+  const max = leadMax(vw, boardOn);
+  // the stored width is kept, so a window that grows again gets the wider column back
+  const width = Math.min(Math.max(want, LEAD_MIN), max);
+
+  const save = (w: number) => {
+    try {
+      localStorage.setItem(LEAD_KEY, String(w));
+    } catch {
+      /* private mode */
+    }
+  };
+
+  const startDrag = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const x0 = e.clientX;
+    const w0 = width;
+    const cap = leadMax(window.innerWidth, boardOn);
+    let last = w0;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+    setDragging(true);
+    const move = (ev: PointerEvent) => {
+      last = Math.round(Math.min(Math.max(w0 + ev.clientX - x0, LEAD_MIN), cap));
+      setWant(last);
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      setDragging(false);
+      save(last);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  };
+
+  const reset = () => {
+    setWant(LEAD_DEFAULT);
+    save(LEAD_DEFAULT);
+  };
+
+  // keyboard: ← → move the edge a little (the handle is a focusable separator)
+  const onKey = (e: React.KeyboardEvent) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const next = Math.min(Math.max(width + (e.key === "ArrowRight" ? 16 : -16), LEAD_MIN), max);
+    setWant(next);
+    save(next);
+  };
+
+  return (
+    <div
+      className="relative flex min-h-0 shrink-0 flex-col [&>section]:max-w-none [&>section]:min-w-0 [&>section]:flex-auto"
+      style={{ width }}
+    >
+      <LeadColumn />
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="총괄 채팅 너비 조절"
+        aria-valuemin={LEAD_MIN}
+        aria-valuemax={max}
+        aria-valuenow={width}
+        tabIndex={0}
+        title="끌어서 너비 바꾸기 · 더블클릭하면 기본 너비"
+        onPointerDown={startDrag}
+        onDoubleClick={reset}
+        onKeyDown={onKey}
+        className="group absolute inset-y-0 -right-[9px] z-10 flex w-[18px] cursor-col-resize items-center justify-center outline-none"
+      >
+        <span
+          className={`h-12 w-[3px] rounded-full transition-colors ${
+            dragging ? "bg-[var(--amber)]" : "bg-[var(--line)] group-hover:bg-[var(--amber)] group-focus-visible:bg-[var(--amber)]"
+          }`}
+        />
+      </div>
+    </div>
+  );
+}
+
 export const PHONE_TABS = [
   { id: "chat", label: "총괄" },
   { id: "feed", label: "사무실" },
@@ -72,7 +187,7 @@ export function DefaultMode() {
       </div>
     ) : (
     <div className="relative flex min-h-0 flex-auto gap-3 p-3">
-      {left && <LeadColumn />}
+      {left && <ResizableLead boardOn={right} />}
       <CenterPanel />
       {right && <TaskBoard />}
     </div>
