@@ -86,12 +86,15 @@ export function summaryOf(cards: Task[], chat: ChatMsg[]): string | null {
 /** 카드들에서 마지막으로 소식이 온 때 */
 const lastOf = (cards: Task[], at: number) => Math.max(at, ...cards.map((t) => Math.max(t.updatedAt, t.progress?.at ?? 0)));
 
-/** 나를 기다리는 일: 답해야 하는 질문 > 적용할 결과 > 실패한 결과. 없으면 null */
-export function waitingOf(cards: Task[], block: Block | null): Waiting | null {
+/** 실패한 카드가 이 시간보다 오래되었으면 나를 기다려요에 두지 않고 끝남으로 보낸다 */
+export const OLD_FAIL_MS = 3 * 24 * 60 * 60_000;
+
+/** 나를 기다리는 일: 답해야 하는 질문 > 적용할 결과 > 실패한 결과(최근 것만). 없으면 null */
+export function waitingOf(cards: Task[], block: Block | null, now = Date.now()): Waiting | null {
   if (block?.ask) return { kind: "answer", task: block.task, line: block.reason ? `답해 주세요: ${block.reason}` : "총괄이 물어보는 게 있어요. 답해 주세요" };
   const review = cards.filter((t) => t.stage === "review").sort((a, b) => b.updatedAt - a.updatedAt)[0];
   if (review) return { kind: "apply", task: review, line: "결과를 보고 적용할지 정해 주세요" };
-  if (block?.task.stage === "failed") return { kind: "result", task: block.task, line: "실패했어요. 결과를 보고 다시 시킬지 정해 주세요" };
+  if (block?.task.stage === "failed" && now - block.task.updatedAt <= OLD_FAIL_MS) return { kind: "result", task: block.task, line: "실패했어요. 결과를 보고 다시 시킬지 정해 주세요" };
   return null;
 }
 
@@ -108,6 +111,7 @@ const parentOf = (t: Task, agents: Who[]) => {
 
 export function requests(chat: ChatMsg[], tasks: Task[], agents: Who[]): Request[] {
   const byId = new Map(tasks.map((t) => [t.id, t]));
+  const now = Date.now();
   const climb = (t: Task, follow: boolean): Task => {
     let cur = t;
     for (let i = 0; i < 20; i++) {
@@ -144,17 +148,21 @@ export function requests(chat: ChatMsg[], tasks: Task[], agents: Who[]): Request
   const make = (key: string, said: string, at: number, list: Task[], old: boolean): Request => {
     const cards = [...list].sort((a, b) => a.createdAt - b.createdAt);
     const block = blockOf(cards, chat, agents);
+    const waiting = waitingOf(cards, block, now);
+    let status = statusOf(cards, agents);
+    // 오래 묵은 실패(아무것도 돌고 있지 않은)는 확인 필요가 아니라 끝남으로
+    if (status === "need" && !waiting && block?.task.stage === "failed" && !cards.some(open) && now - block.task.updatedAt > OLD_FAIL_MS) status = "done";
     return {
       key,
       title: cards[0]?.title ?? said,
       said,
       at,
       cards,
-      status: statusOf(cards, agents),
+      status,
       summary: summaryOf(cards, chat),
       old,
       block,
-      waiting: waitingOf(cards, block),
+      waiting,
       lastAt: lastOf(cards, at),
     };
   };
