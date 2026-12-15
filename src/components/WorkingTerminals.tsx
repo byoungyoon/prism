@@ -1,38 +1,34 @@
-// 팀 탭: 지금 일하는 팀원의 실제 터미널(작업자 화면과 같은 pty)을 격자로 화면 전체에 깐다.
-// 칸 머리는 얇은 한 줄(고양이 이름 · 카드 제목)이고 머리를 누르면 작업자 화면으로 간다. 칸 안에서 직접 입력·스크롤한다.
+// 팀 탭: 지금 일하는 팀원 한 명마다 '실시간 화면'(작업자 화면과 같은 컴포넌트)을 격자로 화면 전체에 깐다.
+// 칸 머리는 얇은 한 줄(고양이 이름 · 카드 제목)이고 머리를 누르면 작업자 화면으로 간다. 칸 맨 아래에서 바로 지시할 수 있다.
 import type { Agent, Project, Task, TeamSnapshot } from "../lib/api";
 import { useApp } from "../store";
 import { columnsFor } from "../lib/workingGrid";
-import { TerminalView } from "./LazyTerminal";
+import { LiveScreen } from "./LiveScreen";
 import { catName } from "./critters/pixel/coats";
 
-function Tile({ project, agent, task }: { project: Project; agent: Agent; task: Task | null }) {
+function Tile({ project, team, agent, task }: { project: Project; team: TeamSnapshot; agent: Agent; task: Task | null }) {
   const openIn = useApp((s) => s.openIn);
-  // 구조화된 작업자(대화 화면)는 터미널이 없어서 지금 하는 일 한마디로 보인다
-  const terminal = !agent.structured && agent.ptyId != null;
   return (
-    <div className="flex min-h-0 min-w-0 flex-col overflow-hidden rounded-xl" style={{ background: "var(--term-bg)", color: "#e9e1d5", boxShadow: "0 10px 24px rgba(120,90,50,0.18)" }}>
+    <div className="flex min-h-0 min-w-0 flex-col gap-1.5">
       <button
         type="button"
         aria-label={`${catName(agent)} 작업자 화면 열기`}
         onClick={() => openIn(project.id, { name: "agent", id: agent.id })}
-        className="flex min-w-0 shrink-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-3 py-1 text-left text-[12px]"
-        style={{ borderBottom: "1px solid rgba(255,240,220,0.10)", color: "#c9bfb1" }}
+        className="flex min-w-0 shrink-0 cursor-pointer items-center gap-2 border-0 bg-transparent px-1 py-0.5 text-left text-[12.5px]"
+        style={{ color: "var(--text2)" }}
       >
-        <span className="shrink-0 font-semibold" style={{ color: "#f4ece0" }}>
+        <span className="shrink-0 font-semibold" style={{ color: "var(--text)" }}>
           {catName(agent)}
         </span>
         <span className="min-w-0 flex-auto truncate">{task?.title ?? ""}</span>
       </button>
-      <div className="min-h-0 flex-auto p-1.5">
-        {terminal ? (
-          <TerminalView ptyId={agent.ptyId} tile fontSize={12} className="h-full w-full" />
-        ) : (
-          <p className="m-0 px-1.5 py-1 text-[12.5px] leading-snug" style={{ color: "#c9bfb1" }}>
-            {task?.progress?.note ?? "하는 중이에요"}
-          </p>
-        )}
-      </div>
+      <LiveScreen
+        projectId={team.projectId}
+        agent={agent}
+        parent={team.agents.find((a) => a.id === agent.parentId)}
+        compact
+        className="min-h-0 flex-auto"
+      />
     </div>
   );
 }
@@ -57,7 +53,7 @@ export function WorkingTerminals({ project, team }: { project: Project; team: Te
       }}
     >
       {working.map((a) => (
-        <Tile key={a.id} project={project} agent={a} task={team.tasks.find((t) => t.id === a.taskId) ?? null} />
+        <Tile key={a.id} project={project} team={team} agent={a} task={team.tasks.find((t) => t.id === a.taskId) ?? null} />
       ))}
     </section>
   );
