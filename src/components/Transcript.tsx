@@ -4,6 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { api, type TranscriptEntry } from "../lib/api";
 import { ReportFold, isReport, isReportBundle, splitReports } from "./ReportFold";
 import { Markdown } from "./Markdown";
+import { followAfterScroll } from "../lib/followScroll";
 
 /** What the screen shows: only the current conversation (after its last "session" mark), at most 400 lines. The saved record keeps all of it. */
 function shown(list: TranscriptEntry[]): TranscriptEntry[] {
@@ -113,14 +114,19 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
-    const gap = el.scrollHeight - el.scrollTop - el.clientHeight;
-    // at the bottom (by hand or by following) → pinned; the reader moving up → let go.
-    // content growing without a scroll move, or a clamp to the bottom, never counts as moving up
-    if (gap < 48) pinned.current = true;
-    else if (el.scrollTop < lastTop.current) pinned.current = false;
+    // 위로 올린 스크롤만 따라가기를 멈춘다. 프로그램이 맨 아래로 옮긴 스크롤·내용 줄어 밀린 스크롤은 올림이 아니다
+    pinned.current = followAfterScroll(pinned.current, { top: el.scrollTop, lastTop: lastTop.current, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight });
     lastTop.current = el.scrollTop;
     if (!pinned.current) anchor.current = topRow();
     setAway(!pinned.current);
+  };
+  const toBottom = () => {
+    const el = box.current;
+    if (!el) return;
+    pinned.current = true;
+    anchor.current = null;
+    setAway(false);
+    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
   // after every change of the rows: keep the reader on the same row (not pinned), the offsets are layout
   // values, so animations in flight don't shift them
@@ -144,25 +150,28 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
     const el = box.current;
     const inner = content.current;
     if (!el || !inner) return;
-    // any height change (new line, a long last line, the working dots, a box resize) re-pins while following;
-    // a smooth glide to the new bottom, so a fast stream reads as a slide, not a jump
-    const stick = (smooth: boolean) => {
+    // any height change (new line, a long last line, the working dots, a box resize, an image loading) re-pins
+    // while following. The first rows appear at the bottom at once; later ones glide down, so a stream reads as a slide.
+    let primed = false;
+    const stick = () => {
       if (!pinned.current) return;
-      if (smooth) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      if (primed) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
       else {
         el.scrollTop = el.scrollHeight;
         lastTop.current = el.scrollTop;
       }
+      if (inner.querySelector("[data-row]")) primed = true;
     };
-    const ro = new ResizeObserver(() => stick(true));
+    const ro = new ResizeObserver(stick);
     ro.observe(inner);
     ro.observe(el);
-    stick(false);
+    stick();
     return () => ro.disconnect();
   }, []);
   return (
     <div className="relative flex min-h-0 flex-auto flex-col">
-    <div ref={box} onScroll={onScroll} className="flex min-h-0 flex-auto flex-col overflow-y-auto p-4">
+    {/* overflow-anchor off: the browser must not move the reader on its own; following and the reader's place are kept here */}
+    <div ref={box} onScroll={onScroll} style={{ overflowAnchor: "none" }} className="flex min-h-0 flex-auto flex-col overflow-y-auto p-4">
      <div ref={content} className="relative flex min-h-full flex-col gap-2">
       {entries.length === 0 && <span className="m-auto text-[13px] text-ink-2">아직 주고받은 내용이 없어요.</span>}
       <AnimatePresence initial={false}>
@@ -184,10 +193,10 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
     </div>
     {away && (
       <button
-        onClick={() => box.current?.scrollTo({ top: box.current.scrollHeight, behavior: "smooth" })}
+        onClick={toBottom}
         className="glass absolute bottom-3 left-1/2 min-h-[32px] -translate-x-1/2 rounded-full px-3.5 text-[12.5px] font-medium"
       >
-        맨 아래로 ↓
+        ↓ 새 글
       </button>
     )}
     </div>
