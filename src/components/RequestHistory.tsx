@@ -1,8 +1,6 @@
-// 팀 탭: '내가 시킨 일'. 맨 위 '나를 기다려요'(내 답·적용·결과 확인이 필요한 일, 할 일 한 줄과 버튼),
-// 그 아래 '진행 중'(멈춘 일은 따로 표시하고 다시 시작), 맨 아래 접힌 '끝남'. 카드 전체를 누르면 자세히가 열린다.
-// 제목은 일의 짧은 이름, 내가 한 말은 작은 글씨 한 줄, 상태는 가장 최근 한 문장 (조각을 이어 붙이지 않는다).
-// 적용하기·결과 보기는 채팅으로 가지 않고 이 카드 안에서 바로 연다 (채팅에 그 카드가 없을 수도 있다).
-// 답하기만 채팅으로 간다 (질문은 채팅에서 받는다).
+// 팀 탭: 맨 위 '지금 일하는 팀원'의 실제 터미널(WorkingTerminals), 그 아래 '나를 기다려요'(얇은 줄 목록: 줄을 누르면 펼쳐진다),
+// 진행 중(멈춘 일은 따로 표시하고 다시 시작), 맨 아래 접힌 '끝남'. 카드 전체를 누르면 자세히가 열린다.
+// 적용하기·결과 보기·다시 시키기·치우기는 채팅으로 가지 않고 이 화면 안에서 한다. 답하기만 채팅으로 간다.
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
 import { api, type Agent, type Project, type Task, type TeamSnapshot } from "../lib/api";
 import { useApp } from "../store";
@@ -10,12 +8,13 @@ import { EtaBar } from "./EtaBar";
 import { RestartButton } from "./RestartButton";
 import { MergeActions } from "./MergeActions";
 import { ResultLinks } from "./TaskResult";
+import { WorkingTerminals } from "./WorkingTerminals";
 import { catName } from "./critters/pixel/coats";
 import { OVERDUE, eta, leading, steps } from "../lib/featureBoard";
 import { useDismissed } from "../lib/crew";
 import { isStale, requests, split, whenLabel, type Request, type Waiting } from "../lib/requestHistory";
 
-type Mode = "wait" | "live" | "done";
+type Mode = "live" | "done";
 
 const ACT = "min-h-8 shrink-0 cursor-pointer rounded-full border-0 px-3.5 text-[12.5px] font-semibold";
 const stop = (e: MouseEvent) => e.stopPropagation();
@@ -96,19 +95,88 @@ function Recover({ pid, task, who, label }: { pid: string; task: Task; who: Agen
 
 const whoOf = (t: Task, agents: Agent[]) => agents.find((a) => a.id === t.assignee) ?? agents.find((a) => a.role !== "lead" && a.taskId === t.id);
 
-/** 요청 한 장. 카드 전체를 누르면 자세히가 열린다 (안의 버튼은 펼치지 않는다) */
+/** 나를 기다려요 한 줄: 제목 · 태그 · 날짜 · 버튼 하나. 줄을 누르면 펼쳐서 자세히와 할 일을 본다 */
+function WaitRow({ r, project, team, now }: { r: Request; project: Project; team: TeamSnapshot; now: number }) {
+  const pid = project.id;
+  const w = r.waiting!;
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const goChat = useApp((s) => s.goChat);
+  const { dismiss } = useDismissed();
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      setOpen(!open);
+    }
+  };
+  // 실패한 카드 다시 시키기: 같은 카드에 이어서 한 번 더 시키고, 목록에서는 치운다
+  const redo = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.followUp(pid, w.task.id, `${w.task.title} 다시 해 주세요`);
+      dismiss(failKey(pid, w.task));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const act = () => (w.kind === "answer" ? goChat(pid, w.task.id) : setOpen(true));
+
+  return (
+    <li className="min-w-0">
+      <div
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        onKeyDown={onKey}
+        className="flex min-w-0 cursor-pointer items-center gap-2.5 rounded-lg px-3 py-2"
+        style={{ background: "var(--glass2)", boxShadow: open ? "0 0 0 2px var(--amber)" : "var(--shadow-sm)" }}
+      >
+        <span className="line-clamp-1 min-w-0 flex-auto text-[13px] font-semibold">{r.title}</span>
+        <Badge label={WAIT_TAG[w.kind]} tone="warn" />
+        <span className="shrink-0 text-[11.5px] text-ink-2">{whenLabel(r.at, now)}</span>
+        <button type="button" onClick={(e) => (stop(e), act())} className={`${ACT} min-h-7 px-3`} style={{ background: "var(--block)", color: "#fff" }}>
+          {WAIT_BTN[w.kind]}
+        </button>
+      </div>
+      {open && (
+        <div onClick={stop} className="flex flex-col gap-2.5 px-3 pt-2 pb-3 select-text">
+          <span className="rounded-lg px-2.5 py-1.5 text-[12.5px] leading-snug font-semibold break-words" style={{ background: WARN_BG, color: "var(--block-ink)" }}>
+            {w.line}
+          </span>
+          {w.kind === "result" && r.block?.reason && <span className="text-[12.5px] leading-snug break-words">{r.block.reason}</span>}
+          {w.kind === "apply" && <MergeActions project={project} task={w.task} />}
+          {w.kind === "result" && (
+            <>
+              <ResultLinks project={project} team={team} task={w.task} />
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" disabled={busy} onClick={redo} className={ACT} style={{ background: "var(--chip)", color: "var(--text)" }}>
+                  {busy ? "보내는 중" : "다시 시키기"}
+                </button>
+                <button type="button" onClick={() => dismiss(failKey(pid, w.task))} className={ACT} style={{ background: "var(--chip)", color: "var(--text)" }}>
+                  치우기
+                </button>
+              </div>
+              {err && <span className="text-[12px] break-words" style={{ color: "var(--block-ink)" }}>{err}</span>}
+            </>
+          )}
+          <Details r={r} agents={team.agents} />
+        </div>
+      )}
+    </li>
+  );
+}
+
+/** 요청 한 장(진행 중·끝남). 카드 전체를 누르면 자세히가 열린다 (안의 버튼은 펼치지 않는다) */
 function Card({ r, project, team, now, mode }: { r: Request; project: Project; team: TeamSnapshot; now: number; mode: Mode }) {
   const pid = project.id;
   const agents = team.agents;
   const all = team.tasks;
   const [open, setOpen] = useState(false);
-  // 나를 기다려요에서 누른 버튼이 여는 자리 (적용하기 → 적용 화면, 결과 보기 → 결과)
-  const [panel, setPanel] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
-  const goChat = useApp((s) => s.goChat);
-  const { dismiss } = useDismissed();
-  const w = mode === "wait" ? r.waiting : null;
   const stale = mode === "live" && isStale(r, now);
   const stuck = mode === "live" && !stale && r.block && !r.waiting ? r.block : null;
   const lead = mode === "live" && r.status === "run" && r.cards.length ? leading({ key: r.key, title: r.said, cards: r.cards, last: r.at, now: true }, agents) : undefined;
@@ -122,15 +190,13 @@ function Card({ r, project, team, now, mode }: { r: Request; project: Project; t
   // 상태 한 문장: 결과가 있으면 결과, 없으면 지금 하는 일 한마디
   const status = r.summary ?? (mode === "done" ? "끝났어요" : mode === "live" && !stale && !stuck && r.status === "run" ? (note ?? "하는 중이에요") : null);
 
-  const badge = w
-    ? { label: WAIT_TAG[w.kind], tone: "warn" as const }
-    : stale
-      ? { label: "멈춘 것 같아요", tone: "warn" as const }
-      : stuck
-        ? { label: "막힘", tone: "warn" as const }
-        : mode === "done"
-          ? { label: "끝남", tone: "done" as const }
-          : { label: "진행 중", tone: "run" as const };
+  const badge = stale
+    ? { label: "멈춘 것 같아요", tone: "warn" as const }
+    : stuck
+      ? { label: "막힘", tone: "warn" as const }
+      : mode === "done"
+        ? { label: "끝남", tone: "done" as const }
+        : { label: "진행 중", tone: "run" as const };
 
   const toggle = () => setOpen(!open);
   const onKey = (e: KeyboardEvent) => {
@@ -140,20 +206,6 @@ function Card({ r, project, team, now, mode }: { r: Request; project: Project; t
     }
   };
   const anchors = r.cards.map((t) => `task:${pid}:${t.id} report:${pid}:${t.id}`).join(" ") || undefined;
-
-  // 실패한 카드 다시 시키기: 같은 카드에 이어서 한 번 더 시키고, 목록에서는 치운다
-  const redo = async (t: Task) => {
-    setBusy(true);
-    setErr(null);
-    try {
-      await api.followUp(pid, t.id, `${t.title} 다시 해 주세요`);
-      dismiss(failKey(pid, t));
-    } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <li className="min-w-0">
@@ -173,11 +225,6 @@ function Card({ r, project, team, now, mode }: { r: Request; project: Project; t
         </span>
         {r.said.trim() !== r.title.trim() && <span className="line-clamp-1 text-[11.5px] text-ink-2">“{r.said.trim()}”</span>}
 
-        {w && (
-          <span className="rounded-lg px-2.5 py-1.5 text-[12.5px] leading-snug font-semibold break-words" style={{ background: WARN_BG, color: "var(--block-ink)" }}>
-            {w.line}
-          </span>
-        )}
         {status && <span className="line-clamp-2 text-[12.5px] leading-snug text-ink-2">{status}</span>}
 
         {stale && <Recover pid={pid} task={lead ?? r.cards[0]} who={whoOf(lead ?? r.cards[0], agents)} label={`멈춘 것 같아요 · 마지막 소식 ${whenLabel(r.lastAt, now)}`} />}
@@ -188,39 +235,6 @@ function Card({ r, project, team, now, mode }: { r: Request; project: Project; t
             who={stuck.stuckId ? agents.find((a) => a.id === stuck.stuckId) : undefined}
             label={stuck.reason ? `막혔어요 · ${stuck.reason}` : "막혔어요"}
           />
-        )}
-        {w && (
-          <div onClick={stop} className="flex flex-col gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => (w.kind === "answer" ? goChat(pid, w.task.id) : setPanel(!panel))}
-                aria-expanded={w.kind !== "answer" ? panel : undefined}
-                className={ACT}
-                style={{ background: "var(--block)", color: "#fff" }}
-              >
-                {WAIT_BTN[w.kind]}
-              </button>
-              {w.kind === "result" && (
-                <>
-                  <button type="button" disabled={busy} onClick={() => redo(w.task)} className={ACT} style={{ background: "var(--chip)", color: "var(--text)" }}>
-                    {busy ? "보내는 중" : "다시 시키기"}
-                  </button>
-                  <button type="button" onClick={() => dismiss(failKey(pid, w.task))} className={ACT} style={{ background: "var(--chip)", color: "var(--text)" }}>
-                    치우기
-                  </button>
-                </>
-              )}
-            </div>
-            {err && <span className="text-[12px] break-words" style={{ color: "var(--block-ink)" }}>{err}</span>}
-            {panel && w.kind === "apply" && <MergeActions project={project} task={w.task} />}
-            {panel && w.kind === "result" && (
-              <div className="flex flex-col gap-2 rounded-lg p-2.5" style={{ background: "var(--chip)" }}>
-                {r.block?.reason && <span className="text-[12.5px] leading-snug break-words select-text">{r.block.reason}</span>}
-                <ResultLinks project={project} team={team} task={w.task} />
-              </div>
-            )}
-          </div>
         )}
         {lead?.stage === "running" && trusted && <EtaBar task={lead} all={all} />}
 
@@ -263,38 +277,40 @@ export function RequestHistory({ project, team }: { project: Project; team: Team
   const list = requests(team.chat, team.tasks, team.agents).map((r): Request =>
     r.waiting?.kind === "result" && isDismissed(failKey(pid, r.waiting.task)) ? { ...r, waiting: null, status: "done" } : r,
   );
-  if (!list.length) return null;
   const { waiting, live, done } = split(list);
   return (
     <div aria-label="내가 시킨 일" className="flex min-w-0 flex-col gap-4">
+      <WorkingTerminals project={project} team={team} />
       {waiting.length > 0 && (
         <section aria-label="나를 기다려요" className="flex flex-col gap-1.5">
           <h3 className="m-0 flex items-center gap-2 px-1">
             <GroupTitle label="나를 기다려요" count={waiting.length} />
             <span className="h-px flex-auto" style={{ background: "var(--line)" }} />
           </h3>
-          <ul className={LIST}>
+          <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
             {waiting.map((r) => (
-              <Card key={r.key} r={r} project={project} team={team} now={now} mode="wait" />
+              <WaitRow key={r.key} r={r} project={project} team={team} now={now} />
             ))}
           </ul>
         </section>
       )}
-      <section aria-label="진행 중" className="flex flex-col gap-1.5">
-        <h3 className="m-0 flex items-center gap-2 px-1">
-          <GroupTitle label="진행 중" count={live.length} />
-          <span className="h-px flex-auto" style={{ background: "var(--line)" }} />
-        </h3>
-        {live.length ? (
-          <ul className={LIST}>
-            {live.map((r) => (
-              <Card key={r.key} r={r} project={project} team={team} now={now} mode="live" />
-            ))}
-          </ul>
-        ) : (
-          <p className="m-0 px-1 text-[12px] text-ink-2">지금 하는 일이 없어요.</p>
-        )}
-      </section>
+      {list.length > 0 && (
+        <section aria-label="진행 중" className="flex flex-col gap-1.5">
+          <h3 className="m-0 flex items-center gap-2 px-1">
+            <GroupTitle label="진행 중" count={live.length} />
+            <span className="h-px flex-auto" style={{ background: "var(--line)" }} />
+          </h3>
+          {live.length ? (
+            <ul className={LIST}>
+              {live.map((r) => (
+                <Card key={r.key} r={r} project={project} team={team} now={now} mode="live" />
+              ))}
+            </ul>
+          ) : (
+            <p className="m-0 px-1 text-[12px] text-ink-2">지금 하는 일이 없어요.</p>
+          )}
+        </section>
+      )}
       {done.length > 0 && (
         <section aria-label="끝남" className="flex flex-col gap-1.5">
           <h3 className="m-0">
