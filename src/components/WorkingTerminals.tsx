@@ -3,11 +3,14 @@
 import type { Agent, Project, Task, TeamSnapshot } from "../lib/api";
 import { useApp } from "../store";
 import { columnsFor } from "../lib/workingGrid";
+import { isWorkingNow, waitingWord } from "../lib/crew";
 import { LiveScreen } from "./LiveScreen";
 import { catName } from "./critters/pixel/coats";
 
 function Tile({ project, team, agent, task }: { project: Project; team: TeamSnapshot; agent: Agent; task: Task | null }) {
   const openIn = useApp((s) => s.openIn);
+  // 허락·질문 답을 기다리는 중이면 작은 표시를 단다 (칸은 그대로 남는다)
+  const waiting = waitingWord(agent, team);
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-1.5">
       <button
@@ -21,6 +24,11 @@ function Tile({ project, team, agent, task }: { project: Project; team: TeamSnap
           {catName(agent)}
         </span>
         <span className="min-w-0 flex-auto truncate">{task?.title ?? ""}</span>
+        {waiting && (
+          <span className="shrink-0 rounded px-1.5 py-px text-[11px] font-semibold" style={{ background: "var(--block-bg)", color: "var(--block-ink)" }}>
+            {waiting}
+          </span>
+        )}
       </button>
       <LiveScreen
         projectId={team.projectId}
@@ -34,7 +42,7 @@ function Tile({ project, team, agent, task }: { project: Project; team: TeamSnap
 }
 
 export function WorkingTerminals({ project, team }: { project: Project; team: TeamSnapshot }) {
-  const working = team.agents.filter((a) => a.role !== "lead" && a.status === "work");
+  const working = team.agents.filter((a) => a.role !== "lead" && isWorkingNow(a));
   if (!working.length)
     return (
       <div className="flex min-h-0 flex-auto items-center justify-center">
