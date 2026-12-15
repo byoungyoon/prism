@@ -10,7 +10,7 @@ function TeamSection({ project, team, multi }: { project: Project; team: TeamSna
   return (
     <section aria-label={`${project.name} 보고`} className="flex min-w-0 flex-col gap-2">
       {multi && <h2 className="m-0 px-1 pt-1 text-[14px] font-semibold">{project.name}</h2>}
-      <RequestHistory pid={project.id} chat={team.chat} tasks={team.tasks} agents={team.agents} />
+      <RequestHistory project={project} team={team} />
     </section>
   );
 }

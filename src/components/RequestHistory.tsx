@@ -1,14 +1,18 @@
 // 팀 탭: '내가 시킨 일'. 맨 위 '나를 기다려요'(내 답·적용·결과 확인이 필요한 일, 할 일 한 줄과 버튼),
 // 그 아래 '진행 중'(멈춘 일은 따로 표시하고 다시 시작), 맨 아래 접힌 '끝남'. 카드 전체를 누르면 자세히가 열린다.
 // 제목은 일의 짧은 이름, 내가 한 말은 작은 글씨 한 줄, 상태는 가장 최근 한 문장 (조각을 이어 붙이지 않는다).
-// 답·적용·결과는 여기서 직접 하지 않고 그 카드(채팅)로 간다.
+// 적용하기·결과 보기는 채팅으로 가지 않고 이 카드 안에서 바로 연다 (채팅에 그 카드가 없을 수도 있다).
+// 답하기만 채팅으로 간다 (질문은 채팅에서 받는다).
 import { useState, type KeyboardEvent, type MouseEvent } from "react";
-import type { Agent, ChatMsg, Task } from "../lib/api";
+import { api, type Agent, type Project, type Task, type TeamSnapshot } from "../lib/api";
 import { useApp } from "../store";
 import { EtaBar } from "./EtaBar";
 import { RestartButton } from "./RestartButton";
+import { MergeActions } from "./MergeActions";
+import { ResultLinks } from "./TaskResult";
 import { catName } from "./critters/pixel/coats";
 import { OVERDUE, eta, leading, steps } from "../lib/featureBoard";
+import { useDismissed } from "../lib/crew";
 import { isStale, requests, split, whenLabel, type Request, type Waiting } from "../lib/requestHistory";
 
 type Mode = "wait" | "live" | "done";
@@ -18,6 +22,8 @@ const stop = (e: MouseEvent) => e.stopPropagation();
 const WARN_BG = "color-mix(in srgb, var(--block) 10%, transparent)";
 const WAIT_BTN: Record<Waiting["kind"], string> = { answer: "답하기", apply: "적용하기", result: "결과 보기" };
 const WAIT_TAG: Record<Waiting["kind"], string> = { answer: "질문", apply: "적용 대기", result: "실패" };
+/** 실패한 카드를 치운 표시 키: 같은 카드가 다시 실패하면(updatedAt 변경) 다시 보인다 */
+const failKey = (pid: string, t: Task) => `fail:${pid}:${t.id}:${t.updatedAt}`;
 
 /** 상태 표지: 주의(막힘·멈춤·기다림) / 진행 / 끝남 */
 function Badge({ label, tone }: { label: string; tone: "warn" | "run" | "done" }) {
@@ -91,9 +97,17 @@ function Recover({ pid, task, who, label }: { pid: string; task: Task; who: Agen
 const whoOf = (t: Task, agents: Agent[]) => agents.find((a) => a.id === t.assignee) ?? agents.find((a) => a.role !== "lead" && a.taskId === t.id);
 
 /** 요청 한 장. 카드 전체를 누르면 자세히가 열린다 (안의 버튼은 펼치지 않는다) */
-function Card({ r, pid, agents, all, now, mode }: { r: Request; pid: string; agents: Agent[]; all: Task[]; now: number; mode: Mode }) {
+function Card({ r, project, team, now, mode }: { r: Request; project: Project; team: TeamSnapshot; now: number; mode: Mode }) {
+  const pid = project.id;
+  const agents = team.agents;
+  const all = team.tasks;
   const [open, setOpen] = useState(false);
+  // 나를 기다려요에서 누른 버튼이 여는 자리 (적용하기 → 적용 화면, 결과 보기 → 결과)
+  const [panel, setPanel] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const goChat = useApp((s) => s.goChat);
+  const { dismiss } = useDismissed();
   const w = mode === "wait" ? r.waiting : null;
   const stale = mode === "live" && isStale(r, now);
   const stuck = mode === "live" && !stale && r.block && !r.waiting ? r.block : null;
@@ -126,6 +140,20 @@ function Card({ r, pid, agents, all, now, mode }: { r: Request; pid: string; age
     }
   };
   const anchors = r.cards.map((t) => `task:${pid}:${t.id} report:${pid}:${t.id}`).join(" ") || undefined;
+
+  // 실패한 카드 다시 시키기: 같은 카드에 이어서 한 번 더 시키고, 목록에서는 치운다
+  const redo = async (t: Task) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.followUp(pid, t.id, `${t.title} 다시 해 주세요`);
+      dismiss(failKey(pid, t));
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <li className="min-w-0">
@@ -162,10 +190,36 @@ function Card({ r, pid, agents, all, now, mode }: { r: Request; pid: string; age
           />
         )}
         {w && (
-          <div onClick={stop} className="flex flex-wrap items-center gap-1.5">
-            <button type="button" onClick={() => goChat(pid, w.task.id)} className={ACT} style={{ background: "var(--block)", color: "#fff" }}>
-              {WAIT_BTN[w.kind]}
-            </button>
+          <div onClick={stop} className="flex flex-col gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => (w.kind === "answer" ? goChat(pid, w.task.id) : setPanel(!panel))}
+                aria-expanded={w.kind !== "answer" ? panel : undefined}
+                className={ACT}
+                style={{ background: "var(--block)", color: "#fff" }}
+              >
+                {WAIT_BTN[w.kind]}
+              </button>
+              {w.kind === "result" && (
+                <>
+                  <button type="button" disabled={busy} onClick={() => redo(w.task)} className={ACT} style={{ background: "var(--chip)", color: "var(--text)" }}>
+                    {busy ? "보내는 중" : "다시 시키기"}
+                  </button>
+                  <button type="button" onClick={() => dismiss(failKey(pid, w.task))} className={ACT} style={{ background: "var(--chip)", color: "var(--text)" }}>
+                    치우기
+                  </button>
+                </>
+              )}
+            </div>
+            {err && <span className="text-[12px] break-words" style={{ color: "var(--block-ink)" }}>{err}</span>}
+            {panel && w.kind === "apply" && <MergeActions project={project} task={w.task} />}
+            {panel && w.kind === "result" && (
+              <div className="flex flex-col gap-2 rounded-lg p-2.5" style={{ background: "var(--chip)" }}>
+                {r.block?.reason && <span className="text-[12.5px] leading-snug break-words select-text">{r.block.reason}</span>}
+                <ResultLinks project={project} team={team} task={w.task} />
+              </div>
+            )}
           </div>
         )}
         {lead?.stage === "running" && trusted && <EtaBar task={lead} all={all} />}
@@ -200,10 +254,15 @@ function GroupTitle({ label, count }: { label: string; count: number }) {
 
 const LIST = "m-0 grid list-none grid-cols-1 gap-2 p-0 xl:grid-cols-2";
 
-export function RequestHistory({ pid, chat, tasks, agents }: { pid: string; chat: ChatMsg[]; tasks: Task[]; agents: Agent[] }) {
+export function RequestHistory({ project, team }: { project: Project; team: TeamSnapshot }) {
+  const pid = project.id;
   const [doneOpen, setDoneOpen] = useState(false);
+  const { has: isDismissed } = useDismissed();
   const now = Date.now();
-  const list = requests(chat, tasks, agents);
+  // 치운 실패 카드는 나를 기다려요에서 빠지고 끝남으로 간다
+  const list = requests(team.chat, team.tasks, team.agents).map((r): Request =>
+    r.waiting?.kind === "result" && isDismissed(failKey(pid, r.waiting.task)) ? { ...r, waiting: null, status: "done" } : r,
+  );
   if (!list.length) return null;
   const { waiting, live, done } = split(list);
   return (
@@ -216,7 +275,7 @@ export function RequestHistory({ pid, chat, tasks, agents }: { pid: string; chat
           </h3>
           <ul className={LIST}>
             {waiting.map((r) => (
-              <Card key={r.key} r={r} pid={pid} agents={agents} all={tasks} now={now} mode="wait" />
+              <Card key={r.key} r={r} project={project} team={team} now={now} mode="wait" />
             ))}
           </ul>
         </section>
@@ -229,7 +288,7 @@ export function RequestHistory({ pid, chat, tasks, agents }: { pid: string; chat
         {live.length ? (
           <ul className={LIST}>
             {live.map((r) => (
-              <Card key={r.key} r={r} pid={pid} agents={agents} all={tasks} now={now} mode="live" />
+              <Card key={r.key} r={r} project={project} team={team} now={now} mode="live" />
             ))}
           </ul>
         ) : (
@@ -252,7 +311,7 @@ export function RequestHistory({ pid, chat, tasks, agents }: { pid: string; chat
           {doneOpen && (
             <ul className={LIST}>
               {done.map((r) => (
-                <Card key={r.key} r={r} pid={pid} agents={agents} all={tasks} now={now} mode="done" />
+                <Card key={r.key} r={r} project={project} team={team} now={now} mode="done" />
               ))}
             </ul>
           )}

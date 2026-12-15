@@ -103,7 +103,7 @@ test("진행 중과 적용됨을 나누고, 진행 중은 확인 필요가 맨 �
   const chat = [msg("me", "가", NOW - 3 * H), msg("me", "나", NOW - 2 * H), msg("me", "다", NOW - H)];
   const tasks = [
     task("T-1", "가", "done", NOW - 3 * H),
-    task("T-2", "나", "failed", NOW - 2 * H),
+    task("T-2", "나", "failed", Date.now() - 2 * H), // 실패는 3일 안의 것만 나를 기다려요 (requests 는 실제 시각 기준)
     task("T-3", "다", "running", NOW - H, { assignee: "m1" }),
   ];
   const { waiting, live, done } = split(requests(chat, tasks, agents));
@@ -138,4 +138,13 @@ test("실제 날짜: 오늘 · 어제 · 날짜", () => {
   assert.equal(whenLabel(NOW, NOW), "오늘 15:00");
   assert.equal(whenLabel(NOW - 24 * H, NOW), "어제 15:00");
   assert.equal(whenLabel(new Date(2026, 11, 9, 14, 55).getTime(), NOW), "12/9");
+});
+
+test("오래 묵은 실패(3일 넘음)는 나를 기다려요에 남지 않고 끝남으로 간다", () => {
+  const chat = [msg("me", "나", NOW - 9 * 24 * H)];
+  const tasks = [task("T-2", "나", "failed", Date.now() - 4 * 24 * H)];
+  const { waiting, live, done } = split(requests(chat, tasks, agents));
+  assert.deepEqual(waiting.map((r) => r.said), []);
+  assert.deepEqual(live.map((r) => r.said), []);
+  assert.deepEqual(done.map((r) => r.said), ["나"]);
 });
