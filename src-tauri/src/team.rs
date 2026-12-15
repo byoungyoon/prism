@@ -2680,6 +2680,8 @@ pub struct TeamManager {
     told: Mutex<HashSet<String>>,
     /// "project/card" → how many times an AI boss restarted its member (see `faults::MAX_AI_RESTARTS`)
     restarts: Mutex<HashMap<String, u32>>,
+    /// "project/card" → how many times its member was woken to report (see `unreported_card`)
+    nudges: Mutex<HashMap<String, u32>>,
     /// things the 총괄 couldn't be told because it was off, by project; handed over when it returns
     missed: Mutex<HashMap<String, Vec<String>>>,
     /// facts for the 총괄 that need no answer (the user applied/undid a card): said with its next wake, not on their own
@@ -2903,6 +2905,35 @@ fn idle_reviewers(agents: &[Agent], tasks: &[Task], now: u64, alive: &dyn Fn(&st
 
 fn card_open(stage: &str) -> bool {
     matches!(stage, "running" | "review")
+}
+
+/// How many times a member is woken to report one card whose turn ended without a report (per card).
+/// After that the silence is left to `faults::silent_faults`, which tells the boss.
+const NUDGE_MAX: u32 = 2;
+
+/// A 작업자, or a 팀장 with no member still open under it, whose turn just ended (status "wait") while its
+/// card is still running: it ended without calling `report`. Returns that card when it should be woken to
+/// report it. `tries`: nudges already sent for the card.
+fn unreported_card(a: &Agent, tasks: &[Task], tries: u32) -> Option<Task> {
+    if !matches!(a.role.as_str(), "worker" | "mgr") || a.status != "wait" || a.rest_since.is_some() || tries >= NUDGE_MAX {
+        return None;
+    }
+    let card = a.task_id.as_deref().and_then(|id| tasks.iter().find(|t| t.id == id))?;
+    if card.stage != "running" {
+        return None;
+    }
+    // a 팀장 that handed work down is waiting for its members, which is what it should be doing
+    let waits_for_members = a.role == "mgr" && tasks.iter().any(|t| t.requested_by == a.id && matches!(t.stage.as_str(), "queued" | "running" | "review"));
+    (!waits_for_members).then(|| card.clone())
+}
+
+/// The message that wakes a member to report its card.
+fn nudge_text(card: &Task) -> String {
+    format!(
+        "[Prism 알림] 맡은 카드 {}({})의 결과를 아직 보고하지 않았어요. 일이 끝났으면 지금 report 도구로 보고해 주세요(status, summary, check). 아직 할 일이 남았으면 이어서 하고, 끝나면 보고하세요.",
+        card.id,
+        short(&card.title, 40)
+    )
 }
 
 /// A reopened card: running again, its member working on it again. Its conversation (`session_id`)
@@ -3571,7 +3602,7 @@ impl TeamManager {
     pub fn new(app: AppHandle, pty: Pty, port: u16, token: String) -> Self {
         let data_dir = app.path().app_data_dir().unwrap_or_else(|_| std::env::temp_dir().join("prism"));
         let tokens = Mutex::new(crate::tokens::Ledger::load(data_dir.join("usage.json")));
-        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), model_renew_pending: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new(), saved_hash: Mutex::default(), git_gate: Mutex::default() }
+        Self { app, pty, teams: Mutex::default(), port, token, data_dir, perm_waiters: Mutex::default(), perm_batches: Mutex::default(), permission_turns: Mutex::default(), drivers: Mutex::default(), transcripts: Mutex::default(), usage: Mutex::default(), dirty: Mutex::default(), outbox: Mutex::default(), sent: Mutex::default(), report_turns: Mutex::default(), report_queue: Mutex::default(), delivered: Mutex::default(), cursor_calls: Mutex::default(), launches: Mutex::default(), renewing: Mutex::default(), compacting: Mutex::default(), compacted: Mutex::default(), handovers: Mutex::default(), model_renew_pending: Mutex::default(), told: Mutex::default(), restarts: Mutex::default(), nudges: Mutex::default(), missed: Mutex::default(), notes: Mutex::default(), cli_waits: Mutex::default(), tokens, watchdog: std::sync::Once::new(), saved_hash: Mutex::default(), git_gate: Mutex::default() }
     }
 
     /// Adds the token figures a team's screens show to its snapshot.
@@ -4626,6 +4657,19 @@ impl TeamManager {
                         if role != "lead" && role != DECK_ID {
                             self.queue_fault(pid, aid);
                         }
+                    }
+                }
+                // a 작업자·팀장 whose turn ended with its card still running never reported it: wake it to report
+                // (a few times per card at most; after that the silence goes to the boss as a fault)
+                if !error && role != "lead" {
+                    let card_id = team.agent(aid).and_then(|a| a.task_id.clone()).unwrap_or_default();
+                    let key = format!("{pid}/{card_id}");
+                    let tries = self.nudges.lock().unwrap().get(&key).copied().unwrap_or(0);
+                    let woken = team.agent(aid).and_then(|a| unreported_card(a, &team.tasks, tries)).map(|card| nudge_text(&card));
+                    if let Some(text) = woken {
+                        *self.nudges.lock().unwrap().entry(key).or_insert(0) += 1;
+                        team.log(format!("{name}이(가) {card_id}를 보고하지 않고 턴을 끝내서 다시 깨웠다."), None);
+                        self.inject(team, aid, text);
                     }
                 }
                 // the 총괄's `/compact` (see `renew_by_itself`) ended: the same conversation goes on, nothing is shown
@@ -6642,11 +6686,18 @@ impl TeamManager {
                         // held a moment: reports arriving together reach the 총괄 as one message
                         self.queue_report(&team.project.id, Report { task_id: tid.clone(), message: head, hint, tag: !closed });
                     } else {
+                        let msg = format!("{head}{hint}");
+                        let key = format!("{}/{parent}", team.project.id);
                         if !closed {
-                            self.report_turns.lock().unwrap().insert(format!("{}/{parent}", team.project.id), vec![tid.clone()]);
+                            self.report_turns.lock().unwrap().insert(key.clone(), vec![tid.clone()]);
                         }
                         team.set_status(&parent, "work");
-                        self.inject(team, &parent, format!("{head}{hint}"));
+                        if !self.inject(team, &parent, msg.clone()) {
+                            // the 팀장 can't take it (its session is gone): the 총괄 hears it instead, so the report isn't lost
+                            self.report_turns.lock().unwrap().remove(&key);
+                            team.set_status(&parent, "wait");
+                            self.tell_boss(team, None, Some(&tid), msg);
+                        }
                     }
                 }
                 "보고를 전달했어요. 이제 멈추고 기다리세요.".into()
@@ -9800,6 +9851,49 @@ mod handover_tests {
             progress: None,
         };
         (agent, vec![task])
+    }
+
+    #[test]
+    fn a_worker_whose_turn_ends_on_a_running_card_is_woken_to_report_it() {
+        let (a, tasks) = worker("worker", "wait", "running", 0);
+        let card = unreported_card(&a, &tasks, 0).expect("ended without reporting: woken");
+        assert_eq!(card.id, "t-1");
+        assert!(nudge_text(&card).contains("t-1") && nudge_text(&card).contains("report"));
+        // the nudge is sent a few times at most, then the silence is left to the fault check
+        assert!(unreported_card(&a, &tasks, NUDGE_MAX - 1).is_some());
+        assert!(unreported_card(&a, &tasks, NUDGE_MAX).is_none());
+    }
+
+    #[test]
+    fn a_turn_that_reported_or_is_still_working_or_resting_is_not_woken() {
+        for stage in ["review", "done", "failed"] {
+            let (a, tasks) = worker("worker", "wait", stage, 0);
+            assert!(unreported_card(&a, &tasks, 0).is_none(), "{stage}: already reported");
+        }
+        let (a, tasks) = worker("worker", "work", "running", 0);
+        assert!(unreported_card(&a, &tasks, 0).is_none(), "mid-turn: not over yet");
+        let (a, tasks) = worker("worker", "block", "running", 0);
+        assert!(unreported_card(&a, &tasks, 0).is_none(), "waiting on a permission: not a silent stop");
+        let (mut a, tasks) = worker("worker", "wait", "running", 0);
+        a.rest_since = Some(1);
+        assert!(unreported_card(&a, &tasks, 0).is_none(), "resting in the lounge");
+        let (a, tasks) = worker("lead", "wait", "running", 0);
+        assert!(unreported_card(&a, &tasks, 0).is_none(), "the 총괄 has its own wake-up");
+    }
+
+    #[test]
+    fn a_manager_is_woken_only_when_no_member_of_its_is_still_open() {
+        let (a, mut tasks) = worker("mgr", "wait", "running", 0);
+        let mut child = tasks[0].clone();
+        child.id = "t-2".into();
+        child.requested_by = a.id.clone();
+        child.stage = "running".into();
+        tasks.push(child.clone());
+        assert!(unreported_card(&a, &tasks, 0).is_none(), "handed work down and waiting for it: expected");
+        tasks[1].stage = "review".into();
+        assert!(unreported_card(&a, &tasks, 0).is_none(), "a member's result still waiting for it to merge: expected");
+        tasks[1].stage = "done".into();
+        assert!(unreported_card(&a, &tasks, 0).is_some(), "members are all closed: it should report too");
     }
 
     #[test]
