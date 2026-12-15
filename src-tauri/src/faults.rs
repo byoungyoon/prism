@@ -94,11 +94,20 @@ pub fn is_broken(a: &Agent, tasks: &[Task]) -> bool {
     a.stuck.as_deref().is_some_and(|r| classify(r) != Kind::Limit) && on_open_work(a, tasks).is_some()
 }
 
+/// Is this member waiting on the user's answer — an open 허락 request or a question (끝나지 않은 질문)?
+/// While it is, the member is still working: it is never woken to report, never called silent.
+pub fn asked_user(agent_id: &str, chat: &[ChatMsg]) -> bool {
+    chat.iter().any(|m| {
+        m.permission.as_ref().is_some_and(|p| p.agent_id == agent_id && p.answer.is_none())
+            || m.escalation.as_ref().is_some_and(|e| e.agent_id == agent_id && e.answer.is_none())
+    })
+}
+
 /// Quiet for a good reason, judged by real signals: a tool still running (up to `TOOL_STUCK_MS`), a
 /// request waiting for the user's answer, or a 팀장 whose members still have open cards.
 pub fn waiting_legitimately(a: &Agent, tasks: &[Task], chat: &[ChatMsg], now: u64) -> bool {
     a.tool_since.is_some_and(|t| now.saturating_sub(t) <= TOOL_STUCK_MS)
-        || chat.iter().any(|m| m.permission.as_ref().is_some_and(|p| p.agent_id == a.id && p.answer.is_none()) || m.escalation.as_ref().is_some_and(|e| e.agent_id == a.id && e.answer.is_none()))
+        || asked_user(&a.id, chat)
         || (a.role == "mgr" && tasks.iter().any(|t| t.requested_by == a.id && matches!(t.stage.as_str(), "queued" | "running" | "review")))
 }
 
@@ -240,6 +249,37 @@ mod tests {
         // working or asking the user is not "stopped"
         let busy = vec![member("W1", "worker", "block", "T-1"), member("W2", "worker", "work", "T-1")];
         assert!(silent_faults(&busy, &tasks, late, &alive).is_empty());
+    }
+
+    #[test]
+    fn a_member_waiting_for_an_answer_is_not_silent_nor_stopped() {
+        use crate::team::{Permission, Escalation};
+        let tasks = vec![card("T-1", "running", "lead")];
+        let late = IDLE_NO_REPORT_MS + 1;
+        let alive = |_: &str| true;
+        let perm = |agent: &str, answer: Option<&str>| ChatMsg {
+            id: 7,
+            kind: "permission".into(),
+            text: String::new(),
+            task_ids: vec![],
+            at: 0,
+            escalation: None,
+            permission: Some(Permission { agent_id: agent.into(), tool: "Bash".into(), detail: "npm i".into(), answer: answer.map(String::from), decider: None, decided_by: None }),
+            batch: vec![],
+        };
+        // a 허락 request open for W1: still working, and not a fault however long it waits
+        let w1 = member("W1", "worker", "block", "T-1");
+        let open = vec![perm("W1", None)];
+        assert!(asked_user("W1", &open));
+        assert!(silent_faults(std::slice::from_ref(&w1), &tasks, late, &alive).is_empty());
+        assert!(!is_broken(&w1, &tasks));
+        assert!(waiting_legitimately(&w1, &tasks, &open, late));
+        // a question (escalation) open for W1 counts the same way
+        let esc = vec![ChatMsg { escalation: Some(Escalation { agent_id: "W1".into(), task_id: None, path: vec![], options: vec![], answer: None }), permission: None, ..perm("W1", None) }];
+        assert!(asked_user("W1", &esc));
+        // answered: W1 is no longer asked, and another member's open request is not W1's
+        assert!(!asked_user("W1", &[perm("W1", Some("allow"))]));
+        assert!(!asked_user("W1", &[perm("W2", None)]));
     }
 
     #[test]

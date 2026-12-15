@@ -154,8 +154,14 @@ export const loungeOnlyCrew = (team: TeamSnapshot): { agent: Agent; reported: bo
 export const inOffice = (team: TeamSnapshot | undefined): boolean =>
   !!team && (team.agents.some((a) => a.status !== "off" && a.status !== "done") || loungeOnlyCrew(team).length > 0);
 
-/** Members working right now (or stuck asking). */
-export const busyCrew = (team: TeamSnapshot) => liveCrew(team).filter((a) => a.status === "work" || a.status === "block");
+/**
+ * Still on the job: working, or blocked while a 허락 request / question waits for the answer
+ * (`block` is that wait — the card is still running, so it must not drop out of the screens).
+ */
+export const isWorkingNow = (a: Agent) => a.status === "work" || a.status === "block";
+
+/** Members working right now (or waiting on an answer from the user). */
+export const busyCrew = (team: TeamSnapshot) => liveCrew(team).filter(isWorkingNow);
 
 /** The name on a card: its member's, or the one the card kept after the member was cleared. */
 export const whoDid = (team: TeamSnapshot, task: Task) => team.agents.find((a) => a.id === task.assignee)?.name ?? task.who ?? null;

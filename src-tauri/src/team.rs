@@ -6271,9 +6271,7 @@ impl TeamManager {
             });
         }
         // answered or timed out, the member goes on either way — unless it's still waiting for another answer
-        let still_waiting = team.chat.iter().any(|m| {
-            m.permission.as_ref().is_some_and(|p| p.agent_id == aid && p.answer.is_none()) || m.escalation.as_ref().is_some_and(|e| e.agent_id == aid && e.answer.is_none())
-        });
+        let still_waiting = crate::faults::asked_user(&aid, &team.chat);
         if !still_waiting && team.agent(&aid).is_some_and(|a| a.status == "block") {
             team.set_status(&aid, "work");
         }
@@ -6302,9 +6300,15 @@ impl TeamManager {
         let Some(team) = teams.get_mut(pid) else { return };
         let Some(agent) = team.agent(aid).cloned() else { return };
         match event {
-            "UserPromptSubmit" => team.set_status(aid, "work"),
+            // a message or a tool finishing while a 허락 request or a question is still open does not
+            // mean the answer came: the member stays blocked (waiting) until `resolve_permission` / the answer
+            "UserPromptSubmit" => {
+                if !crate::faults::asked_user(aid, &team.chat) {
+                    team.set_status(aid, "work");
+                }
+            }
             "PostToolUse" => {
-                if agent.status == "block" {
+                if agent.status == "block" && !crate::faults::asked_user(aid, &team.chat) {
                     team.set_status(aid, "work");
                 }
                 if let Some(act) = Activity::of(&payload) {
@@ -9872,6 +9876,9 @@ mod handover_tests {
         }
         let (a, tasks) = worker("worker", "work", "running", 0);
         assert!(unreported_card(&a, &tasks, 0).is_none(), "mid-turn: not over yet");
+        // waiting for the 허락 answer (blocked): never woken to report
+        let (a, tasks) = worker("worker", "block", "running", 0);
+        assert!(unreported_card(&a, &tasks, 0).is_none(), "blocked on a question: still working");
         let (a, tasks) = worker("worker", "block", "running", 0);
         assert!(unreported_card(&a, &tasks, 0).is_none(), "waiting on a permission: not a silent stop");
         let (mut a, tasks) = worker("worker", "wait", "running", 0);

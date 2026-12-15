@@ -4,7 +4,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { api, type TranscriptEntry } from "../lib/api";
 import { ReportFold, isReport, isReportBundle, splitReports } from "./ReportFold";
 import { Markdown } from "./Markdown";
-import { followAfterScroll } from "../lib/followScroll";
+import { UP_KEYS, followAfterScroll, movedUp } from "../lib/followScroll";
 
 /** What the screen shows: only the current conversation (after its last "session" mark), at most 400 lines. The saved record keeps all of it. */
 function shown(list: TranscriptEntry[]): TranscriptEntry[] {
@@ -111,14 +111,51 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
     }
     return null;
   };
+  // 따라가기를 멈춘다 (사용자가 직접 위로 올렸을 때만 부른다)
+  const stopFollow = () => {
+    const el = box.current;
+    if (!el || !pinned.current) return;
+    pinned.current = false;
+    anchor.current = topRow();
+    setAway(true);
+  };
+  const snap = (el: HTMLDivElement) => ({ top: el.scrollTop, lastTop: lastTop.current, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight });
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
-    // 위로 올린 스크롤만 따라가기를 멈춘다. 프로그램이 맨 아래로 옮긴 스크롤·내용 줄어 밀린 스크롤은 올림이 아니다
-    pinned.current = followAfterScroll(pinned.current, { top: el.scrollTop, lastTop: lastTop.current, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight });
+    // 스크롤 이벤트만으로는 멈추지 않는다 (프로그램이 옮긴 스크롤·내용 줄어 밀린 스크롤 무시). 스크롤바를 끌어 올린 것만 멈춤.
+    if (grabbing.current && movedUp(snap(el))) stopFollow();
+    pinned.current = followAfterScroll(pinned.current, snap(el));
     lastTop.current = el.scrollTop;
     if (!pinned.current) anchor.current = topRow();
     setAway(!pinned.current);
+  };
+  // 사용자 입력만 멈춤으로 본다: 휠 위, 터치로 위로 끌기, 위쪽 키, 스크롤바 끌기
+  const onWheel = (e: React.WheelEvent) => {
+    if (e.deltaY < 0) stopFollow();
+  };
+  const lastY = useRef<number | null>(null);
+  const onTouchStart = (e: React.TouchEvent) => {
+    lastY.current = e.touches[0]?.clientY ?? null;
+  };
+  const onTouchMove = (e: React.TouchEvent) => {
+    const y = e.touches[0]?.clientY;
+    if (y == null) return;
+    if (lastY.current != null && y > lastY.current) stopFollow(); // 손가락이 아래로 = 내용이 위로
+    lastY.current = y;
+  };
+  const onKeyDown = (e: React.KeyboardEvent) => {
+    if (UP_KEYS.has(e.key)) stopFollow();
+  };
+  // 스크롤바(오른쪽 띠)를 누른 채로 끌면 grabbing. 끌어 올리는 스크롤만 멈춤으로 본다.
+  const grabbing = useRef(false);
+  const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = box.current;
+    if (!el) return;
+    if (e.clientX > el.getBoundingClientRect().left + el.clientWidth) {
+      grabbing.current = true;
+      window.addEventListener("pointerup", () => (grabbing.current = false), { once: true });
+    }
   };
   const toBottom = () => {
     const el = box.current;
@@ -128,13 +165,16 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
     setAway(false);
     el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   };
-  // after every change of the rows: keep the reader on the same row (not pinned), the offsets are layout
+  // after every change of the rows: while following, go to the bottom at once (no smooth scroll, so a stream
+  // of new lines can't cancel it halfway). Otherwise keep the reader on the same row; the offsets are layout
   // values, so animations in flight don't shift them
   useLayoutEffect(() => {
     const el = box.current;
     const inner = content.current;
     if (!el || !inner) return;
     if (pinned.current) {
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
       anchor.current = null;
       return;
     }
@@ -150,17 +190,12 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
     const el = box.current;
     const inner = content.current;
     if (!el || !inner) return;
-    // any height change (new line, a long last line, the working dots, a box resize, an image loading) re-pins
-    // while following. The first rows appear at the bottom at once; later ones glide down, so a stream reads as a slide.
-    let primed = false;
+    // height changes that don't come with a new entry (a long last line, the working dots, a box resize,
+    // an image loading) re-pin at once while following
     const stick = () => {
       if (!pinned.current) return;
-      if (primed) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-      else {
-        el.scrollTop = el.scrollHeight;
-        lastTop.current = el.scrollTop;
-      }
-      if (inner.querySelector("[data-row]")) primed = true;
+      el.scrollTop = el.scrollHeight;
+      lastTop.current = el.scrollTop;
     };
     const ro = new ResizeObserver(stick);
     ro.observe(inner);
@@ -171,7 +206,18 @@ export function Transcript({ projectId, agentId, working }: { projectId: string 
   return (
     <div className="relative flex min-h-0 flex-auto flex-col">
     {/* overflow-anchor off: the browser must not move the reader on its own; following and the reader's place are kept here */}
-    <div ref={box} onScroll={onScroll} style={{ overflowAnchor: "none" }} className="flex min-h-0 flex-auto flex-col overflow-y-auto p-4">
+    <div
+      ref={box}
+      tabIndex={-1}
+      onScroll={onScroll}
+      onWheel={onWheel}
+      onTouchStart={onTouchStart}
+      onTouchMove={onTouchMove}
+      onKeyDown={onKeyDown}
+      onPointerDown={onPointerDown}
+      style={{ overflowAnchor: "none" }}
+      className="flex min-h-0 flex-auto flex-col overflow-y-auto p-4"
+    >
      <div ref={content} className="relative flex min-h-full flex-col gap-2">
       {entries.length === 0 && <span className="m-auto text-[13px] text-ink-2">아직 주고받은 내용이 없어요.</span>}
       <AnimatePresence initial={false}>
