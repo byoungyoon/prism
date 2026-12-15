@@ -72,18 +72,54 @@ function keepReadingPosition(term: Terminal, host: HTMLElement): () => void {
   };
 }
 
+/**
+ * One PTY can be on screen in several places at once (the worker's own screen and a team-tab tile).
+ * Each place has its own xterm, so output is written once into each and never twice into one.
+ * The size is shared: the place mounted last (top of the stack) sets the PTY size; the others draw
+ * at that same size (clipped, not reflowed), so two places never fight over resize.
+ */
+interface Sizer {
+  /** draw at the size the top place chose */
+  apply(cols: number, rows: number): void;
+  /** the top place: fit to its own box and tell the PTY */
+  refit(): void;
+}
+const sizers = new Map<number, Sizer[]>();
+
+function enlist(id: number, s: Sizer) {
+  sizers.set(id, [...(sizers.get(id) ?? []), s]);
+  s.refit();
+}
+
+function leave(id: number, s: Sizer) {
+  const rest = (sizers.get(id) ?? []).filter((x) => x !== s);
+  if (rest.length) sizers.set(id, rest);
+  else sizers.delete(id);
+  rest[rest.length - 1]?.refit();
+}
+
+function isTop(id: number, s: Sizer) {
+  const list = sizers.get(id) ?? [];
+  return list[list.length - 1] === s;
+}
+
+function settle(id: number, cols: number, rows: number) {
+  for (const s of sizers.get(id) ?? []) s.apply(cols, rows);
+  void pty.resize(id, cols, rows);
+}
+
 interface Props {
   /** Attach to an existing backend PTY (an agent). It keeps running after unmount. */
   ptyId?: number | null;
   /** Without `ptyId`: spawn a private shell here, killed on unmount. */
   cwd?: string;
-  /** Small preview: no input, no cursor, smaller font. */
-  preview?: boolean;
+  /** A small place in a grid (team tab): no WebGL, no focus grab; it still takes input and scrolls. */
+  tile?: boolean;
   fontSize?: number;
   className?: string;
 }
 
-export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props) {
+export function TerminalView({ ptyId, cwd, tile, fontSize, className }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   // the reader has scrolled up from the newest output: stop following and offer a way back down
@@ -95,11 +131,10 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
 
     const term = new Terminal({
       fontFamily: '"JetBrains Mono Variable", "JetBrains Mono", D2Coding, Menlo, Consolas, monospace',
-      fontSize: fontSize ?? (preview ? 10 : 13),
+      fontSize: fontSize ?? 13,
       lineHeight: 1.2,
-      cursorBlink: !preview,
+      cursorBlink: true,
       cursorInactiveStyle: "none",
-      disableStdin: !!preview,
       allowTransparency: true,
       scrollback: 5_000, // about 3–5 thousand lines kept; the oldest go first
       theme,
@@ -113,7 +148,7 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
     const sync = () => setUp(term.buffer.active.viewportY < term.buffer.active.baseY);
     const scrolled = term.onScroll(sync);
     const written = term.onWriteParsed(sync);
-    if (!preview) {
+    if (!tile) {
       try {
         const webgl = new WebglAddon();
         webgl.onContextLoss(() => webgl.dispose());
@@ -128,7 +163,24 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
     let id: number | undefined = ptyId ?? undefined;
     let detach: (() => void) | undefined;
     let disposed = false;
+    let listed = false;
     const owned = ptyId == null;
+    // a reader at the bottom keeps following the newest line through a size change; one scrolled up stays put
+    const keepBottom = (change: () => void) => {
+      const { viewportY, baseY } = term.buffer.active;
+      const wasAtBottom = viewportY >= baseY;
+      change();
+      if (wasAtBottom) term.scrollToBottom();
+      sync();
+    };
+    const sizer: Sizer = {
+      apply: (cols, rows) => keepBottom(() => term.resize(cols, rows)),
+      refit: () => {
+        if (id == null) return;
+        keepBottom(() => fit.fit());
+        settle(id, term.cols, term.rows);
+      },
+    };
 
     (async () => {
       try {
@@ -138,26 +190,24 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
           return;
         }
         detach = await pty.attach(id, (b) => term.write(b));
-        if (disposed) detach();
-        else if (!preview) void pty.resize(id, term.cols, term.rows);
+        if (disposed) {
+          detach();
+          return;
+        }
+        listed = true;
+        enlist(id, sizer);
       } catch (err) {
         term.write(`\x1b[31m터미널 연결 실패: ${err}\x1b[0m\r\n`);
       }
     })();
 
-    const input = term.onData((d) => id != null && !preview && void pty.write(id, d));
-    // previews don't own the PTY size; the full view does
-    const resize = term.onResize(({ cols, rows }) => id != null && !preview && void pty.resize(id, cols, rows));
-    // a resize (or the cell changing height) keeps a reader who was at the bottom on the newest line
+    const input = term.onData((d) => id != null && void pty.write(id, d));
+    // only the top place's box decides the size; the others are drawn at it
     const observer = new ResizeObserver(() => {
-      const { viewportY, baseY } = term.buffer.active;
-      const wasAtBottom = viewportY >= baseY;
-      fit.fit();
-      if (wasAtBottom) term.scrollToBottom();
-      sync();
+      if (id != null && isTop(id, sizer)) sizer.refit();
     });
     observer.observe(host);
-    if (!preview) term.focus();
+    if (!tile) term.focus();
 
     return () => {
       disposed = true;
@@ -167,17 +217,17 @@ export function TerminalView({ ptyId, cwd, preview, fontSize, className }: Props
       written.dispose();
       termRef.current = null;
       input.dispose();
-      resize.dispose();
       detach?.();
+      if (listed && id != null) leave(id, sizer);
       if (owned && id != null) void pty.kill(id);
       term.dispose();
     };
-  }, [ptyId, cwd, preview, fontSize]);
+  }, [ptyId, cwd, tile, fontSize]);
 
   return (
     <div className={`relative ${className ?? ""}`}>
-      <div ref={hostRef} className="h-full w-full" />
-      {up && !preview && (
+      <div ref={hostRef} className="h-full w-full overflow-hidden" />
+      {up && (
         <button
           onClick={() => termRef.current?.scrollToBottom()}
           className="absolute bottom-3 left-1/2 min-h-[32px] -translate-x-1/2 rounded-full px-3.5 text-[12.5px] font-semibold"
