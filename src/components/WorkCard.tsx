@@ -71,8 +71,9 @@ function Status({ phase }: { phase: Phase }) {
   );
 }
 
-function Row({ task, phase, report, project }: { task: Task; phase: Phase; report?: string; project?: Project }) {
-  const [open, setOpen] = useState(false);
+/** `startOpen`: the card was opened with '자세히', so each row starts with its full report showing. */
+function Row({ task, phase, report, project, startOpen }: { task: Task; phase: Phase; report?: string; project?: Project; startOpen?: boolean }) {
+  const [open, setOpen] = useState(!!startOpen);
   const [shots, setShots] = useState(false);
   // the full report: the worker's own words, then what the 총괄 said about it
   const detail = [task.summary?.trim(), report?.trim()].filter(Boolean).join("\n\n---\n\n");
@@ -193,7 +194,7 @@ export function WorkCard({ group, tasks, project, leadBusy }: { group: WorkGroup
         </button>
         {head.folded && !open && <FoldedSummary cards={cards} onMore={() => setOpen(true)} />}
         {showRows && project && waiting.length >= 2 && <MergeAllButton project={project} tasks={waiting} />}
-        {showRows && cards.map((t, i) => <Row key={t.id} task={t} phase={phases[i]} report={group.reports[t.id]?.text} project={project} />)}
+        {showRows && cards.map((t, i) => <Row key={t.id} task={t} phase={phases[i]} report={group.reports[t.id]?.text} project={project} startOpen={head.folded} />)}
       </div>
       {closing && <p className="m-0 px-1 text-[12.5px] leading-snug text-ink-2 select-text">{closing}</p>}
     </div>
