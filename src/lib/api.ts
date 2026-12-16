@@ -303,6 +303,8 @@ export interface TeamSnapshot {
   chat: ChatMsg[];
   /** the PPTX tab's own conversation (apart from the 총괄's `chat`). Missing in demo snapshots */
   deckChat?: ChatMsg[];
+  /** the person's messages still waiting in the 총괄's line (their place), for the chat's "대기 중" mark */
+  waiting?: { msgId: number; position: number }[];
   /** the PPTX tab's AI once it has started (not one of `agents`) */
   deck?: Agent | null;
   events: LogEvent[];
@@ -722,6 +724,8 @@ export const api = {
   stopTeam: (projectId: string) => call<void>("team_stop", { projectId }),
   getTeam: (projectId: string) => call<TeamSnapshot | null>("team_get", { projectId }),
   sendToLead: (projectId: string, text: string) => call<void>("lead_send", { projectId, text: SLIDES ? withViewedFile(projectId, text) : text }),
+  /** takes back a message still waiting in the 총괄's line (not yet sent to it) */
+  cancelToLead: (projectId: string, msgId: number) => call<void>("lead_cancel", { projectId, msgId }),
   /** a message for the PPTX tab's AI (its own conversation, not the 총괄's); it starts or comes back as needed */
   sendToDeck: (projectId: string, text: string) => call<void>("deck_send", { projectId, text }),
   /** end the 총괄's conversation and start a fresh one: it writes a hand-over memo first (cards and workers stay) */

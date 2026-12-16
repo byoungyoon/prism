@@ -13,6 +13,7 @@ mod lead_watch;
 mod live_deck;
 mod login_code;
 mod folders;
+mod inbox;
 mod perms;
 mod projects;
 mod prompts;
@@ -377,6 +378,7 @@ pub fn run() {
             team::attach_bytes,
             team::team_get,
             team::lead_send,
+            team::lead_cancel,
             team::deck_send,
             team::lead_renew,
             team::task_follow_up,

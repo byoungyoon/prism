@@ -49,6 +49,12 @@ impl ReportQueue {
         self.held.remove(pid);
     }
 
+    /// Every report held for the team right now, as one message, whatever the time: the 총괄's queue takes
+    /// them ahead of a person's message that came after them.
+    pub fn take_all(&mut self, pid: &str) -> Option<Outgoing> {
+        self.held.remove(pid).map(|(_, reports)| bundle(reports))
+    }
+
     /// The held reports as one message, once it's time. `busy`: the 총괄 is in the middle of a turn.
     /// `renewing`: it is writing its hand-over memo, and anything sent now would be lost with it.
     pub fn take_due(&mut self, pid: &str, now: u64, busy: bool, renewing: bool) -> Option<Outgoing> {
@@ -158,6 +164,17 @@ mod tests {
         q.push("p", report("T-1"), 0);
         assert_eq!(q.take_due("p", MAX_HOLD_MS, false, true), None);
         assert!(q.take_due("p", MAX_HOLD_MS, true, false).is_some());
+    }
+
+    #[test]
+    fn take_all_releases_what_is_held_without_waiting() {
+        let mut q = ReportQueue::default();
+        q.push("p", report("T-1"), 0);
+        q.push("p", report("T-2"), 100);
+        let out = q.take_all("p").expect("held");
+        assert_eq!(out.cards, ["T-1", "T-2"]);
+        assert!(!q.waiting("p"));
+        assert_eq!(q.take_all("p"), None);
     }
 
     #[test]
