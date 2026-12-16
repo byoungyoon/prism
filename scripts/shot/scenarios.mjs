@@ -377,6 +377,46 @@ const SCENARIOS = {
   },
 
   // 팀이 많을 때: 팀 요약 탭이 가로로 넘치는 경우
+  // 오늘 탭 확인용: 팀 5개, 오늘 끝난 카드 70개(팀원마다 줄이 나뉘게), 전날부터 이어진 카드 1개,
+  // 진행 중 4 · 검토 대기 6 · 대기 5 카드. 시간은 호출 시각 기준 오늘 아침~지금.
+  "today-many": (now) => {
+    const H = 3_600_000;
+    const MIN = 60_000;
+    const dayStart = (() => {
+      const d = new Date(now);
+      d.setHours(0, 0, 0, 0);
+      return d.getTime();
+    })();
+    const end = now - 10 * MIN;
+    const t0 = Math.max(dayStart, Math.min(dayStart + 8 * H, end - 9 * H));
+    const names = ["데모팀", "디자인팀", "bank", "portfolio-site", "TeamSystem-UI"];
+    const people = ["민지", "준호", "서연", "현우"];
+    const TITLES = ["가격표 페이지 개편", "표 컴포넌트 만들기", "요금 데이터 정리", "결제 모듈 설치", "약관 링크 고치기", "로고 정리", "로그인 화면 다듬기", "검색 결과 정렬", "알림 문구 고치기", "차트 색 맞추기", "엑셀 내보내기 버그", "빌드 스크립트 정리", "다크 테마 대비 올리기", "도움말 링크 연결", "설정 저장 확인"];
+    let seed = 7;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const projects = names.map((n, i) => project(now, `p${i}`, n));
+    const agents = names.map((_, ti) => [agent(now, `p${ti}-l`, "총괄", "lead", "work", null), ...people.map((p, wi) => agent(now, `p${ti}-w${wi}`, p, "worker", "wait", null))]);
+    const tasks = names.map(() => []);
+    const who = (ti, wi) => people[wi];
+    for (let k = 0; k < 70; k++) {
+      const ti = k % 5;
+      const wi = Math.floor(k / 5) % 4;
+      const reported = t0 + rnd() * (end - t0);
+      const dur = (5 + rnd() * 35) * MIN;
+      const title = `${TITLES[k % TITLES.length]}${k >= TITLES.length ? ` ${Math.floor(k / TITLES.length) + 1}` : ""}`;
+      tasks[ti].push(task(now, `d${k}`, title, `p${ti}-w${wi}`, "done", `p${ti}-l`, { who: who(ti, wi), startedAt: reported - dur, reportedAt: reported, updatedAt: reported }));
+    }
+    // 전날 밤에 시작해 오늘 아침에 끝난 카드 (막대는 그날 첫 활동부터 ◀ 표시)
+    tasks[0].push(task(now, "prev", "어제부터 한 이관 작업", "p0-w0", "done", "p0-l", { who: "민지", startedAt: dayStart - 3 * H, reportedAt: Math.min(t0 + 1.5 * H, end), updatedAt: Math.min(t0 + 1.5 * H, end) }));
+    for (let k = 0; k < 4; k++) tasks[k].push(task(now, `r${k}`, `지금 하는 일 ${k + 1}`, `p${k}-w${k % 4}`, "running", `p${k}-l`, { who: people[k % 4], startedAt: Math.max(dayStart, now - (12 + k * 9) * MIN) }));
+    for (let k = 0; k < 6; k++) tasks[k % 5].push(task(now, `v${k}`, `검토 기다리는 카드 ${k + 1}`, `p${k % 5}-w${k % 4}`, "review", `p${k % 5}-l`, { who: people[k % 4], startedAt: Math.max(dayStart, now - 60 * MIN), reportedAt: now - 20 * MIN, updatedAt: now - 20 * MIN }));
+    for (let k = 0; k < 5; k++) tasks[k].push(task(now, `q${k}`, `곧 할 카드 ${k + 1}`, null, "queued", `p${k}-l`, { who: null }));
+    const teams = {};
+    names.forEach((_, ti) => {
+      teams[`p${ti}`] = team(now, `p${ti}`, names[ti], agents[ti], tasks[ti]);
+    });
+    return { prefs: prefs(), projects, teams, focus: "p0", edit: null };
+  },
   multi: (now) => {
     const names = ["데모팀", "디자인팀", "bank", "portfolio-site", "TeamSystem-UI", "re-qu-test"];
     const projects = names.map((n, i) => project(now, `p${i}`, n));

@@ -1,6 +1,6 @@
 // Small safe markdown renderer for chat bubbles: tables, bold, italic, lists, headings,
 // inline code, code blocks, links. Never inserts raw HTML — everything is built as React nodes.
-import { Fragment, memo, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useState, type ReactNode } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
 const INLINE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*|__[^_\n]+?__)|(\[[^\]\n]+\]\([^)\s]+\))|(https?:\/\/[^\s<>)]+)|(\*[^*\s][^*\n]*?\*)/g;
@@ -22,6 +22,41 @@ function Link({ href, children }: { href: string; children: ReactNode }) {
     >
       {children}
     </a>
+  );
+}
+
+/** 코드 칸: 긴 줄은 칸 안에서 줄바꿈(가로 스크롤 없음), 오른쪽 위 '복사'는 원문 그대로 복사 */
+function CodeBlock({ code }: { code: string }) {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const t = window.setTimeout(() => setCopied(false), 1500);
+    return () => window.clearTimeout(t);
+  }, [copied]);
+  const copy = () => {
+    void navigator.clipboard
+      .writeText(code)
+      .then(() => setCopied(true))
+      .catch(() => {});
+  };
+  return (
+    <div className="relative m-0">
+      <pre
+        className="m-0 rounded-lg py-2 pl-2.5 pr-16 font-mono text-[12px] leading-relaxed"
+        style={{ background: "var(--chip)", maxWidth: "100%", whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}
+      >
+        <code>{code}</code>
+      </pre>
+      <button
+        type="button"
+        onClick={copy}
+        className="absolute right-1.5 top-1.5 rounded px-1.5 py-0.5 text-[11px] text-ink-2 hover:text-ink"
+        style={{ background: "var(--bg2)", border: "1px solid var(--line)" }}
+        aria-label="코드 복사"
+      >
+        {copied ? "복사됨" : "복사"}
+      </button>
+    </div>
   );
 }
 
@@ -78,11 +113,7 @@ function parse(src: string): Block[] {
       i++;
       while (i < lines.length && !lines[i].trim().startsWith(fence[1])) code.push(lines[i++]);
       i++;
-      blocks.push(
-        <pre key={key++} className="m-0 overflow-x-auto rounded-lg px-2.5 py-2 font-mono text-[12px] leading-snug" style={{ background: "var(--chip)", maxWidth: "100%" }}>
-          <code style={{ whiteSpace: "pre", overflowWrap: "normal" }}>{code.join("\n")}</code>
-        </pre>,
-      );
+      blocks.push(<CodeBlock key={key++} code={code.join("\n")} />);
       continue;
     }
     if (isRow(line) && i + 1 < lines.length && isSep(lines[i + 1]) && !isSep(line)) {

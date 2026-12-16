@@ -8,7 +8,7 @@ import { LeadChat } from "../components/LeadChat";
 import { UnifiedChat } from "../components/UnifiedChat";
 import { TaskBoard } from "../components/TaskBoard";
 import { CenterOffice } from "../components/office/CenterOffice";
-import { TodayPanel, TODAY_W } from "../components/today/TodayPanel";
+import { TodayPanel } from "../components/today/TodayPanel";
 import { useNarrow } from "./useNarrow";
 
 /** Center of the 관제탑: every team's reports (the 작업 보드 on the right shows the floors). */
@@ -35,8 +35,8 @@ const CENTER_MIN = 400; // the office in the middle keeps at least this much
 const BOARD_W = 360; // the 작업 보드 on the right, when it is shown
 
 /** the widest the chat may be at this window width: 60% of the window, and the middle (and board) keep room */
-const leadMax = (vw: number, boardOn: boolean, todayW: number) =>
-  Math.max(LEAD_MIN, Math.min(Math.floor(vw * 0.6), vw - CENTER_MIN - (boardOn ? BOARD_W : 0) - todayW - 60));
+const leadMax = (vw: number, boardOn: boolean) =>
+  Math.max(LEAD_MIN, Math.min(Math.floor(vw * 0.6), vw - CENTER_MIN - (boardOn ? BOARD_W : 0) - 60));
 
 const readLeadWidth = () => {
   try {
@@ -48,7 +48,7 @@ const readLeadWidth = () => {
 };
 
 /** the 총괄 column with a drag handle on its right edge (the gap to the middle) */
-function ResizableLead({ boardOn, todayW }: { boardOn: boolean; todayW: number }) {
+function ResizableLead({ boardOn }: { boardOn: boolean }) {
   const [want, setWant] = useState(readLeadWidth);
   const [vw, setVw] = useState(() => window.innerWidth);
   const [dragging, setDragging] = useState(false);
@@ -57,7 +57,7 @@ function ResizableLead({ boardOn, todayW }: { boardOn: boolean; todayW: number }
     window.addEventListener("resize", on);
     return () => window.removeEventListener("resize", on);
   }, []);
-  const max = leadMax(vw, boardOn, todayW);
+  const max = leadMax(vw, boardOn);
   // the stored width is kept, so a window that grows again gets the wider column back
   const width = Math.min(Math.max(want, LEAD_MIN), max);
 
@@ -73,7 +73,7 @@ function ResizableLead({ boardOn, todayW }: { boardOn: boolean; todayW: number }
     e.preventDefault();
     const x0 = e.clientX;
     const w0 = width;
-    const cap = leadMax(window.innerWidth, boardOn, todayW);
+    const cap = leadMax(window.innerWidth, boardOn);
     let last = w0;
     const prevCursor = document.body.style.cursor;
     const prevSelect = document.body.style.userSelect;
@@ -189,9 +189,8 @@ export function DefaultMode() {
       </div>
     ) : (
     <div className="relative flex min-h-0 flex-auto gap-3 p-3">
-      {left && <ResizableLead boardOn={right} todayW={TODAY_W} />}
+      {left && <ResizableLead boardOn={right} />}
       <CenterPanel />
-      <TodayPanel />
       {right && <TaskBoard />}
     </div>
     );

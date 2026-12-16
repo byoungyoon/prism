@@ -24,9 +24,13 @@ export interface Bar {
   who: string;
   /** 같은 팀원이면 같은 색 */
   color: string;
+  teamId: string;
+  teamName: string;
   start: number;
   end: number;
   running: boolean;
+  /** 전날 시작한 카드: 막대는 그날 0시(잘린 시작)부터 그린다 */
+  fromPrev: boolean;
 }
 
 const colorOf = (who: string) => {
@@ -56,16 +60,16 @@ export function barsOn(teams: TeamSnapshot[], key: string, now: number): { done:
   for (const team of teams) {
     for (const t of team.tasks) {
       const who = whoOf(t);
-      const base = { id: t.id, title: t.title, who, color: colorOf(who) };
+      const base = { id: t.id, title: t.title, who, color: colorOf(who), teamId: team.projectId, teamName: team.projectName };
       if (t.stage === "done") {
         const end = t.reportedAt ?? t.updatedAt;
         const start = Math.min(t.startedAt ?? end, end - MIN_BAR);
         const c = clipTo(start, Math.max(end, start + MIN_BAR), day);
-        if (c) done.push({ ...base, ...c, running: false });
+        if (c) done.push({ ...base, ...c, running: false, fromPrev: start < day.start });
       } else if (t.stage === "running" && isToday) {
         const start = t.startedAt ?? t.createdAt;
         const c = clipTo(start, Math.max(now, start + MIN_BAR), day);
-        if (c) running.push({ ...base, ...c, running: true });
+        if (c) running.push({ ...base, ...c, running: true, fromPrev: start < day.start });
       }
     }
   }
@@ -81,17 +85,45 @@ export function doneDays(teams: TeamSnapshot[]): Set<string> {
   return out;
 }
 
-/** 진행 중·대기 중·검토 대기 카드 (오늘 해야 할 일 자동 목록) */
-export const openCards = (teams: TeamSnapshot[]): { task: Task; who: string; label: string }[] =>
-  teams
-    .flatMap((team) => team.tasks)
-    .filter((t) => t.stage === "queued" || t.stage === "running" || t.stage === "review")
-    .sort((a, b) => a.createdAt - b.createdAt)
-    .map((task) => ({
-      task,
-      who: whoOf(task),
-      label: task.stage === "running" ? "진행 중" : task.stage === "review" ? "검토 대기" : "대기",
-    }));
+export type OpenStage = "running" | "review" | "queued";
+export interface OpenCard {
+  task: Task;
+  who: string;
+  stage: OpenStage;
+  label: string;
+  teamId: string;
+  teamName: string;
+}
+export interface OpenTeam {
+  teamId: string;
+  teamName: string;
+  items: OpenCard[];
+  /** 진행 중 카드가 있는 팀 */
+  running: boolean;
+}
+
+const OPEN_RANK: Record<OpenStage, number> = { running: 0, review: 1, queued: 2 };
+const OPEN_LABEL: Record<OpenStage, string> = { running: "진행 중", review: "검토 대기", queued: "대기" };
+
+/** 진행 중·검토 대기·대기 카드를 팀별로 묶는다 (팀 안은 진행 중 → 검토 대기 → 대기, 같으면 먼저 만든 순) */
+export function openByTeam(teams: TeamSnapshot[]): OpenTeam[] {
+  const out = new Map<string, OpenTeam>();
+  const all = teams.flatMap((team) =>
+    team.tasks
+      .filter((t): t is Task & { stage: OpenStage } => t.stage === "queued" || t.stage === "running" || t.stage === "review")
+      .map((task) => ({ task, who: whoOf(task), stage: task.stage, label: OPEN_LABEL[task.stage], teamId: team.projectId, teamName: team.projectName })),
+  );
+  all.sort((a, b) => OPEN_RANK[a.stage] - OPEN_RANK[b.stage] || a.task.createdAt - b.task.createdAt);
+  for (const c of all) {
+    let g = out.get(c.teamId);
+    if (!g) out.set(c.teamId, (g = { teamId: c.teamId, teamName: c.teamName, items: [], running: false }));
+    g.items.push(c);
+    if (c.stage === "running") g.running = true;
+  }
+  // 팀 순서는 프로젝트 탭 순서
+  const order = new Map(teams.map((t, i) => [t.projectId, i]));
+  return [...out.values()].sort((a, b) => (order.get(a.teamId) ?? 0) - (order.get(b.teamId) ?? 0));
+}
 
 /** 막대를 겹치지 않게 줄(lane)에 나눈다. lanes는 전체 줄 수 */
 export function layoutLanes<T extends { start: number; end: number }>(items: T[]): (T & { lane: number; lanes: number })[] {
@@ -106,23 +138,64 @@ export function layoutLanes<T extends { start: number; end: number }>(items: T[]
   return placed.map((it) => ({ ...it, lanes: Math.max(1, ends.length) }));
 }
 
-/** 시간축 범위(정시 단위). 기본 08~22시, 그 밖의 막대가 있으면 넓힌다. */
-export function hourRange(key: string, spans: { start: number; end: number }[], now: number): { from: number; to: number } {
+const PAD = 30 * 60_000;
+
+/**
+ * 시간축 범위: 그날 실제 일이 있는 구간만. 앞은 첫 일 30분 전, 뒤는 마지막 일 30분 뒤(오늘이면 지금까지).
+ * 전날부터 이어진 막대는 시작 시각을 범위 계산에 넣지 않는다(왼쪽 끝 ◀ 표시로 그린다). 막대가 없으면 null.
+ */
+export function ganttRange(bars: Bar[], key: string, now: number): { from: number; to: number } | null {
+  if (bars.length === 0) return null;
   const day = dayBounds(key);
-  let from = 8;
-  let to = 22;
-  const extend = (t: number) => {
-    const h = Math.floor((t - day.start) / HOUR);
-    const hc = Math.ceil((t - day.start) / HOUR);
-    if (h < from) from = h;
-    if (hc > to) to = hc;
-  };
-  for (const s of spans) {
-    extend(s.start);
-    extend(s.end);
+  const anchored = bars.filter((b) => !b.fromPrev);
+  const pool = anchored.length ? anchored : bars;
+  let from = Math.min(...pool.map((b) => b.start));
+  const last = Math.max(...pool.map((b) => b.end));
+  // 오늘이면 끝은 지금(진행 중 막대가 늘어난 끝), 아니면 마지막 일 30분 뒤
+  const to0 = last + PAD;
+  from = Math.max(day.start, from - PAD);
+  let to = Math.min(day.end, key === dayKey(now) ? Math.max(to0, now) : to0);
+  if (to - from < HOUR) to = Math.min(day.end, from + HOUR);
+  return { from, to };
+}
+
+export interface GanttMember {
+  who: string;
+  color: string;
+  /** 겹치는 막대는 옆 줄로 나뉜다 (lanes: 이 팀원의 줄 수) */
+  lanes: number;
+  bars: (Bar & { lane: number; lanes: number })[];
+}
+export interface GanttTeam {
+  teamId: string;
+  teamName: string;
+  count: number;
+  /** 팀의 막대 전부 (접힌 줄에 한 줄로 합쳐 그린다) */
+  bars: Bar[];
+  /** 지금 일하는 카드가 있는 팀 */
+  live: boolean;
+  members: GanttMember[];
+}
+
+/** 막대를 팀 → 팀원 순으로 묶는다 (팀원 줄은 처음 일한 순) */
+export function ganttTeams(bars: Bar[]): GanttTeam[] {
+  const teams = new Map<string, { teamName: string; byWho: Map<string, Bar[]>; all: Bar[] }>();
+  for (const b of bars) {
+    let t = teams.get(b.teamId);
+    if (!t) teams.set(b.teamId, (t = { teamName: b.teamName, byWho: new Map(), all: [] }));
+    t.all.push(b);
+    const list = t.byWho.get(b.who) ?? [];
+    list.push(b);
+    t.byWho.set(b.who, list);
   }
-  if (key === dayKey(now)) extend(now);
-  return { from: Math.max(0, from), to: Math.min(24, to) };
+  return [...teams].map(([teamId, t]) => {
+    const members = [...t.byWho].map(([who, list]) => {
+      const laid = layoutLanes(list);
+      return { who, color: list[0].color, lanes: Math.max(1, ...laid.map((x) => x.lanes)), bars: laid };
+    });
+    members.sort((a, b) => Math.min(...a.bars.map((x) => x.start)) - Math.min(...b.bars.map((x) => x.start)));
+    return { teamId, teamName: t.teamName, count: t.all.length, bars: t.all, live: t.all.some((b) => b.running), members };
+  });
 }
 
 // ── 직접 적는 할 일 (날짜별, 앱을 다시 켜도 남도록 localStorage) ──

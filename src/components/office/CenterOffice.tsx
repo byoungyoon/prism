@@ -2,11 +2,13 @@
 // the 작업 보드) — each team's name with
 // small badges for cards running and waiting to merge, and a red mark when someone is stuck; the full
 // numbers are in the tooltip — and below it the office where the team's cats work. Picking a team's
-// tab shows that team's work summary board instead; the 사무실 tab brings the office back.
+// tab shows that team's work summary board instead; the 사무실 tab brings the office back. The 📅 오늘 tab
+// (right after 사무실) shows the today dashboard in the whole middle.
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useBoardTeams, useOfficeTeams, waitsForMe } from "../../store";
 import type { TeamSnapshot } from "../../lib/api";
 import { ReportFeed } from "../ReportFeed";
+import { TodayPanel } from "../today/TodayPanel";
 import { Office } from "./Office";
 import { busyCrew, liveCrew } from "../../lib/crew";
 import "./office.css";
@@ -49,11 +51,14 @@ function useTabScroll(picked: string | null) {
 export function CenterOffice() {
   const shown = useOfficeTeams();
   const [open, setOpen] = useState<string | null>(null);
+  // the 📅 오늘 tab: the whole middle becomes the dashboard (picking a team or 사무실 leaves it)
+  const [today, setToday] = useState(false);
   // the teams on the 작업 보드 (총괄 in), busy or not
   const teamTabs = useBoardTeams();
   // the open team lost its tab: back to the office, and stay there if the tab comes back later
   const pick = open && teamTabs.some((s) => s.project.id === open) ? open : null;
   if (open && !pick) setOpen(null);
+
   const tabs = useTabScroll(pick);
   const members = shown.reduce((n, s) => n + liveCrew(s.team).length, 0);
   const busy = shown.reduce((n, s) => n + busyCrew(s.team).length, 0);
@@ -73,8 +78,11 @@ export function CenterOffice() {
             if (el.scrollWidth > el.clientWidth && Math.abs(e.deltaY) > Math.abs(e.deltaX)) el.scrollLeft += e.deltaY;
           }}
         >
-          <button role="tab" aria-selected={!pick} onClick={() => setOpen(null)} className={`of-tab${pick ? "" : " on"}`} title={`팀원 ${members}명 · 일하는 중 ${busy}명`}>
+          <button role="tab" aria-selected={!pick && !today} onClick={() => { setOpen(null); setToday(false); }} className={`of-tab${pick || today ? "" : " on"}`} title={`팀원 ${members}명 · 일하는 중 ${busy}명`}>
             <span className="of-tab-name">🏢 사무실</span>
+          </button>
+          <button role="tab" aria-selected={today} onClick={() => { setOpen(null); setToday(true); }} className={`of-tab${today ? " on" : ""}`} title="오늘 한 일 · 해야 할 일 · 달력">
+            <span className="of-tab-name">📅 오늘</span>
           </button>
           {teamTabs.map(({ project, team }) => {
             const asks = team.chat.filter(waitsForMe).length;
@@ -84,7 +92,7 @@ export function CenterOffice() {
             const on = pick === project.id;
             const detail = [`진행 ${running} · 적용 대기 ${review} · 완료 ${count(team, "done")}`, blocked > 0 && `막힘 ${blocked}명`, asks > 0 && `답해야 할 일 ${asks}건`].filter(Boolean).join("\n");
             return (
-              <button key={project.id} role="tab" aria-selected={on} onClick={() => setOpen(on ? null : project.id)} className={`of-tab${on ? " on" : ""}`} title={`${project.name}\n${detail}`}>
+              <button key={project.id} role="tab" aria-selected={on} onClick={() => { setToday(false); setOpen(on ? null : project.id); }} className={`of-tab${on ? " on" : ""}`} title={`${project.name}\n${detail}`}>
                 <span className="of-tab-name">{project.name}</span>
                 {running > 0 && (
                   <span className="of-tab-run" aria-label={`진행 ${running}`}>
@@ -110,9 +118,10 @@ export function CenterOffice() {
         </div>
       </div>
       {/* the office stays mounted (just hidden) so the cats, lounge and scroll keep their place */}
-      <div hidden={!!pick} className={pick ? undefined : "flex min-h-0 min-w-0 flex-auto flex-col"} style={pick ? { display: "none" } : undefined}>
-        <Office onTeam={setOpen} paused={!!pick} />
+      <div hidden={!!pick || today} className={pick || today ? undefined : "flex min-h-0 min-w-0 flex-auto flex-col"} style={pick || today ? { display: "none" } : undefined}>
+        <Office onTeam={setOpen} paused={!!pick || today} />
       </div>
+      {today && <TodayPanel onOpenTeam={(id) => { setToday(false); setOpen(id); }} />}
       {pick && (
         <div className="flex min-h-0 min-w-0 flex-auto flex-col [&>section]:flex-auto">
           <ReportFeed only={pick} />
