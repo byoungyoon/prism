@@ -267,3 +267,25 @@
     transition: none;
   }
 }
+
+/* T-281: 츄르 잔액 버튼은 사무실 칸 오른쪽 위 모서리에 (상점·보상 알림은 그 옆). 방 바닥 동작과 겹치지 않게 칸 위에 얹는다 */
+.of-churu {
+  position: absolute;
+  top: calc(var(--u) * 3);
+  /* just left of the wall door, so the bookcase and door stay visible */
+  right: calc(var(--u) * 4 + 62px);
+  z-index: 20;
+  display: flex;
+  align-items: center;
+}
+.of-churu-btn {
+  color: var(--ink, inherit);
+  box-shadow: var(--shadow);
+  cursor: pointer;
+}
+@media (max-width: 820px) {
+  .of-churu {
+    top: 6px;
+    right: 6px;
+  }
+}

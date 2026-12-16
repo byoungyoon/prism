@@ -13,6 +13,9 @@ import { currentCard, isBroken, liveCrew, loungeOnlyCrew, waitingWord } from "..
 import { pickLine } from "./chatter";
 import { ensurePixelOffice } from "./pixelOffice";
 import { Playroom } from "./Playroom";
+import { ChurruCorner } from "./ChurruCorner";
+import { ShopSheet } from "../ShopSheet";
+import { SLIDES } from "../../lib/variant";
 import { DeskTag, deskLine, type TagMood } from "./DeskTag";
 import { rowCols } from "./deskRows";
 import "./office.css";
@@ -917,6 +920,7 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
   };
 
   return (
+    <>
     <div className="of-room" aria-label="사무실: 팀원들이 일하는 모습" onPointerDown={onRoomDown} onClickCapture={onRoomClick}>
       <div ref={content} className="of-content">
         <div className="of-wall" aria-hidden="true">
@@ -992,6 +996,11 @@ export function Office({ paused = false }: { onTeam?: (projectId: string) => voi
           <AskBubble key={`ask-${key}`} m={m} msgs={asks[key]} at={at} width={room!.w} half={halves[key]} />
         ))}
       </div>
+      {/* 츄르 잔액은 사무실 칸 모서리에. Prism Slides 빌드에는 들어가지 않는다 */}
+      {!SLIDES && <ChurruCorner />}
     </div>
+    {/* the shop is a fixed overlay: kept outside the room so the room's own containment does not clip it */}
+    {!SLIDES && <ShopSheet />}
+    </>
   );
 }
