@@ -26,7 +26,6 @@ const WEEK = ["일", "월", "화", "수", "목", "금", "토"];
 const GUT = 96; // 시간표 왼쪽 팀원 이름 칸(px)
 const ROW = 22; // 팀원 줄 한 줄(px)
 const LABEL_MIN_PX = 84; // 막대가 이보다 넓으면 제목을 막대 안에, 좁으면 막대 오른쪽에
-const BUSY_OPEN = 25; // 한 일 막대가 이보다 많으면 팀별 묶음은 접어서 연다
 const TODO_OPEN = 12; // 해야 할 일 카드가 이보다 많으면 팀별 묶음은 접어서 연다
 const pad = (n: number) => String(n).padStart(2, "0");
 
@@ -54,12 +53,12 @@ function useWidth<T extends HTMLElement>() {
   return [ref, w] as const;
 }
 
-/** 묶음(팀)을 펼침·접힘: 기본은 defaultOpen, 누르면 바뀐다 */
-function useFold(defaultOpen: boolean) {
+/** 묶음(팀)을 펼침·접힘: 기본값은 호출하는 쪽이 정하고(open), 누르면 그 반대로 바뀐다(toggle) */
+function useFold() {
   const [over, setOver] = useState<Record<string, boolean>>({});
   return {
-    open: (id: string) => over[id] ?? defaultOpen,
-    toggle: (id: string) => setOver((o) => ({ ...o, [id]: !(o[id] ?? defaultOpen) })),
+    open: (id: string, def: boolean) => over[id] ?? def,
+    toggle: (id: string, cur: boolean) => setOver((o) => ({ ...o, [id]: !cur })),
   };
 }
 
@@ -312,14 +311,15 @@ function Calendar({
 }
 
 /**
- * 가로 시간표(간트): 위에 시각 눈금, 팀마다 접는 묶음, 팀원마다 한 줄. 막대는 시작~끝 길이(진행 중은 지금까지, 빗금).
- * 전날부터 이어진 막대는 왼쪽 끝에서 '◀'로 시작한다. 체크한 할 일은 맨 위 줄에 점으로 찍힌다.
+ * 가로 시간표(간트): 위에 시각 눈금, 팀마다 한 줄. 접힌 팀 줄에는 그 팀의 막대를 한 줄로 합쳐 그려서(겹치면 진하게)
+ * 접어도 시간표가 보인다. 펼치면 팀원마다 한 줄씩 나뉘고 제목이 보인다. 기본은 지금 일하는 팀이거나 팀이 3개 이하면 펼침.
+ * 전날부터 이어진 막대는 왼쪽 끝에 '◀'가 붙는다. 체크한 할 일은 맨 위 줄에 점으로 찍힌다.
  */
 function Gantt({ day, bars, now, todos }: { day: string; bars: { done: Bar[]; running: Bar[] }; now: number; todos: TodoMap }) {
   const [ref, width] = useWidth<HTMLDivElement>();
   const all = useMemo(() => [...bars.done, ...bars.running], [bars]);
   const teams = useMemo(() => ganttTeams(all), [all]);
-  const fold = useFold(all.length <= BUSY_OPEN);
+  const fold = useFold();
   const range = ganttRange(all, day, now);
   const isToday = day === dayKey(now);
   const dotTodos = doneTodos(todos, day);
@@ -337,6 +337,48 @@ function Gantt({ day, bars, now, todos }: { day: string; bars: { done: Bar[]; ru
   const span = to - from;
   const at = (t: number) => (t - from) / span;
   const ticks = hourTicks(from, to);
+  const few = teams.length <= 3;
+
+  /**
+   * 막대 한 개. top은 줄 안 위치. room은 막대 오른쪽에 글자를 쓸 자리(px): 막대가 좁아 안에 글자를 못 넣을 때,
+   * 글자가 옆 막대와 겹치지 않을 만큼 자리가 있으면 오른쪽에 쓰고, 없으면 마우스 올림 설명만 남긴다.
+   */
+  const bar = (b: Bar, top: number, room?: number) => {
+    const p = at(Math.max(b.start, from));
+    const q = at(Math.min(b.end, to)) - p;
+    const inside = q * axisW >= LABEL_MIN_PX;
+    const outsideText = `${b.fromPrev ? "◀ " : ""}${b.title}`;
+    const outsideFits = room !== undefined && !inside && outsideText.length * 11 + 8 <= room;
+    const tip = `${b.title}\n${b.who} · ${hm(b.start)} ~ ${b.running ? "지금 (진행 중)" : hm(b.end)}${b.fromPrev ? "\n(전날부터 이어짐)" : ""}`;
+    return (
+      <div key={b.id}>
+        <div
+          title={tip}
+          className="absolute flex items-center overflow-hidden rounded px-1.5"
+          style={{
+            top,
+            height: ROW - 4,
+            left: `${p * 100}%`,
+            width: `max(${q * 100}%, 4px)`,
+            paddingLeft: b.fromPrev ? 14 : undefined,
+            background: b.running ? `repeating-linear-gradient(135deg, ${b.color} 0 6px, transparent 6px 9px)` : b.color,
+            border: b.running ? `1.5px solid ${b.color}` : undefined,
+            opacity: room === undefined ? 0.8 : undefined,
+            color: b.running ? "var(--text)" : "#fff",
+            textShadow: b.running ? undefined : "0 1px 1px rgba(0,0,0,.25)",
+          }}
+        >
+          {b.fromPrev && <span className="absolute left-[3px] text-[9px] leading-none">◀</span>}
+          {inside && <span className="truncate leading-none">{b.title}</span>}
+        </div>
+        {outsideFits && (
+          <span className="absolute whitespace-nowrap leading-none" title={tip} style={{ top: top + 2, left: `calc(${(p + q) * 100}% + 4px)`, color: "var(--text)" }}>
+            {outsideText}
+          </span>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div ref={ref} className="relative min-w-0 select-none text-[11.5px]">
@@ -378,19 +420,43 @@ function Gantt({ day, bars, now, todos }: { day: string; bars: { done: Bar[]; ru
         </div>
 
         {teams.map((team) => {
-          const open = fold.open(team.teamId);
+          const open = fold.open(team.teamId, few || team.live);
+          const name = (
+            <>
+              <span className="w-3 shrink-0 opacity-60">{open ? "▾" : "▸"}</span>
+              <span className="min-w-0 truncate">{team.teamName}</span>
+            </>
+          );
           return (
             <div key={team.teamId} className="mb-1">
-              <button
-                onClick={() => fold.toggle(team.teamId)}
-                aria-expanded={open}
-                className="flex w-full items-center gap-1.5 border-0 bg-transparent px-0 py-1 text-left text-[12.5px] font-semibold"
-                style={{ color: "var(--text)" }}
-              >
-                <span className="w-3 opacity-60">{open ? "▾" : "▸"}</span>
-                <span className="min-w-0 truncate">{team.teamName}</span>
-                <span className="shrink-0 font-normal opacity-60">{team.count}건</span>
-              </button>
+              {open ? (
+                <button
+                  onClick={() => fold.toggle(team.teamId, open)}
+                  aria-expanded
+                  className="flex w-full items-center gap-1.5 border-0 bg-transparent px-0 py-1 text-left text-[12.5px] font-semibold"
+                  style={{ color: "var(--text)" }}
+                >
+                  {name}
+                  <span className="shrink-0 font-normal opacity-60">{team.count}건</span>
+                </button>
+              ) : (
+                // 접힌 줄: 이름 칸 + 그 팀 막대를 한 줄로 합쳐 그린다 (겹치면 색이 진해진다)
+                <div className="flex" style={{ height: 36 }}>
+                  <button
+                    onClick={() => fold.toggle(team.teamId, open)}
+                    aria-expanded={false}
+                    title={`${team.teamName} · ${team.count}건 (눌러서 펼치기)`}
+                    className="flex shrink-0 items-center gap-1.5 self-center border-0 bg-transparent px-0 text-left text-[12.5px] font-semibold"
+                    style={{ width: GUT, color: "var(--text)" }}
+                  >
+                    {name}
+                  </button>
+                  <div className="relative min-w-0 flex-auto overflow-hidden">
+                    <span className="absolute left-0 top-[1px] text-[10.5px] opacity-55">{team.count}건</span>
+                    {team.bars.map((b) => bar(b, 9))}
+                  </div>
+                </div>
+              )}
               {open &&
                 team.members.map((m) => (
                   <div key={m.who} className="flex" style={{ height: m.lanes * ROW + 2 }}>
@@ -398,43 +464,13 @@ function Gantt({ day, bars, now, todos }: { day: string; bars: { done: Bar[]; ru
                       <span className="mr-1.5 mt-1 h-2 w-2 shrink-0 rounded-full" style={{ background: m.color }} />
                       <span className="truncate">{m.who}</span>
                     </span>
-                    <div className="relative min-w-0 flex-auto">
+                    <div className="relative min-w-0 flex-auto overflow-hidden">
                       {m.bars.map((b) => {
-                        const p = at(Math.max(b.start, from));
-                        const q = at(Math.min(b.end, to)) - p;
-                        const inside = q * axisW >= LABEL_MIN_PX;
-                        const top = 1 + b.lane * ROW;
-                        const tip = `${b.title}\n${b.who} · ${hm(b.start)} ~ ${b.running ? "지금 (진행 중)" : hm(b.end)}${b.fromPrev ? "\n(전날부터 이어짐)" : ""}`;
-                        const label = `${b.fromPrev ? "◀ " : ""}${b.title}`;
-                        return (
-                          <div key={b.id}>
-                            <div
-                              title={tip}
-                              className="absolute flex items-center overflow-hidden rounded px-1.5"
-                              style={{
-                                top,
-                                height: ROW - 4,
-                                left: `${p * 100}%`,
-                                width: `max(${q * 100}%, 4px)`,
-                                background: b.running ? `repeating-linear-gradient(135deg, ${b.color} 0 6px, transparent 6px 9px)` : b.color,
-                                border: b.running ? `1.5px solid ${b.color}` : undefined,
-                                color: b.running ? "var(--text)" : "#fff",
-                                textShadow: b.running ? undefined : "0 1px 1px rgba(0,0,0,.25)",
-                              }}
-                            >
-                              {inside && <span className="truncate leading-none">{label}</span>}
-                            </div>
-                            {!inside && (
-                              <span
-                                className="absolute whitespace-nowrap leading-none"
-                                title={tip}
-                                style={{ top: top + 2, left: `calc(${(p + q) * 100}% + 4px)`, color: "var(--text)" }}
-                              >
-                                {label}
-                              </span>
-                            )}
-                          </div>
-                        );
+                        // 같은 줄에서 다음 막대까지 남은 자리 (글자를 옆 막대 위에 쓰지 않도록)
+                        const next = m.bars.filter((x) => x.lane === b.lane && x.start >= b.end).sort((a, c) => a.start - c.start)[0];
+                        const endPx = at(Math.min(b.end, to)) * axisW;
+                        const room = (next ? at(Math.max(next.start, from)) * axisW : axisW) - endPx - 6;
+                        return bar(b, 1 + b.lane * ROW, room);
                       })}
                     </div>
                   </div>
@@ -470,16 +506,17 @@ function DoneTodos({ todos, day, commit }: { todos: TodoMap; day: string; commit
 /** 지금 맡은 카드, 팀별 묶음 (접을 수 있음). 누르면 그 팀 탭으로 간다 (onOpenTeam이 있을 때). */
 function CardGroups({ groups, onOpenTeam }: { groups: OpenTeam[]; onOpenTeam?: (teamId: string) => void }) {
   const total = groups.reduce((n, g) => n + g.items.length, 0);
-  const fold = useFold(total <= TODO_OPEN);
+  const fold = useFold();
   if (groups.length === 0) return null;
   return (
     <div className="mt-2 flex flex-col gap-1 border-t pt-2" style={{ borderColor: "var(--line)" }}>
       {groups.map((g) => {
-        const open = fold.open(g.teamId);
+        // 진행 중 카드가 있는 팀은 펼치고, 나머지는 카드가 적을 때만 펼친다
+        const open = fold.open(g.teamId, g.running || total <= TODO_OPEN);
         return (
           <div key={g.teamId}>
             <button
-              onClick={() => fold.toggle(g.teamId)}
+              onClick={() => fold.toggle(g.teamId, open)}
               aria-expanded={open}
               className="flex w-full items-center gap-1.5 border-0 bg-transparent px-0 py-1 text-left text-[12.5px] font-semibold"
               style={{ color: "var(--text)" }}

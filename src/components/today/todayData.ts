@@ -98,6 +98,8 @@ export interface OpenTeam {
   teamId: string;
   teamName: string;
   items: OpenCard[];
+  /** 진행 중 카드가 있는 팀 */
+  running: boolean;
 }
 
 const OPEN_RANK: Record<OpenStage, number> = { running: 0, review: 1, queued: 2 };
@@ -114,8 +116,9 @@ export function openByTeam(teams: TeamSnapshot[]): OpenTeam[] {
   all.sort((a, b) => OPEN_RANK[a.stage] - OPEN_RANK[b.stage] || a.task.createdAt - b.task.createdAt);
   for (const c of all) {
     let g = out.get(c.teamId);
-    if (!g) out.set(c.teamId, (g = { teamId: c.teamId, teamName: c.teamName, items: [] }));
+    if (!g) out.set(c.teamId, (g = { teamId: c.teamId, teamName: c.teamName, items: [], running: false }));
     g.items.push(c);
+    if (c.stage === "running") g.running = true;
   }
   // 팀 순서는 프로젝트 탭 순서
   const order = new Map(teams.map((t, i) => [t.projectId, i]));
@@ -167,15 +170,20 @@ export interface GanttTeam {
   teamId: string;
   teamName: string;
   count: number;
+  /** 팀의 막대 전부 (접힌 줄에 한 줄로 합쳐 그린다) */
+  bars: Bar[];
+  /** 지금 일하는 카드가 있는 팀 */
+  live: boolean;
   members: GanttMember[];
 }
 
 /** 막대를 팀 → 팀원 순으로 묶는다 (팀원 줄은 처음 일한 순) */
 export function ganttTeams(bars: Bar[]): GanttTeam[] {
-  const teams = new Map<string, { teamName: string; byWho: Map<string, Bar[]> }>();
+  const teams = new Map<string, { teamName: string; byWho: Map<string, Bar[]>; all: Bar[] }>();
   for (const b of bars) {
     let t = teams.get(b.teamId);
-    if (!t) teams.set(b.teamId, (t = { teamName: b.teamName, byWho: new Map() }));
+    if (!t) teams.set(b.teamId, (t = { teamName: b.teamName, byWho: new Map(), all: [] }));
+    t.all.push(b);
     const list = t.byWho.get(b.who) ?? [];
     list.push(b);
     t.byWho.set(b.who, list);
@@ -186,7 +194,7 @@ export function ganttTeams(bars: Bar[]): GanttTeam[] {
       return { who, color: list[0].color, lanes: Math.max(1, ...laid.map((x) => x.lanes)), bars: laid };
     });
     members.sort((a, b) => Math.min(...a.bars.map((x) => x.start)) - Math.min(...b.bars.map((x) => x.start)));
-    return { teamId, teamName: t.teamName, count: bars.filter((b) => b.teamId === teamId).length, members };
+    return { teamId, teamName: t.teamName, count: t.all.length, bars: t.all, live: t.all.some((b) => b.running), members };
   });
 }
 

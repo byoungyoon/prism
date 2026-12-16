@@ -88,6 +88,15 @@ test("팀별 묶음: 팀 → 팀원 줄, 겹치는 막대는 팀원 줄 안에�
   assert.equal(g[0].count, 2);
   assert.equal(g[0].members[0].who, "민지");
   assert.equal(g[0].members[0].lanes, 2);
+  // 접힌 줄에 쓸 팀 막대 전부, 지금 일하는 팀 표시
+  assert.equal(g[0].bars.length, 2);
+  assert.equal(g[0].live, false);
+});
+
+test("지금 일하는 팀은 live로 표시된다", () => {
+  const t1 = { projectId: "p1", projectName: "디자인팀", tasks: [task({ id: "a", stage: "running", who: "민지", startedAt: at(13) })] };
+  const bars = barsOn([t1], day, at(14)).running;
+  assert.equal(ganttTeams(bars)[0].live, true);
 });
 
 test("지금 맡은 카드: 팀별, 진행 중 → 검토 대기 → 대기 순", () => {
@@ -99,6 +108,8 @@ test("지금 맡은 카드: 팀별, 진행 중 → 검토 대기 → 대기 순"
   assert.deepEqual(g.map((x) => x.teamName), ["디자인팀", "bank"]);
   assert.deepEqual(g[0].items.map((c) => c.task.id), ["r", "v", "q"]);
   assert.equal(g[0].items[1].label, "검토 대기");
+  assert.equal(g[0].running, true);
+  assert.equal(g[1].running, true);
 });
 
 test("끝난 카드가 있는 날이 달력 점으로 나온다", () => {
