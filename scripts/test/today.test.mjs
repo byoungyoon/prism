@@ -1,7 +1,7 @@
 // 오늘 패널: 끝난 카드 막대·진행 중 막대·겹침 줄 나누기·시간축 범위·할 일 저장. node --test scripts/test/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barsOn, layoutLanes, hourRange, doneDays, parseTodos, addTodo, toggleTodo, removeTodo, doneTodos, dayKey, dayBounds } from "../../src/components/today/todayData.ts";
+import { barsOn, layoutLanes, ganttRange, ganttTeams, openByTeam, doneDays, parseTodos, addTodo, toggleTodo, removeTodo, doneTodos, dayKey, dayBounds } from "../../src/components/today/todayData.ts";
 
 const day = "2026-12-16";
 const at = (h, m = 0) => new Date(2026, 11, 16, h, m).getTime();
@@ -57,9 +57,48 @@ test("겹치는 막대는 옆 줄로 나란히", () => {
   assert.equal(laid[0].lanes, 2);
 });
 
-test("시간축은 08~22시, 그 밖의 막대가 있으면 넓힌다", () => {
-  assert.deepEqual(hourRange(day, [{ start: at(10), end: at(11) }], at(15)), { from: 8, to: 22 });
-  assert.deepEqual(hourRange(day, [{ start: at(6), end: at(23, 30) }], at(15)), { from: 6, to: 24 });
+test("시간축은 첫 일 30분 전 ~ 마지막 일 30분 뒤(오늘이면 지금까지), 하루 밖으로 나가지 않는다", () => {
+  const bars = barsOn([team([task({ startedAt: at(10), reportedAt: at(11) }), task({ id: "b", startedAt: at(13), reportedAt: at(14) })])], day, at(15));
+  // 오늘이면 끝은 지금(15시)
+  assert.deepEqual(ganttRange(bars.done, day, at(15)), { from: at(9, 30), to: at(15) });
+  // 지난 날이면 마지막 일 30분 뒤
+  const past = "2026-12-15";
+  const b2 = barsOn([team([task({ startedAt: at(10) - 86_400_000, reportedAt: at(11) - 86_400_000 })])], past, at(15));
+  assert.deepEqual(ganttRange(b2.done, past, at(15)), { from: at(9, 30) - 86_400_000, to: at(11, 30) - 86_400_000 });
+  assert.equal(ganttRange([], day, at(15)), null);
+});
+
+test("전날부터 이어진 카드는 시작을 범위에 넣지 않고 fromPrev로 표시", () => {
+  const prev = new Date(2026, 11, 15, 23).getTime();
+  const { done } = barsOn([team([task({ startedAt: prev, reportedAt: at(10) }), task({ id: "x", startedAt: at(9), reportedAt: at(9, 30) })])], day, at(15));
+  const prevBar = done.find((b) => b.id === "t");
+  assert.equal(prevBar.fromPrev, true);
+  assert.equal(prevBar.start, dayBounds(day).start);
+  assert.equal(done.find((b) => b.id === "x").fromPrev, false);
+  // 시작 9시(anchored)부터 지금 15시까지 (전날 막대는 9시 전이어도 범위를 넓히지 않는다)
+  assert.deepEqual(ganttRange(done, day, at(15)), { from: at(8, 30), to: at(15) });
+});
+
+test("팀별 묶음: 팀 → 팀원 줄, 겹치는 막대는 팀원 줄 안에서 옆으로", () => {
+  const t1 = { projectId: "p1", projectName: "디자인팀", tasks: [task({ id: "a", who: "민지", startedAt: at(9), reportedAt: at(11) }), task({ id: "b", who: "민지", startedAt: at(10), reportedAt: at(10, 30) })] };
+  const t2 = { projectId: "p2", projectName: "bank", tasks: [task({ id: "c", who: "준호", startedAt: at(9), reportedAt: at(10) })] };
+  const bars = barsOn([t1, t2], day, at(15)).done;
+  const g = ganttTeams(bars);
+  assert.deepEqual(g.map((x) => x.teamName), ["디자인팀", "bank"]);
+  assert.equal(g[0].count, 2);
+  assert.equal(g[0].members[0].who, "민지");
+  assert.equal(g[0].members[0].lanes, 2);
+});
+
+test("지금 맡은 카드: 팀별, 진행 중 → 검토 대기 → 대기 순", () => {
+  const teams = [
+    { projectId: "p1", projectName: "디자인팀", tasks: [task({ id: "q", stage: "queued", createdAt: 1 }), task({ id: "r", stage: "running", createdAt: 3 }), task({ id: "v", stage: "review", createdAt: 2 })] },
+    { projectId: "p2", projectName: "bank", tasks: [task({ id: "w", stage: "running", createdAt: 0 })] },
+  ];
+  const g = openByTeam(teams);
+  assert.deepEqual(g.map((x) => x.teamName), ["디자인팀", "bank"]);
+  assert.deepEqual(g[0].items.map((c) => c.task.id), ["r", "v", "q"]);
+  assert.equal(g[0].items[1].label, "검토 대기");
 });
 
 test("끝난 카드가 있는 날이 달력 점으로 나온다", () => {

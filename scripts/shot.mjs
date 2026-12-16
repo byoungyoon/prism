@@ -64,6 +64,7 @@ const SCREENS = {
   "shot-window": "거기서 '새 창으로 열기'를 눌러 뜬 캡처 창; 넘기기·원본 크기도 확인 (-s history)",
   "team-off": "작업 보드에서 총괄 없애기를 누른 확인 창",
   office: "사무실 (관제탑 가운데: 팀 요약 탭 + 사무실)",
+  today: "오늘 탭 (사무실 탭 옆 📅 오늘: 달력 · 오늘 한 일 시간표 · 오늘 해야 할 일; -s today-many 로 데이터 많은 상태, 휴대폰은 '오늘' 탭)",
   team: "팀 탭 (팀 하나의 보고 목록)",
   board: "작업 보드 (오른쪽 카드 칸)",
   agent: "작업자 화면: 고장 난 작업자(없으면 첫 작업자)의 작업 화면 (-s broken)",
@@ -811,8 +812,10 @@ async function openScreen(page, screen, o, data) {
     { screen, focus, dark: o.theme === "dark", edit: data.edit },
   );
   await page.waitForTimeout(150);
+  if (screen === "today" && !narrow) await page.getByRole("tab", { name: "📅 오늘" }).click();
   if (narrow) {
     if (screen === "office" || screen === "team") await phoneTab("사무실").click();
+    if (screen === "today") await phoneTab("오늘").click();
     if (screen === "board") await phoneTab("보드").click();
     if (screen === "chat") await phoneTab("총괄").click();
   }
