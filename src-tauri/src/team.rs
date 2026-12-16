@@ -2539,6 +2539,8 @@ struct Team {
     next_mgr: u8,
     next_lone: u32,
     always_allow: std::collections::HashSet<String>,
+    /// what is waiting for the 총괄 (or a 팀장) to finish its turn, in arrival order (see `inbox`)
+    inbox: Vec<crate::inbox::Queued>,
     /// old messages and cards taken out by `trim_history`, waiting to be appended to the team's
     /// history file on the next save (not part of the saved state itself)
     archived: Vec<Archived>,
@@ -2576,6 +2578,9 @@ pub struct TeamSnapshot {
     pub cost_usd: f64,
     /// tokens used: today's totals, and per card (filled in by `TeamManager::with_usage`)
     pub usage: crate::tokens::TeamUsage,
+    /// the person's messages still waiting for the 총괄 (their place in line), for the chat's "대기 중" mark
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<crate::inbox::Waiting>,
 }
 
 /// What survives an app restart (agents come back stopped, with their session ids).
@@ -2601,6 +2606,8 @@ struct SavedTeam {
     transcripts: HashMap<String, Vec<crate::structured::Entry>>,
     #[serde(default)]
     restarted: Option<String>,
+    #[serde(default)]
+    inbox: Vec<crate::inbox::Queued>,
 }
 
 /// The team as its file keeps it: what survives an app restart.
@@ -2622,6 +2629,7 @@ fn saved_team(t: &Team, transcripts: HashMap<String, Vec<crate::structured::Entr
         always_allow: t.always_allow.iter().cloned().collect(),
         transcripts,
         restarted: t.restarted.clone(),
+        inbox: t.inbox.clone(),
     }
 }
 
@@ -3491,6 +3499,11 @@ fn short(s: &str, n: usize) -> String {
     if s.chars().count() <= n { s.to_string() } else { format!("{}…", s.chars().take(n).collect::<String>()) }
 }
 
+/// An agent in the middle of a turn: its turn was sent and hasn't ended (a stuck one isn't in a turn).
+fn agent_busy(team: &Team, aid: &str) -> bool {
+    team.agent(aid).is_some_and(|a| a.status == "work" && a.stuck.is_none())
+}
+
 impl Team {
     fn agent(&self, id: &str) -> Option<&Agent> {
         self.agents.iter().find(|a| a.id == id)
@@ -3594,6 +3607,7 @@ impl Team {
             light_tasks,
             cost_usd: self.cost(),
             usage: Default::default(),
+            waiting: crate::inbox::waiting(&self.inbox),
         }
     }
 }
@@ -3746,6 +3760,7 @@ impl TeamManager {
                     next_mgr: saved.next_mgr,
                     next_lone: saved.next_lone,
                     always_allow: saved.always_allow.into_iter().collect(),
+                    inbox: saved.inbox,
                     archived: vec![],
                 },
             );
@@ -3908,6 +3923,7 @@ impl TeamManager {
             next_mgr: 0,
             next_lone: 0,
             always_allow: Default::default(),
+            inbox: vec![],
             archived: vec![],
         };
         Self::place(&mut team)?;
@@ -4638,6 +4654,10 @@ impl TeamManager {
                         a.status_since = now_ms();
                     }
                 }
+                // the next thing waiting for this agent goes in now that its turn is over (see `inbox`)
+                if team.inbox.iter().any(|q| q.to == aid) {
+                    self.pump_inbox(team, aid);
+                }
                 // a 작업자·팀장 whose engine can't shrink itself, grown too big on its card: the turn has ended, so
                 // its summary is asked now and the new conversation takes over (never in the middle of a turn)
                 if role != "lead" && !error && team.agent(aid).is_some_and(|a| handover_due(a, &team.tasks)) && !self.handovers.lock().unwrap().contains_key(&format!("{pid}/{aid}")) {
@@ -5344,14 +5364,15 @@ impl TeamManager {
     pub fn lead_send(&self, pid: &str, text: String) -> Result<(), String> {
         let mut teams = self.teams.lock().unwrap();
         let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
-        // while the 총괄 switches its conversation, `inject` holds the message and sends it with the switch
-        team.say("me", text.clone(), None);
-        let text = match self.take_notes(pid) {
-            Some(notes) => format!("{notes}\n\n{text}"),
-            None => text,
-        };
-        // only "working" when someone actually took it — a lost session must not spin forever
-        if !self.inject(team, "lead", text) {
+        // the message shows in the chat at once; it goes to the 총괄 in its turn in line (see `inbox`)
+        let msg_id = team.say("me", text.clone(), None);
+        // reports held before it go ahead of it
+        self.release_held_reports(team);
+        team.inbox.push(crate::inbox::Queued { msg_id, to: "lead".into(), kind: "user".into(), text, cards: vec![], at: now_ms() });
+        self.pump_inbox(team, "lead");
+        // nobody could take it while the 총괄 is not in a turn: it isn't running
+        let left = team.inbox.iter().any(|q| q.msg_id == msg_id);
+        if left && !agent_busy(team, "lead") && !self.lead_switching(pid) {
             if let Some(a) = team.agent_mut("lead") {
                 a.stuck = Some("총괄이 응답할 수 없는 상태예요".into());
             }
@@ -5359,6 +5380,62 @@ impl TeamManager {
         }
         self.emit(team);
         Ok(())
+    }
+
+    /// The person takes back a message still waiting for the 총괄: it leaves the line and the chat.
+    /// Once it has gone to the 총괄 it can't be taken back ("이미 전해졌어요").
+    pub fn lead_cancel(&self, pid: &str, msg_id: u64) -> Result<(), String> {
+        let mut teams = self.teams.lock().unwrap();
+        let team = teams.get_mut(pid).ok_or("팀이 출근하지 않았어요")?;
+        crate::inbox::cancel(&mut team.inbox, msg_id).ok_or("이미 총괄에게 전해졌어요")?;
+        team.chat.retain(|m| m.id != msg_id);
+        self.emit(team);
+        Ok(())
+    }
+
+    /// Sends the oldest item waiting for `to` when it can take one now (see `inbox::take_next`). A failed
+    /// send keeps the item at the front of the line for the next try.
+    fn pump_inbox(&self, team: &mut Team, to: &str) {
+        let pid = team.project.id.clone();
+        let free = !agent_busy(team, to) && !(to == "lead" && self.lead_switching(&pid));
+        let Some(item) = crate::inbox::take_next(&mut team.inbox, to, free) else { return };
+        // a person's message gets the notes the 총괄 is owed, as it always did
+        let text = match (item.kind.as_str(), self.take_notes(&pid)) {
+            ("user", Some(notes)) => format!("{notes}\n\n{}", item.text),
+            _ => item.text.clone(),
+        };
+        let key = format!("{pid}/{to}");
+        if !item.cards.is_empty() {
+            self.report_turns.lock().unwrap().insert(key.clone(), item.cards.clone());
+        }
+        if self.inject(team, to, text) {
+            team.set_status(to, "work");
+        } else {
+            self.report_turns.lock().unwrap().remove(&key);
+            team.inbox.insert(0, item);
+        }
+    }
+
+    /// Every 20 seconds (see `start_watchdog`): what waits in a line goes in as soon as it can, so nothing
+    /// sits there after a conversation switch, a hand-over or a restart.
+    fn pump_all(&self) {
+        let mut teams = self.teams.lock().unwrap();
+        for team in teams.values_mut() {
+            let before = team.inbox.len();
+            for to in crate::inbox::targets(&team.inbox) {
+                self.pump_inbox(team, &to);
+            }
+            if team.inbox.len() != before {
+                self.emit(team);
+            }
+        }
+    }
+
+    /// Reports held for the 총괄 (see `ReportQueue`) join its line now, as one item.
+    fn release_held_reports(&self, team: &mut Team) {
+        let pid = team.project.id.clone();
+        let Some(out) = self.report_queue.lock().unwrap().take_all(&pid) else { return };
+        team.inbox.push(crate::inbox::Queued { msg_id: 0, to: "lead".into(), kind: "report".into(), text: out.message, cards: out.cards, at: now_ms() });
     }
 
     /// A message for the PPTX tab's AI (its own conversation, never the 총괄's). It starts with the
@@ -5632,6 +5709,7 @@ impl TeamManager {
                 std::thread::sleep(std::time::Duration::from_secs(20));
                 if let Some(m) = app.try_state::<Arc<TeamManager>>() {
                     m.check_stalls();
+                    m.pump_all();
                 }
             });
             start_deck_watch(self.app.clone());
@@ -5881,6 +5959,13 @@ impl TeamManager {
         // while the 총괄 writes its hand-over memo, anything sent to it is lost with the old conversation
         let busy_renewing = to == "lead" && self.lead_switching(&pid);
         let up = running(&to) || team.agent(&to).is_some_and(|a| a.pty_id.is_some());
+        // a boss mid-turn (or with a line already) hears it in its turn, behind what is waiting (see `inbox`)
+        if up && crate::inbox::holds(agent_busy(team, &to), to == "lead" && busy_renewing, crate::inbox::has_for(&team.inbox, &to)) {
+            let cards = card.map(|c| vec![c.to_string()]).unwrap_or_default();
+            team.inbox.push(crate::inbox::Queued { msg_id: 0, to: to.clone(), kind: "notice".into(), text: msg, cards, at: now_ms() });
+            self.pump_inbox(team, &to);
+            return;
+        }
         if !busy_renewing && up {
             if let Some(card) = card {
                 self.report_turns.lock().unwrap().insert(format!("{pid}/{to}"), vec![card.to_string()]);
@@ -6179,20 +6264,14 @@ impl TeamManager {
             return true;
         };
         // a 총괄 that stopped with a problem isn't in a turn, whatever its status still says
-        let busy = team.agent("lead").is_some_and(|a| a.status == "work" && a.stuck.is_none());
+        let busy = agent_busy(team, "lead");
         let switching = self.lead_switching(pid);
         let due = self.report_queue.lock().unwrap().take_due(pid, now_ms(), busy, switching);
         let Some(out) = due else { return !self.report_queue.lock().unwrap().waiting(pid) };
         let out = self.with_notes(pid, out);
-        let key = format!("{pid}/lead");
-        if !out.cards.is_empty() {
-            self.report_turns.lock().unwrap().insert(key, out.cards);
-        }
-        if self.inject(team, "lead", out.message.clone()) {
-            team.set_status("lead", "work");
-        } else {
-            self.missed.lock().unwrap().entry(pid.to_string()).or_default().push(out.message);
-        }
+        // behind whatever is already waiting for the 총괄 (see `inbox`)
+        team.inbox.push(crate::inbox::Queued { msg_id: 0, to: "lead".into(), kind: "report".into(), text: out.message, cards: out.cards, at: now_ms() });
+        self.pump_inbox(team, "lead");
         self.emit(team);
         true
     }
@@ -7289,6 +7368,11 @@ pub fn task_follow_up(teams: Teams<'_>, project_id: String, task_id: String, tex
 #[tauri::command]
 pub fn lead_send(teams: Teams<'_>, project_id: String, text: String) -> Result<(), String> {
     teams.lead_send(&project_id, text)
+}
+
+#[tauri::command]
+pub fn lead_cancel(teams: Teams<'_>, project_id: String, msg_id: u64) -> Result<(), String> {
+    teams.lead_cancel(&project_id, msg_id)
 }
 
 #[tauri::command]
@@ -9780,6 +9864,7 @@ mod windows_path_tests {
             next_mgr: 0,
             next_lone: 0,
             always_allow: Default::default(),
+            inbox: vec![],
             archived: vec![],
         };
         let listed = removable_copies(&r, Some(&team), now_ms(), false);
@@ -10128,6 +10213,7 @@ mod history_tests {
             next_mgr: 0,
             next_lone: 0,
             always_allow: Default::default(),
+            inbox: vec![],
             archived: vec![],
         }
     }
@@ -10390,6 +10476,7 @@ mod t256_measure {
             next_mgr: saved.next_mgr,
             next_lone: saved.next_lone,
             always_allow: saved.always_allow.into_iter().collect(),
+            inbox: saved.inbox,
             archived: vec![],
         };
         // what loading the file does to it

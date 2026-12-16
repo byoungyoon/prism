@@ -732,17 +732,28 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
         <AnimatePresence initial={false}>
           {team &&
             recent.visible.map((m) => {
-              if (m.kind === "me")
+              if (m.kind === "me") {
+                // a message still in line behind the 총괄's turn: its place, and taking it back
+                const wait = team.waiting?.find((w) => w.msgId === m.id && w.to === "lead");
                 return (
-                  <motion.div
-                    key={m.id}
-                    {...bubbleIn}
-                    className="max-w-[85%] self-end rounded-[14px_14px_4px_14px] px-[13px] py-[9px] leading-normal whitespace-pre-wrap select-text"
-                    style={{ background: "var(--me-bg)", color: "var(--me-fg)" }}
-                  >
-                    <MyMessage text={m.text} />
+                  <motion.div key={m.id} {...bubbleIn} className="flex max-w-[85%] flex-col items-end gap-1 self-end">
+                    <div
+                      className="rounded-[14px_14px_4px_14px] px-[13px] py-[9px] leading-normal whitespace-pre-wrap select-text"
+                      style={{ background: "var(--me-bg)", color: "var(--me-fg)" }}
+                    >
+                      <MyMessage text={m.text} />
+                    </div>
+                    {wait && projectId && (
+                      <span className="flex items-center gap-2 text-[11px] opacity-70">
+                        대기 중 ({wait.position}번째)
+                        <button type="button" className="underline" onClick={() => api.cancelToLead(projectId, m.id).catch(setError)}>
+                          취소
+                        </button>
+                      </span>
+                    )}
                   </motion.div>
                 );
+              }
               if (m.kind === "permission") return null; // gathered in the report feed
               if (m.kind === "divider")
                 return (
