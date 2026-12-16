@@ -3607,7 +3607,7 @@ impl Team {
             light_tasks,
             cost_usd: self.cost(),
             usage: Default::default(),
-            waiting: crate::inbox::waiting(&self.inbox, "lead"),
+            waiting: crate::inbox::waiting(&self.inbox),
         }
     }
 }

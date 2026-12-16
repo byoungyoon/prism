@@ -288,6 +288,22 @@ export interface LogEvent {
   tone: "block" | null;
 }
 
+/** one item in a line (총괄·팀장): a person's message, a card report, or a fault notice */
+export interface WaitingItem {
+  /** the chat message of a person's message (0 for reports and notices) */
+  msgId: number;
+  /** who it is for: "lead" or a 팀장's id */
+  to: string;
+  /** "user" | "report" | "notice" */
+  kind: string;
+  /** the first line, short */
+  summary: string;
+  /** when it came, ms */
+  at: number;
+  /** 1 = next in line for `to` */
+  position: number;
+}
+
 export interface TeamSnapshot {
   projectId: string;
   projectName: string;
@@ -303,8 +319,8 @@ export interface TeamSnapshot {
   chat: ChatMsg[];
   /** the PPTX tab's own conversation (apart from the 총괄's `chat`). Missing in demo snapshots */
   deckChat?: ChatMsg[];
-  /** the person's messages still waiting in the 총괄's line (their place), for the chat's "대기 중" mark */
-  waiting?: { msgId: number; position: number }[];
+  /** everything waiting in the 총괄's (and a 팀장's) line, in order: the chat's "대기 중" marks and the live screen's line */
+  waiting?: WaitingItem[];
   /** the PPTX tab's AI once it has started (not one of `agents`) */
   deck?: Agent | null;
   events: LogEvent[];

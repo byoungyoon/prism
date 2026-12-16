@@ -734,7 +734,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
             recent.visible.map((m) => {
               if (m.kind === "me") {
                 // a message still in line behind the 총괄's turn: its place, and taking it back
-                const wait = team.waiting?.find((w) => w.msgId === m.id);
+                const wait = team.waiting?.find((w) => w.msgId === m.id && w.to === "lead");
                 return (
                   <motion.div key={m.id} {...bubbleIn} className="flex max-w-[85%] flex-col items-end gap-1 self-end">
                     <div

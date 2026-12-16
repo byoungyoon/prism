@@ -1,11 +1,91 @@
 // 실시간 화면: 작업자 한 명이 지금 하는 일을 대화 그대로 보여 주고, 맨 아래 칸으로 바로 지시하게 한다.
 // 작업자 화면(AgentScreen)과 팀 탭의 칸이 이 컴포넌트를 같이 쓴다. 칸이 작으면 compact로 줄인다.
-import { useState } from "react";
-import type { Agent } from "../lib/api";
+import { useEffect, useState } from "react";
+import { api, type Agent, type WaitingItem } from "../lib/api";
 import { useApp } from "../store";
 import { catName } from "./critters/pixel/coats";
 import { TerminalView } from "./LazyTerminal";
 import { Transcript } from "./Transcript";
+
+const KIND_LABEL: Record<string, string> = { user: "내 메시지", report: "보고", notice: "고장 알림" };
+
+/** '방금' · '3분 전' · '2시간 전' */
+function agoText(at: number, now: number): string {
+  const min = Math.floor(Math.max(0, now - at) / 60000);
+  if (min < 1) return "방금";
+  if (min < 60) return `${min}분 전`;
+  return `${Math.floor(min / 60)}시간 전`;
+}
+
+/**
+ * What the 총괄 (or a 팀장) still has to take in: its line (see `inbox`). Nothing when the line is empty.
+ * Full size: a thin row that opens to the list in order. Compact (a small cell): only the count.
+ */
+function ReceiveLine({ projectId, agentId, dark, compact }: { projectId: string | null; agentId: string; dark: boolean; compact: boolean }) {
+  const waiting = useApp((s) => (projectId ? s.teams[projectId]?.waiting : undefined));
+  const items: WaitingItem[] = (waiting ?? []).filter((w) => w.to === agentId);
+  const [open, setOpen] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  // the waiting times move on by themselves while something waits
+  const [, tick] = useState(0);
+  const any = items.length > 0;
+  useEffect(() => {
+    if (!any) return;
+    const t = setInterval(() => tick((n) => n + 1), 15000);
+    return () => clearInterval(t);
+  }, [any]);
+  if (!any || !projectId) return null;
+
+  const box = dark
+    ? { background: "rgba(255,248,238,0.07)", border: "1px solid rgba(255,240,220,0.14)", color: "#f3ece2" }
+    : { background: "var(--chip)", border: "1px solid var(--line)", color: "var(--text2)" };
+
+  if (compact)
+    return (
+      <div className="mx-2 mb-1.5 flex">
+        <span className="rounded px-1.5 py-px text-[11px] font-semibold" style={{ background: "var(--block-bg)", color: "var(--block-ink)" }}>
+          받을 것 {items.length}개
+        </span>
+      </div>
+    );
+
+  return (
+    <div className="mx-3 mb-2 rounded-xl text-[12px]" style={box}>
+      <button type="button" onClick={() => setOpen((o) => !o)} className="flex w-full items-center gap-2 px-3 py-1.5 text-left">
+        <span className="font-semibold">받을 것 {items.length}개</span>
+        <span className="flex-auto" />
+        <span className="shrink-0 opacity-70">{open ? "접기" : "펼치기"}</span>
+      </button>
+      {open && (
+        <ol className="flex flex-col gap-1 px-3 pb-2">
+          {items.map((w, i) => (
+            <li key={`${w.to}-${w.at}-${i}`} className="flex min-w-0 items-center gap-2">
+              <span className="shrink-0 font-mono opacity-70">{i + 1}.</span>
+              <span className="shrink-0 rounded px-1 text-[11px]" style={{ background: "rgba(127,127,127,0.18)" }}>
+                {KIND_LABEL[w.kind] ?? w.kind}
+              </span>
+              <span className="min-w-0 flex-auto truncate">{w.summary}</span>
+              <span className="shrink-0 opacity-70">{agoText(w.at, Date.now())}</span>
+              {w.kind === "user" && w.to === "lead" && (
+                <button
+                  type="button"
+                  className="shrink-0 underline"
+                  onClick={() => {
+                    setErr(null);
+                    api.cancelToLead(projectId, w.msgId).catch((e) => setErr(String(e)));
+                  }}
+                >
+                  취소
+                </button>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+      {err && <div className="px-3 pb-2 text-[11px] opacity-80">{err}</div>}
+    </div>
+  );
+}
 
 export function LiveScreen({
   projectId,
@@ -55,6 +135,7 @@ export function LiveScreen({
           </div>
         )}
       </div>
+      <ReceiveLine projectId={projectId} agentId={agent.id} dark={!agent.structured} compact={compact} />
       <div
         className={`flex items-center gap-2.5 rounded-xl pl-3.5 pr-1.5 ${compact ? "mx-2 mb-2 py-1" : "mx-3 mb-3 py-1.5"}`}
         style={
