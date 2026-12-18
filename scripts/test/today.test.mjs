@@ -141,3 +141,18 @@ test("날짜 키는 로컬 자정 기준", () => {
   assert.equal(dayKey(at(0, 1)), day);
   assert.equal(dayBounds(day).end - dayBounds(day).start >= 23 * 3_600_000, true);
 });
+
+test("카드 제목: 비었거나 '작업'이면 목표 첫 줄을 대신 쓴다", async () => {
+  const { cardTitle, waitingByTeam } = await import("../../src/components/today/todayData.ts");
+  assert.equal(cardTitle({ title: "작업", goal: "\n  보고서 표 정리\n두 번째 줄" }), "보고서 표 정리");
+  assert.equal(cardTitle({ title: "  ", goal: "목표만" }), "목표만");
+  assert.equal(cardTitle({ title: "시안 고치기", goal: "other" }), "시안 고치기");
+  const teams = [{ projectId: "p1", projectName: "디자인팀", chat: [
+    { id: 1, kind: "escalation", text: "어떤 색으로 할까요?\n세부", at: 5, escalation: { agentId: "a1", taskId: null, path: [], options: [], answer: null } },
+    { id: 2, kind: "escalation", text: "끝난 질문", at: 6, escalation: { agentId: "a1", taskId: null, path: [], options: [], answer: "네" } },
+  ] }];
+  const asks = waitingByTeam(teams);
+  assert.equal(asks.length, 1);
+  assert.equal(asks[0].text, "어떤 색으로 할까요?");
+  assert.equal(asks[0].agentId, "a1");
+});

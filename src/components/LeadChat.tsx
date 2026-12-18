@@ -13,6 +13,7 @@ import { modelLabel } from "../data/models";
 import { LiveWork } from "./LiveWork";
 import { ChatFilter, FoldCard, firstLine, type ChatView } from "./ReportFold";
 import { WorkCard } from "./WorkCard";
+import { NoticeLine } from "./NoticeLine";
 import { firstMentions, isBlip, workGroups } from "../lib/chatFlow";
 import { newCardTest } from "../lib/newCard";
 import { PermissionAsks } from "./PermissionAsks";
@@ -547,7 +548,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [chat.length]);
+  }, [chat.length, chat[chat.length - 1]?.taskIds.length]);
 
   // changing the filter lands on the newest message, whatever was in view before
   useLayoutEffect(() => {
@@ -755,6 +756,12 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
                 );
               }
               if (m.kind === "permission") return null; // gathered in the report feed
+              if (m.kind === "notice")
+                return (
+                  <motion.div key={m.id} {...bubbleIn} className="flex w-full max-w-[92%] flex-col gap-2">
+                    <NoticeLine m={m} tasks={team?.tasks ?? []} onOpen={pickCard} />
+                  </motion.div>
+                );
               if (m.kind === "divider")
                 return (
                   <div key={m.id} role="separator" className="flex items-center gap-2 text-[11.5px] text-ink-2">

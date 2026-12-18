@@ -10,6 +10,7 @@ import { api, type ChatMsg, type Project, type Task, type TeamSnapshot } from ".
 import { isRemote } from "../lib/transport";
 import { isActive, useApp, useShownTeams } from "../store";
 import { clock } from "../data/types";
+import { NoticeLine } from "./NoticeLine";
 import { ATTACH_MARK, BranchTag, EscalationCard, MyMessage, TeamControls, baseName, isImage } from "./LeadChat";
 import { ArrowUp, ChevronDown, Gear } from "./icons";
 import { LiveWork } from "./LiveWork";
@@ -53,6 +54,8 @@ type Item = ChatItem | { key: string; at: number; card: BatchItem };
 export function UnifiedChat() {
   const shown = useShownTeams();
   const sendToLead = useApp((s) => s.sendToLead);
+  const switchTeam = useApp((s) => s.switchTeam);
+  const selectCard = useApp((s) => s.selectCard);
   const setError = useApp((s) => s.setError);
   const startBatch = useApp((s) => s.startBatch);
   const batches = useApp((s) => s.batches);
@@ -136,9 +139,14 @@ export function UnifiedChat() {
     if (t && pendingOf(it.pid, byId[it.pid].team).includes(t)) lastPendingKey[it.pid] = it.key;
   }
 
+  // a notice joining the last line (same word, a minute apart) grows it in place: follow that too
+  const lastNoticeCards = (() => {
+    const l = items[items.length - 1];
+    return l && "m" in l ? l.m.taskIds.length : 0;
+  })();
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [items.length]);
+  }, [items.length, lastNoticeCards]);
 
   // changing the filter lands on the newest message, whatever was in view before
   useLayoutEffect(() => {
@@ -381,6 +389,22 @@ export function UnifiedChat() {
                 );
               }
             }
+            if (it.m.kind === "notice")
+              return (
+                <motion.div key={it.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex w-full max-w-[94%] flex-col gap-1 self-start">
+                  <span className="text-[11px] text-ink-2">
+                    {team.project.name} · {clock(it.at)}
+                  </span>
+                  <NoticeLine
+                    m={it.m}
+                    tasks={team.team.tasks}
+                    onOpen={(id) => {
+                      switchTeam(it.pid);
+                      selectCard(id);
+                    }}
+                  />
+                </motion.div>
+              );
             if (it.m.kind === "me")
               return (
                 <motion.div key={it.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex max-w-[88%] flex-col items-end gap-1 self-end">
