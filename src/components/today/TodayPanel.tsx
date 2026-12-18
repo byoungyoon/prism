@@ -10,6 +10,7 @@ import {
   addTodo,
   barsOn,
   cardTitle,
+  dayBounds,
   dayKey,
   doneDays,
   doneTodos,
@@ -144,6 +145,9 @@ export function TodayPanel({ compact = false, onOpenTeam }: { compact?: boolean;
   const [calOpen, setCalOpen] = useState(false);
   const [todos, commit] = useTodos();
   const [text, setText] = useState("");
+  const [rootRef, rootW] = useWidth<HTMLElement>();
+  // 패널이 1100px 이상이면 해야 할 일을 옆에(340px 고정), 좁으면 시간표 아래로 내려 시간표가 폭을 다 쓰게 한다
+  const wide = !compact && rootW >= 1100;
   const [filter, setFilter] = useState<Filter>("all");
   const [viewPick, setViewPick] = useState<"gantt" | "list">(compact ? "list" : "gantt");
   const [zoom, setZoom] = useState(0);
@@ -191,7 +195,7 @@ export function TodayPanel({ compact = false, onOpenTeam }: { compact?: boolean;
   ];
 
   return (
-    <section aria-label="오늘" className="glass flex min-h-0 min-w-0 flex-auto flex-col gap-3 overflow-y-auto rounded-2xl p-4">
+    <section ref={rootRef} aria-label="오늘" className="glass flex min-h-0 min-w-0 flex-auto flex-col gap-3 overflow-y-auto rounded-2xl p-4">
       {/* 맨 위: 날짜 한 줄 (◀ ▶ · 달력) */}
       <header className="flex flex-wrap items-center gap-1.5">
         <div className="min-w-0 flex-auto">
@@ -246,13 +250,13 @@ export function TodayPanel({ compact = false, onOpenTeam }: { compact?: boolean;
       </div>
 
       {/* 아래: 오늘 한 일 | 오늘 해야 할 일 (좁은 화면에서는 위아래) */}
-      <div className={`grid min-h-0 gap-4 ${compact ? "grid-cols-1" : "grid-cols-[minmax(0,1fr)_360px]"}`}>
+      <div className={`grid min-h-0 gap-4 ${wide ? "grid-cols-[minmax(0,1fr)_340px]" : "grid-cols-1"}`}>
         <section aria-label="오늘 한 일" className="flex min-w-0 flex-col">
-          <div className="mb-1.5 flex flex-wrap items-center gap-2">
-            <h3 className="m-0 text-[13px] font-semibold" style={{ color: "var(--text)" }}>
+          <div className="mb-1.5 flex flex-nowrap items-center gap-2">
+            <h3 className="m-0 shrink-0 text-[13px] font-semibold" style={{ color: "var(--text)" }}>
               오늘 한 일 <span className="font-normal opacity-60">{doneCount}건</span>
             </h3>
-            <div className="flex-auto" />
+            <div className="min-w-0 flex-auto" />
             {filter !== "done" && (
               <div className="flex overflow-hidden rounded-full border text-[12px]" style={{ borderColor: "var(--line)" }} role="group" aria-label="보기 방식">
                 {(["gantt", "list"] as const).map((v) => (
@@ -269,7 +273,7 @@ export function TodayPanel({ compact = false, onOpenTeam }: { compact?: boolean;
               </div>
             )}
             {!showList && (
-              <div className="flex items-center gap-1 text-[12px]" role="group" aria-label="확대·축소">
+              <div className="flex shrink-0 items-center gap-1 text-[12px]" role="group" aria-label="확대·축소">
                 <button aria-label="축소" disabled={zoom === 0} onClick={() => setZoom((z) => Math.max(0, z - 1))} className={navBtn} style={{ color: "var(--text)" }}>
                   −
                 </button>
@@ -441,8 +445,10 @@ function Gantt({
   const all = useMemo(() => [...bars.done, ...bars.running], [bars]);
   const teams = useMemo(() => ganttTeams(all), [all]);
   const fold = useFold();
-  const range = ganttRange(all, day, now);
   const isToday = day === dayKey(now);
+  const base = ganttRange(all, day, now);
+  // 오늘이면 지금 뒤로 1시간 여백을 둔다 (지금 선이 오른쪽 끝에 붙지 않게)
+  const range = base && isToday ? { from: base.from, to: Math.min(dayBounds(day).end, Math.max(base.to, now) + HOUR_MS) } : base;
   const dotTodos = doneTodos(todos, day);
 
   const avail = Math.max(0, width - GUT);
@@ -459,7 +465,8 @@ function Gantt({
     const key = `${day}|${zoom}|${range ? 1 : 0}`;
     if (!el || !range || didScroll.current === key) return;
     didScroll.current = key;
-    el.scrollLeft = isToday ? Math.max(0, X(now) - el.clientWidth / 2) : 0;
+    // 지금 시각이 보이는 폭의 55% 자리(가운데에서 약간 오른쪽)에 오게
+    el.scrollLeft = isToday ? Math.max(0, X(now) - el.clientWidth * 0.55) : 0;
   });
 
   if (!range) {
@@ -525,10 +532,10 @@ function Gantt({
 
   return (
     <div ref={ref} className="min-h-0 min-w-0">
-      <div ref={scrollRef} className="relative min-w-0 select-none overflow-x-auto text-[11.5px]">
+      <div ref={scrollRef} className="relative min-w-0 select-none overflow-auto text-[11.5px]" style={{ maxHeight: 440 }}>
         <div style={{ width: GUT + axisW }}>
-          {/* 시각 눈금 */}
-          <div className="flex" style={{ height: 18 }}>
+          {/* 시각 눈금: 세로로 스크롤해도 맨 위에 붙어 있는다 */}
+          <div className="sticky top-0 z-[4] flex" style={{ height: 18, background: "var(--bg2)" }}>
             <span className="sticky left-0 z-[2] shrink-0" style={{ width: GUT, background: "var(--bg2)" }} />
             <div className="relative shrink-0" style={{ width: axisW }}>
               {ticks.map((t) => (
@@ -566,46 +573,32 @@ function Gantt({
 
             {teams.map((team) => {
               const open = fold.open(team.teamId, teams.length <= 3 || team.live);
-              const name = (
-                <>
-                  <span className="w-3 shrink-0 opacity-60">{open ? "▾" : "▸"}</span>
-                  <span className="min-w-0 truncate">{team.teamName}</span>
-                  <span className="shrink-0 font-normal opacity-60">{team.count}건</span>
-                </>
-              );
               return (
-                <div key={team.teamId} className="mb-1">
-                  {open ? (
+                <div key={team.teamId} className="pb-1">
+                  {/* 팀 머리줄: 왼쪽 이름 칸(고정)에 ▸/▾ 팀 이름과 건수. 접힌 줄은 오른쪽 시간 영역에 그 팀 막대를 한 줄로 합친다 */}
+                  <div className="flex" style={{ height: 36 }}>
                     <button
                       onClick={() => fold.toggle(team.teamId, open)}
-                      aria-expanded
-                      className="flex w-full items-center gap-1.5 border-0 bg-transparent px-0 py-1 text-left text-[12.5px] font-semibold"
-                      style={{ color: "var(--text)" }}
+                      aria-expanded={open}
+                      title={`${team.teamName} · ${team.count}건 (${open ? "눌러서 접기" : "눌러서 펼치기"})`}
+                      className="sticky left-0 z-[3] flex shrink-0 flex-col justify-center overflow-hidden border-0 px-0 text-left"
+                      style={{ width: GUT, background: "var(--bg2)", color: "var(--text)" }}
                     >
-                      {name}
+                      <span className="block min-w-0 truncate text-[12.5px] font-semibold">
+                        <span className="mr-1 opacity-60">{open ? "▾" : "▸"}</span>
+                        {team.teamName}
+                      </span>
+                      <span className="block text-[10.5px] opacity-60">{team.count}건</span>
                     </button>
-                  ) : (
-                    // 접힌 줄: 이름 칸 + 그 팀 막대를 한 줄로 합쳐 그린다 (겹치면 색이 진해진다)
-                    <div className="flex" style={{ height: 36 }}>
-                      <button
-                        onClick={() => fold.toggle(team.teamId, open)}
-                        aria-expanded={false}
-                        title={`${team.teamName} · ${team.count}건 (눌러서 펼치기)`}
-                        className="sticky left-0 z-[2] flex shrink-0 items-center gap-1.5 self-center border-0 px-0 text-left text-[12.5px] font-semibold"
-                        style={{ width: GUT, color: "var(--text)", background: "var(--bg2)" }}
-                      >
-                        {name}
-                      </button>
-                      <div className="relative shrink-0 overflow-hidden" style={{ width: axisW }}>
-                        {team.bars.map((b) => bar(b, 9))}
-                      </div>
+                    <div className="relative shrink-0 overflow-hidden" style={{ width: axisW }}>
+                      {!open && team.bars.map((b) => bar(b, 9))}
                     </div>
-                  )}
+                  </div>
                   {open &&
                     team.members.map((m) => {
                       const mName = nameOf(m.bars[0]?.assignee, m.who);
                       return (
-                        <div key={m.who} className="flex" style={{ height: m.lanes * ROW + 2 }}>
+                        <div key={m.who} className="flex" style={{ height: m.lanes * ROW + 4 }}>
                           <span className="sticky left-0 z-[2] flex min-w-0 items-start pr-2 pt-0.5" style={{ width: GUT, background: "var(--bg2)" }} title={`${mName} (${m.who})`}>
                             <span className="mr-1.5 mt-1 h-2 w-2 shrink-0 rounded-full" style={{ background: m.color }} />
                             <span className="min-w-0 truncate">{mName}</span>
