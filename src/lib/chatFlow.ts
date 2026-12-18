@@ -23,6 +23,7 @@ export function firstMentions(chat: FlowMsg[]): Map<number, string[]> {
   const seen = new Set<string>();
   const out = new Map<number, string[]>();
   for (const m of chat) {
+    if (m.kind === "notice") continue; // a finished-card line never brings chips up
     const fresh = m.taskIds.filter((id) => !seen.has(id));
     for (const id of m.taskIds) seen.add(id);
     if (m.kind !== "report" && fresh.length) out.set(m.id, fresh);
@@ -62,6 +63,7 @@ export function workGroups(
   let round = 0;
   let roundAt: number | null = null;
   for (const m of chat) {
+    if (m.kind === "notice") continue; // the finished-card lines stay out of the work cards
     if (m.kind === "me") {
       round = m.id;
       roundAt = m.at ?? null;

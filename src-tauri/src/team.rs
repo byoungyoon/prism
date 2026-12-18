@@ -190,7 +190,7 @@ pub struct Escalation {
 #[serde(rename_all = "camelCase")]
 pub struct ChatMsg {
     pub id: u64,
-    /// "me" | "lead" | "escalation" | "system"
+    /// "me" | "lead" | "escalation" | "system" | "notice" (a card finished / applied / failed / broke: a line the person sees, no 총괄 turn)
     pub kind: String,
     pub text: String,
     pub task_ids: Vec<String>,
@@ -3196,6 +3196,8 @@ const SNAPSHOT_FULL_DONE: usize = 10;
 const SAVED_TRANSCRIPT_KEEP: usize = 120;
 /// Trimming waits for this much extra, so it happens once in a while rather than on every message.
 const TRIM_SLACK: usize = 200;
+/// Notices of the same word that come this close together (from the first one) share one line: a bundle.
+const NOTICE_BUNDLE_MS: u64 = 60_000;
 
 fn finished_task(t: &Task) -> bool {
     t.stage == "done" || t.stage == "failed"
@@ -3524,6 +3526,22 @@ impl Team {
         self.chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids, at: now_ms(), escalation, permission: None, batch: vec![] });
         self.trim_history();
         self.next_msg
+    }
+    /// A card's notice line at the bottom of the 총괄's chat ("끝났어요" · "적용했어요" · "안 됐어요" · "고장").
+    /// Only shown to the person: it never starts a 총괄 turn. The same word within a minute joins the last line.
+    fn notice(&mut self, tid: &str, word: &str) {
+        let now = now_ms();
+        if let Some(last) = self.chat.last_mut() {
+            if last.kind == "notice" && last.text == word && now.saturating_sub(last.at) < NOTICE_BUNDLE_MS {
+                if !last.task_ids.iter().any(|t| t == tid) {
+                    last.task_ids.push(tid.into());
+                }
+                return;
+            }
+        }
+        self.next_msg += 1;
+        self.chat.push(ChatMsg { id: self.next_msg, kind: "notice".into(), text: word.into(), task_ids: vec![tid.into()], at: now, escalation: None, permission: None, batch: vec![] });
+        self.trim_history();
     }
     /// A line in the PPTX tab's own conversation ("me" | "lead"), apart from the 총괄's chat.
     fn say_deck(&mut self, kind: &str, text: String) -> u64 {
@@ -5946,6 +5964,7 @@ impl TeamManager {
             return;
         };
         team.log(format!("고장: {name} · {tid} — {}", short(&reason, 80)), Some("block"));
+        team.notice(&tid, "고장");
         let msg = crate::faults::notice(&name, &tid, &short(&title, 40), &reason);
         self.tell_boss(team, parent.as_deref(), Some(&tid), msg);
         self.emit(team);
@@ -6712,7 +6731,7 @@ impl TeamManager {
             "complete_task" => {
                 let tid = s("task_id").ok_or("task_id 필요")?;
                 let log = format!("{}이(가) {tid}를 완료 처리했다.{}", me.name, s("note").map(|n| format!(" {}", short(&n, 40))).unwrap_or_default());
-                self.finish_card(team, &tid, log)?;
+                self.finish_card(team, &tid, log, "적용했어요")?;
                 format!("{tid} 완료 처리했어요.")
             }
             "report" => {
@@ -6742,7 +6761,10 @@ impl TeamManager {
                         _ => false,
                     }
                 };
-                let closed = nothing && self.finish_card(team, &tid, format!("{tid}는 바뀐 파일이 없어 보고와 함께 완료 처리했다.")).is_ok();
+                let closed = nothing && self.finish_card(team, &tid, format!("{tid}는 바뀐 파일이 없어 보고와 함께 완료 처리했다."), "끝났어요").is_ok();
+                if !closed {
+                    team.notice(&tid, if ok { "끝났어요" } else { "안 됐어요" });
+                }
                 if let Some(parent) = me.parent_id.clone() {
                     let to_lead = team.agent(&parent).is_some_and(|a| a.role == "lead");
                     let auto = team.project.team.auto_merge && to_lead;
@@ -6818,7 +6840,8 @@ impl TeamManager {
 
     /// Closes a card: it is done, its member rests (a 작업자) or is done (a 팀장), and its work copy goes.
     /// The same whether the 총괄 calls complete_task or the user merges or completes it from a report.
-    fn finish_card(&self, team: &mut Team, tid: &str, log: String) -> Result<(), String> {
+    /// `word` is the notice line the person sees at the 총괄's chat ("끝났어요" or "적용했어요").
+    fn finish_card(&self, team: &mut Team, tid: &str, log: String, word: &str) -> Result<(), String> {
         let pid = team.project.id.clone();
         let t = team.task_mut(tid).ok_or("그런 작업 카드가 없어요")?;
         // 츄르 보상은 보고까지 온 일을 닫을 때만 (실패했거나 시작도 안 한 카드를 정리하는 건 완료가 아니다)
@@ -6852,6 +6875,7 @@ impl TeamManager {
         // a finished card's copy goes once its work is in the team branch (the branch stays);
         // a resting 작업자 keeps its folder for a follow-up
         self.sweep_copies(team);
+        team.notice(tid, word);
         team.log(log, None);
         // the finished member leaves the list once enough newer ones are on record
         let removed = prune_finished(&mut team.agents, &mut team.tasks);
@@ -6945,7 +6969,7 @@ impl TeamManager {
         match merge {
             Merge::Blocked(why) => outcome("failed", why),
             Merge::Merged => {
-                if let Err(e) = self.finish_card(team, tid, format!("사용자가 {tid}를 {into}에 적용해 완료 처리했다.")) {
+                if let Err(e) = self.finish_card(team, tid, format!("사용자가 {tid}를 {into}에 적용해 완료 처리했다."), "적용했어요") {
                     return outcome("failed", e);
                 }
                 if let Some(t) = team.task_mut(tid) {
@@ -6953,7 +6977,7 @@ impl TeamManager {
                 }
                 // the earlier reports this one redid came in with it
                 for id in in_too {
-                    let _ = self.finish_card(team, &id, format!("{id}는 {tid}와 함께 적용됐다."));
+                    let _ = self.finish_card(team, &id, format!("{id}는 {tid}와 함께 적용됐다."), "적용했어요");
                 }
                 self.note_lead(&team.project.id, format!("사용자가 {tid}를 적용했어요."));
                 outcome("merged", "적용했어요".into())
@@ -6981,7 +7005,7 @@ impl TeamManager {
         if t.stage != "review" {
             return Err("보고가 온 카드만 완료할 수 있어요".into());
         }
-        self.finish_card(team, tid, format!("사용자가 {tid}를 완료 처리했다."))?;
+        self.finish_card(team, tid, format!("사용자가 {tid}를 완료 처리했다."), "적용했어요")?;
         self.note_lead(&team.project.id, format!("사용자가 {tid}를 완료 처리했어요(적용할 변경은 없었어요)."));
         self.emit(team);
         Ok(())
@@ -10216,6 +10240,21 @@ mod history_tests {
             inbox: vec![],
             archived: vec![],
         }
+    }
+
+    #[test]
+    fn notices_bundle_same_word_and_stay_apart_from_other_words() {
+        let mut t = team();
+        t.notice("T-1", "끝났어요");
+        t.notice("T-2", "끝났어요");
+        t.notice("T-2", "끝났어요");
+        assert_eq!(t.chat.len(), 1);
+        assert_eq!(t.chat[0].kind, "notice");
+        assert_eq!(t.chat[0].task_ids, vec!["T-1".to_string(), "T-2".to_string()]);
+        t.notice("T-3", "적용했어요");
+        assert_eq!(t.chat.len(), 2);
+        assert_eq!(t.chat[1].task_ids, vec!["T-3".to_string()]);
+        assert!(t.inbox.is_empty(), "a notice never queues a 총괄 turn");
     }
 
     fn card(id: &str, stage: &str, at: u64) -> Task {
