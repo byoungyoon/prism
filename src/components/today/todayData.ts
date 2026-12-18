@@ -31,7 +31,30 @@ export interface Bar {
   running: boolean;
   /** 전날 시작한 카드: 막대는 그날 0시(잘린 시작)부터 그린다 */
   fromPrev: boolean;
+  /** 맡은 팀원의 id (고양이 이름을 찾는 데 쓴다) */
+  assignee: string | null;
+  role: string | null;
+  /** 보고 내용 (막대를 누르면 첫 몇 줄을 보여 준다) */
+  summary: string | null;
 }
+
+const VAGUE_TITLES = new Set(["작업", "작업 카드", "카드", "태스크", "task", "todo", "-"]);
+
+/**
+ * 카드 제목. 비었거나 '작업'처럼 뜻 없는 제목이면 목표(goal)의 첫 줄을 대신 쓴다.
+ */
+export function cardTitle(t: { title?: string | null; goal?: string | null }): string {
+  const title = (t.title ?? "").trim();
+  if (title && !VAGUE_TITLES.has(title.toLowerCase())) return title;
+  const first = (t.goal ?? "")
+    .split("\n")
+    .map((s) => s.trim())
+    .find(Boolean);
+  return first ?? (title || "(제목 없음)");
+}
+
+/** 보고·사유 글의 첫 줄 (없으면 빈 문자열) */
+export const firstLine = (s: string | null | undefined) => (s ?? "").split("\n").map((x) => x.trim()).find(Boolean) ?? "";
 
 const colorOf = (who: string) => {
   let h = 0;
@@ -60,7 +83,17 @@ export function barsOn(teams: TeamSnapshot[], key: string, now: number): { done:
   for (const team of teams) {
     for (const t of team.tasks) {
       const who = whoOf(t);
-      const base = { id: t.id, title: t.title, who, color: colorOf(who), teamId: team.projectId, teamName: team.projectName };
+      const base = {
+        id: t.id,
+        title: cardTitle(t),
+        who,
+        color: colorOf(who),
+        teamId: team.projectId,
+        teamName: team.projectName,
+        assignee: t.assignee ?? null,
+        role: t.role ?? null,
+        summary: t.summary ?? null,
+      };
       if (t.stage === "done") {
         const end = t.reportedAt ?? t.updatedAt;
         const start = Math.min(t.startedAt ?? end, end - MIN_BAR);
@@ -123,6 +156,31 @@ export function openByTeam(teams: TeamSnapshot[]): OpenTeam[] {
   // 팀 순서는 프로젝트 탭 순서
   const order = new Map(teams.map((t, i) => [t.projectId, i]));
   return [...out.values()].sort((a, b) => (order.get(a.teamId) ?? 0) - (order.get(b.teamId) ?? 0));
+}
+
+/** 팀원이 '나를 기다려요'로 올린 질문(아직 답이 없는 escalation 메시지) */
+export interface WaitingAsk {
+  key: string;
+  teamId: string;
+  teamName: string;
+  agentId: string;
+  text: string;
+  at: number;
+}
+
+export function waitingByTeam(teams: TeamSnapshot[]): WaitingAsk[] {
+  return teams.flatMap((team) =>
+    (team.chat ?? [])
+      .filter((m) => m.kind === "escalation" && m.escalation != null && m.escalation.answer == null)
+      .map((m) => ({
+        key: `${team.projectId}:${m.id}`,
+        teamId: team.projectId,
+        teamName: team.projectName,
+        agentId: m.escalation?.agentId ?? "",
+        text: firstLine(m.text) || "팀원이 물어봐요",
+        at: m.at,
+      })),
+  );
 }
 
 /** 막대를 겹치지 않게 줄(lane)에 나눈다. lanes는 전체 줄 수 */
