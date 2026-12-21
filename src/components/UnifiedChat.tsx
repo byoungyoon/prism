@@ -20,7 +20,7 @@ import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { BatchCard, absorbKey, batchHasReport, groupBatches, type BatchItem } from "./BatchCard";
 import { Markdown } from "./Markdown";
 import { WorkCard } from "./WorkCard";
-import { isBlip, workGroups } from "../lib/chatFlow";
+import { drawnIn, isBlip, workGroups } from "../lib/chatFlow";
 import { newCardTest } from "../lib/newCard";
 
 const spring = { type: "spring" as const, stiffness: 260, damping: 28 };
@@ -116,11 +116,7 @@ export function UnifiedChat() {
 
   const shownItems = items.filter((it) => {
     if ("card" in it) return view === "all" || view === "chat" || batchHasReport(it.card);
-    const work = workAt(it);
-    if (!work && flows[it.pid]?.absorbed.has(it.m.id)) return false; // folded into its work card
-    if (view === "all") return true;
-    if (work) return true;
-    return (view === "report") === (it.m.kind === "report");
+    return drawnIn(view, it.m.kind, !!workAt(it), !!flows[it.pid]?.absorbed.has(it.m.id));
   });
 
   // only the newest RECENT_STEP are drawn (older on request)
@@ -426,7 +422,8 @@ export function UnifiedChat() {
                   <FoldCard
                     id={it.m.taskIds[0]}
                     failed={team.team.tasks.find((t) => t.id === it.m.taskIds[0])?.stage === "failed"}
-                    line={team.team.tasks.find((t) => t.id === it.m.taskIds[0])?.stage === "review" ? "" : firstLine(it.m.text)}
+                    line={firstLine(it.m.text)}
+                    startOpen
                     text={it.m.text}
                     footer={<ReportMerge project={team.project} team={team.team} taskId={it.m.taskIds[0]} text={it.m.text} />}
                   />

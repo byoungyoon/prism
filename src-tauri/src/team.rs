@@ -3167,7 +3167,27 @@ fn shown_agent(a: &Agent) -> Agent {
     Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }
 }
 
+/// Whether the 총괄's reply is a 'report' entry (tagged with its cards): only when its turn was started by
+/// reports alone. A turn that also answers a person's question is a plain 'lead' line, so the answer stays
+/// visible as the 총괄's words, not folded as a report summary.
+pub fn is_report_reply(has_cards: bool, asked: bool) -> bool {
+    has_cards && !asked
+}
+
+/// Whether the person has written since the 총괄's last reply: their question is in the turn being answered.
+pub fn person_asked(chat: &[ChatMsg]) -> bool {
+    for m in chat.iter().rev() {
+        match m.kind.as_str() {
+            "me" => return true,
+            "lead" | "report" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn say_reply(team: &mut Team, report: Option<Vec<String>>, text: String) {
+    let report = if is_report_reply(report.is_some(), person_asked(&team.chat)) { report } else { None };
     let kind = if report.is_some() { "report" } else { "lead" };
     let id = team.say(kind, text, None);
     if let (Some(cards), Some(m)) = (report, team.chat.iter_mut().find(|m| m.id == id)) {
@@ -10204,6 +10224,22 @@ mod handover_tests {
             assert!(kept.iter().any(|k| k == id), "{id} 빠짐");
         }
         assert!(!kept.iter().any(|k| k == "d-5"));
+    }
+
+    #[test]
+    fn a_reply_to_a_question_stays_a_lead_line_even_with_reports_in_the_turn() {
+        let msg = |kind: &str| ChatMsg { id: 1, kind: kind.into(), text: String::new(), task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![], marks: vec![] };
+        // a report-only turn: the 총괄's reply is a report
+        assert!(is_report_reply(true, false));
+        // a turn that also has the person's question: plain 총괄 line
+        assert!(!is_report_reply(true, true));
+        // no cards: always a plain line
+        assert!(!is_report_reply(false, false));
+        // the question came after the last 총괄 line, with notices in between: asked
+        assert!(person_asked(&[msg("lead"), msg("me"), msg("notice")]));
+        // the 총괄 answered after the question: not asked any more (a report-only turn after it)
+        assert!(!person_asked(&[msg("me"), msg("lead"), msg("notice")]));
+        assert!(!person_asked(&[msg("report")]) && !person_asked(&[]));
     }
 
     #[test]

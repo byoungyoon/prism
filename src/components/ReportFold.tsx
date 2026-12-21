@@ -35,8 +35,8 @@ export function FailPill() {
 }
 
 /** A report card: tinted background and colored border, so it never reads like a chat bubble. */
-export function FoldCard({ id, who, failed, line, text, pill, footer }: { id?: string; who?: string; failed: boolean; line: string; text: string; pill?: ReactNode; footer?: ReactNode }) {
-  const [open, setOpen] = useState(false);
+export function FoldCard({ id, who, failed, line, text, pill, footer, startOpen = false }: { id?: string; who?: string; failed: boolean; line: string; text: string; pill?: ReactNode; footer?: ReactNode; startOpen?: boolean }) {
+  const [open, setOpen] = useState(startOpen);
   return (
     <div
       className="flex w-full min-w-0 flex-col rounded-xl [overflow-wrap:anywhere]"
