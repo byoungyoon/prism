@@ -186,6 +186,14 @@ pub struct Escalation {
     pub answer: Option<String>,
 }
 
+/// One card's word on a notice line ("끝났어요" · "적용했어요" · "안 됐어요" · "고장").
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeMark {
+    pub task: String,
+    pub word: String,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMsg {
@@ -200,6 +208,9 @@ pub struct ChatMsg {
     /// a "report" answering several reports at once: those cards (shown as one card). Empty otherwise
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub batch: Vec<String>,
+    /// a "notice" line: each card's own word (same order as task_ids). Empty otherwise
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<NoticeMark>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -3198,6 +3209,54 @@ const SAVED_TRANSCRIPT_KEEP: usize = 120;
 const TRIM_SLACK: usize = 200;
 /// Notices of the same word that come this close together (from the first one) share one line: a bundle.
 const NOTICE_BUNDLE_MS: u64 = 60_000;
+/// A card's notice line this close to the bottom (in messages) changes its word where it is; further up it moves down.
+const NOTICE_TAIL: usize = 3;
+
+fn notice_has(m: &ChatMsg, tid: &str) -> bool {
+    m.kind == "notice" && m.task_ids.iter().any(|t| t == tid)
+}
+
+/// Sets one card's word on a notice line (adds the card when it isn't on the line yet).
+fn set_notice_word(m: &mut ChatMsg, tid: &str, word: &str) {
+    match m.marks.iter_mut().find(|k| k.task == tid) {
+        Some(k) => k.word = word.into(),
+        None => {
+            m.marks.push(NoticeMark { task: tid.into(), word: word.into() });
+            m.task_ids.push(tid.into());
+        }
+    }
+    m.text = word.into();
+}
+
+/// Saved chats can hold a card on more than one notice line ("끝났어요" line, then "적용했어요" below it).
+/// On load each card keeps only its last line; a line left with no cards goes. Lines saved before
+/// per-card words take their word from `text` for every card they hold.
+fn tidy_notices(chat: Vec<ChatMsg>) -> Vec<ChatMsg> {
+    let chat: Vec<ChatMsg> = chat
+        .into_iter()
+        .map(|mut m| {
+            if m.kind == "notice" && m.marks.is_empty() {
+                m.marks = m.task_ids.iter().map(|t| NoticeMark { task: t.clone(), word: m.text.clone() }).collect();
+            }
+            m
+        })
+        .collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<ChatMsg> = Vec::with_capacity(chat.len());
+    // from the newest back: the first sighting of a card is its last word
+    for mut m in chat.into_iter().rev() {
+        if m.kind == "notice" {
+            m.marks.retain(|k| seen.insert(k.task.clone()));
+            if m.marks.is_empty() {
+                continue;
+            }
+            m.task_ids = m.marks.iter().map(|k| k.task.clone()).collect();
+        }
+        out.push(m);
+    }
+    out.reverse();
+    out
+}
 
 fn finished_task(t: &Task) -> bool {
     t.stage == "done" || t.stage == "failed"
@@ -3523,30 +3582,46 @@ impl Team {
     fn say(&mut self, kind: &str, text: String, escalation: Option<Escalation>) -> u64 {
         self.next_msg += 1;
         let task_ids = task_ids_in(&text);
-        self.chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids, at: now_ms(), escalation, permission: None, batch: vec![] });
+        self.chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids, at: now_ms(), escalation, permission: None, batch: vec![], marks: vec![] });
         self.trim_history();
         self.next_msg
     }
     /// A card's notice line at the bottom of the 총괄's chat ("끝났어요" · "적용했어요" · "안 됐어요" · "고장").
-    /// Only shown to the person: it never starts a 총괄 turn. The same word within a minute joins the last line.
+    /// Only shown to the person: it never starts a 총괄 turn.
+    /// A card keeps one line: if its line is already there its word changes in place (the line is
+    /// moved to the bottom, same id, when it has scrolled up). A new card joins the last line when
+    /// that line holds only the same word and is still within a minute of its first card.
     fn notice(&mut self, tid: &str, word: &str) {
         let now = now_ms();
+        if let Some(pos) = self.chat.iter().rposition(|m| notice_has(m, tid)) {
+            let in_tail = pos + NOTICE_TAIL >= self.chat.len();
+            let mut line = self.chat.remove(pos);
+            set_notice_word(&mut line, tid, word);
+            line.at = now;
+            if in_tail {
+                self.chat.insert(pos, line);
+            } else {
+                self.chat.push(line);
+            }
+            self.trim_history();
+            return;
+        }
         if let Some(last) = self.chat.last_mut() {
-            if last.kind == "notice" && last.text == word && now.saturating_sub(last.at) < NOTICE_BUNDLE_MS {
-                if !last.task_ids.iter().any(|t| t == tid) {
-                    last.task_ids.push(tid.into());
-                }
+            if last.kind == "notice" && !last.marks.is_empty() && last.marks.iter().all(|k| k.word == word) && now.saturating_sub(last.at) < NOTICE_BUNDLE_MS {
+                set_notice_word(last, tid, word);
                 return;
             }
         }
         self.next_msg += 1;
-        self.chat.push(ChatMsg { id: self.next_msg, kind: "notice".into(), text: word.into(), task_ids: vec![tid.into()], at: now, escalation: None, permission: None, batch: vec![] });
+        let mut line = ChatMsg { id: self.next_msg, kind: "notice".into(), text: word.into(), task_ids: vec![], at: now, escalation: None, permission: None, batch: vec![], marks: vec![] };
+        set_notice_word(&mut line, tid, word);
+        self.chat.push(line);
         self.trim_history();
     }
     /// A line in the PPTX tab's own conversation ("me" | "lead"), apart from the 총괄's chat.
     fn say_deck(&mut self, kind: &str, text: String) -> u64 {
         self.next_msg += 1;
-        self.deck_chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids: vec![], at: now_ms(), escalation: None, permission: None, batch: vec![] });
+        self.deck_chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids: vec![], at: now_ms(), escalation: None, permission: None, batch: vec![], marks: vec![] });
         if self.deck_chat.len() > CHAT_KEEP + TRIM_SLACK {
             let cut = self.deck_chat.len() - CHAT_KEEP;
             self.archived.extend(self.deck_chat.drain(..cut).map(Archived::Chat));
@@ -3770,7 +3845,7 @@ impl TeamManager {
                     home: saved.home,
                     agents,
                     tasks,
-                    chat: saved.chat,
+                    chat: tidy_notices(saved.chat),
                     deck_chat: saved.deck_chat,
                     events: saved.events,
                     next_task: saved.next_task,
@@ -10077,7 +10152,7 @@ mod handover_tests {
         let mut tasks: Vec<Task> = (0..50).map(|i| card(&format!("d-{i}"), "done", i, None)).collect();
         tasks.push(card("open", "running", 0, Some("d-0")));
         tasks.push(card("rev", "review", 0, None));
-        let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None, batch: vec![] }];
+        let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None, batch: vec![], marks: vec![] }];
         let kept: Vec<String> = snapshot_tasks(&tasks, &chat).0.into_iter().map(|t| t.id).collect();
         assert_eq!(kept.len(), SNAPSHOT_DONE_TASKS + 4);
         for id in ["open", "rev", "d-0", "d-1", "d-49", "d-20"] {
@@ -10088,7 +10163,7 @@ mod handover_tests {
 
     #[test]
     fn a_new_conversation_gets_the_latest_chat_lines_cut_short() {
-        let msg = |kind: &str, text: String| ChatMsg { id: 1, kind: kind.into(), text, task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![] };
+        let msg = |kind: &str, text: String| ChatMsg { id: 1, kind: kind.into(), text, task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![], marks: vec![] };
         let mut chat: Vec<ChatMsg> = (0..30).map(|i| msg(if i % 2 == 0 { "me" } else { "lead" }, format!("말 {i}"))).collect();
         chat.push(msg("divider", "여기서부터 새 대화".into()));
         chat.push(msg("report", "보고 카드".into()));
@@ -10255,6 +10330,68 @@ mod history_tests {
         assert_eq!(t.chat.len(), 2);
         assert_eq!(t.chat[1].task_ids, vec!["T-3".to_string()]);
         assert!(t.inbox.is_empty(), "a notice never queues a 총괄 turn");
+    }
+
+    #[test]
+    fn a_cards_report_then_done_stays_one_line_with_the_last_word() {
+        let mut t = team();
+        t.notice("T-1", "끝났어요");
+        t.notice("T-1", "적용했어요");
+        assert_eq!(t.chat.len(), 1, "the same card keeps one line");
+        assert_eq!(t.chat[0].marks.len(), 1);
+        assert_eq!(t.chat[0].marks[0].word, "적용했어요");
+        assert_eq!(t.chat[0].text, "적용했어요");
+        assert!(t.inbox.is_empty(), "a notice never queues a 총괄 turn");
+    }
+
+    #[test]
+    fn a_cards_line_scrolled_up_moves_down_with_the_same_id() {
+        let mut t = team();
+        t.notice("T-1", "끝났어요");
+        let id = t.chat[0].id;
+        for i in 0..NOTICE_TAIL + 1 {
+            t.say("lead", format!("말 {i}"), None);
+        }
+        t.notice("T-1", "적용했어요");
+        let last = t.chat.last().unwrap();
+        assert_eq!(last.kind, "notice");
+        assert_eq!(last.id, id, "the line keeps its id");
+        assert_eq!(last.marks[0].word, "적용했어요");
+        assert_eq!(t.chat.iter().filter(|m| notice_has(m, "T-1")).count(), 1);
+    }
+
+    #[test]
+    fn a_bundle_changes_each_cards_word_in_place() {
+        let mut t = team();
+        t.notice("T-1", "끝났어요");
+        t.notice("T-2", "끝났어요");
+        t.notice("T-1", "적용했어요");
+        assert_eq!(t.chat.len(), 1);
+        let words: Vec<(&str, &str)> = t.chat[0].marks.iter().map(|k| (k.task.as_str(), k.word.as_str())).collect();
+        assert_eq!(words, vec![("T-1", "적용했어요"), ("T-2", "끝났어요")]);
+    }
+
+    #[test]
+    fn saved_duplicate_lines_keep_only_each_cards_last() {
+        let legacy = |id: u64, word: &str, tasks: &[&str]| ChatMsg {
+            id,
+            kind: "notice".into(),
+            text: word.into(),
+            task_ids: tasks.iter().map(|s| s.to_string()).collect(),
+            at: 0,
+            escalation: None,
+            permission: None,
+            batch: vec![],
+            marks: vec![],
+        };
+        let chat = vec![legacy(1, "끝났어요", &["T-1", "T-2"]), legacy(2, "적용했어요", &["T-1"])];
+        let out = tidy_notices(chat);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].id, 1);
+        assert_eq!(out[0].task_ids, vec!["T-2".to_string()]);
+        assert_eq!(out[0].marks[0].word, "끝났어요");
+        assert_eq!(out[1].id, 2);
+        assert_eq!(out[1].marks[0].word, "적용했어요");
     }
 
     fn card(id: &str, stage: &str, at: u64) -> Task {
@@ -10507,7 +10644,7 @@ mod t256_measure {
             home: saved.home,
             agents: saved.agents,
             tasks: saved.tasks,
-            chat: saved.chat,
+            chat: tidy_notices(saved.chat),
             deck_chat: saved.deck_chat,
             events: saved.events,
             next_task: saved.next_task,

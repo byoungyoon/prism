@@ -548,7 +548,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
 
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [chat.length, chat[chat.length - 1]?.taskIds.length]);
+  }, [chat.length, chat[chat.length - 1]?.id, chat[chat.length - 1]?.taskIds.length]);
 
   // changing the filter lands on the newest message, whatever was in view before
   useLayoutEffect(() => {

@@ -280,6 +280,8 @@ export interface ChatMsg {
   at: number;
   escalation: Escalation | null;
   permission: Permission | null;
+  /** a "notice" line: each card's own word ("끝났어요" | "적용했어요" | "안 됐어요" | "고장"), same order as taskIds */
+  marks?: { task: string; word: string }[];
 }
 
 export interface LogEvent {

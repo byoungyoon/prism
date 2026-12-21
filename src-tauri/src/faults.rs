@@ -266,6 +266,7 @@ mod tests {
             escalation: None,
             permission: Some(Permission { agent_id: agent.into(), tool: "Bash".into(), detail: "npm i".into(), answer: answer.map(String::from), decider: None, decided_by: None }),
             batch: vec![],
+            marks: vec![],
         };
         // a 허락 request open for W1: still working, and not a fault however long it waits
         let w1 = member("W1", "worker", "block", "T-1");

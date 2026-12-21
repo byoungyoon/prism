@@ -139,14 +139,15 @@ export function UnifiedChat() {
     if (t && pendingOf(it.pid, byId[it.pid].team).includes(t)) lastPendingKey[it.pid] = it.key;
   }
 
-  // a notice joining the last line (same word, a minute apart) grows it in place: follow that too
+  // a notice joining the last line grows it in place, and a card line moved down lands last: follow both
   const lastNoticeCards = (() => {
     const l = items[items.length - 1];
     return l && "m" in l ? l.m.taskIds.length : 0;
   })();
+  const lastItemKey = items[items.length - 1]?.key;
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [items.length, lastNoticeCards]);
+  }, [items.length, lastNoticeCards, lastItemKey]);
 
   // changing the filter lands on the newest message, whatever was in view before
   useLayoutEffect(() => {
