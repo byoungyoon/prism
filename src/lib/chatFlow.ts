@@ -93,3 +93,14 @@ export function workGroups(
   }
   return { groups, at, absorbed };
 }
+
+/**
+ * Whether a message is drawn in the chat view `view`. A 'report' entry is the 총괄's answer (tagged with
+ * its cards), so it belongs in the chat flow too: it is only kept out of the chat when its cards'
+ * work card already holds it (`folded`) — then the work card shows it, and only in the report view.
+ */
+export function drawnIn(view: "all" | "chat" | "report", kind: string, work: boolean, folded: boolean): boolean {
+  if (!work && folded) return view === "chat";
+  if (view === "all" || view === "chat" || work) return true;
+  return kind === "report";
+}

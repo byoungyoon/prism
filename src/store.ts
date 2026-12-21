@@ -8,6 +8,7 @@ import { plainAction } from "./lib/plainAction";
 import { inOffice } from "./lib/crew";
 import { workNews } from "./lib/workNews";
 import { api, LOGIN_REQUIRED, type AlertKind, type Account, type Batch, type PresetName, type Project, type Provider, type TeamConfig, type TeamSnapshot, type Usage } from "./lib/api";
+import type { CommandNote } from "./lib/chatCommands";
 import { catName, setCatNames, setChosenCoats, setEnhanceLevels, setOwnedCoats } from "./components/critters/pixel/coats";
 import { DEFAULT_OWNED } from "./lib/shop";
 import type { ChuruReward, Enhanced, GachaPulled, Prefs, SlidesAi } from "./lib/api";
@@ -42,6 +43,7 @@ const sharedWith = (snap: TeamSnapshot, prev: TeamSnapshot | undefined): TeamSna
     : snap;
 
 let rewardSeq = 0;
+let noteSeq = 0;
 
 /**
  * 출석 확인: 지금 한 번, 그 뒤로는 사용자가 돌아오거나 화면을 누를 때 (앱을 켜 둔 채 날이 바뀌어도 받게).
@@ -141,6 +143,11 @@ interface AppState {
   askFocus: { projectId: string; at: number } | null;
   /** 채팅 입력창에 채워 둘 글 (팀 탭 '막힘'에서 '총괄에게 물어보기'로 보낸다; 채팅이 받아 쓰고 비운다) */
   chatDraft: { projectId: string; text: string; at: number } | null;
+  /** results of '/' commands in the chat (T-293); `pid` null = not for one team. Kept while the app runs */
+  commandNotes: CommandNote[];
+  /** '/새대화' asked while the 총괄 was at work: start the new conversation when it's done (per team) */
+  renewPending: Record<string, true>;
+  noteCommand(pid: string | null, text: string): void;
   /** let teammates do safe things without asking */
   autoAllowSafe: boolean;
   /** Prism Slides only: the AI for 총괄·작업자 (null = each team's own) */
@@ -319,6 +326,9 @@ export const useApp = create<AppState>((set, get) => {
     workAlert: true,
     askFocus: null,
     chatDraft: null,
+    commandNotes: [],
+    renewPending: {},
+    noteCommand: (pid, text) => set((s) => ({ commandNotes: [...s.commandNotes, { id: ++noteSeq, pid, text, at: Date.now() }].slice(-40) })),
     autoAllowSafe: true,
     slidesAi: null,
     churu: 0,
@@ -404,6 +414,7 @@ export const useApp = create<AppState>((set, get) => {
         const prev = get().teams[raw.projectId];
         const snap = sharedWith(tagTeam(raw), prev);
         set((s) => ({ teams: { ...s.teams, [snap.projectId]: snap } }));
+        flushRenew(snap);
         const name = get().projects.find((p) => p.id === snap.projectId)?.name ?? "팀";
         const watching = isWatching(get(), snap.projectId);
         announceAsks(snap, name, watching);
@@ -664,6 +675,24 @@ export const useApp = create<AppState>((set, get) => {
     restartAgent: guard(async (projectId: string, agentId: string) => api.restartAgent(projectId, agentId)),
   };
 });
+
+/** '/새대화' that waited for the 총괄 to finish its turn: starts the new conversation once it is free (T-293) */
+const flushRenew = (snap: TeamSnapshot) => {
+  const pid = snap.projectId;
+  const state = useApp.getState();
+  if (!state.renewPending[pid]) return;
+  const lead = snap.agents.find((a) => a.role === "lead");
+  if (lead?.status === "work" || lead?.status === "block") return;
+  useApp.setState((s) => {
+    const { [pid]: _done, ...rest } = s.renewPending;
+    return { renewPending: rest };
+  });
+  if (!lead || lead.status === "off") return state.noteCommand(pid, "팀이 퇴근해서 새 대화 예약은 취소했어요.");
+  api.renewLead(pid).then(
+    () => state.noteCommand(pid, "총괄 대화를 새로 시작했어요. 인수인계 메모를 남기고 넘어갔어요."),
+    (e) => state.noteCommand(pid, msg(e)),
+  );
+};
 
 /** Someone still on the clock: finished ("done") members don't keep a stopped team clocked in. */
 export const isActive = (status: string) => status !== "off" && status !== "done";

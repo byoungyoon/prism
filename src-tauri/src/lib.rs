@@ -9,6 +9,7 @@ mod faults;
 mod fonts;
 mod install;
 mod launch;
+mod lead_idle;
 mod lead_watch;
 mod live_deck;
 mod login_code;
@@ -378,6 +379,7 @@ pub fn run() {
             team::attach_bytes,
             team::team_get,
             team::lead_send,
+            team::lead_delegate,
             team::lead_cancel,
             team::deck_send,
             team::lead_renew,

@@ -1,9 +1,8 @@
-// 오늘 패널의 순수 로직: 날짜 키, 끝난·진행 중 카드 구간, 시간표 칸 배치, 직접 적는 할 일 저장.
+// 오늘 패널의 순수 로직: 날짜 키, 끝난·진행 중 카드 구간, 일지(시간대별 묶음), 직접 적는 할 일 저장.
 // 화면(TodayPanel)과 떨어져 있어서 node --test로 바로 검사한다.
 import type { Task, TeamSnapshot } from "../../lib/api";
 
 const pad = (n: number) => String(n).padStart(2, "0");
-const HOUR = 3_600_000;
 const MIN_BAR = 60_000;
 
 /** 로컬 날짜 키 "YYYY-MM-DD" */
@@ -118,7 +117,114 @@ export function doneDays(teams: TeamSnapshot[]): Set<string> {
   return out;
 }
 
-export type OpenStage = "running" | "review" | "queued";
+// ── 일지: 그날 한 일을 시간순으로 (카드 한 장 = 한 줄) ──
+
+export type JournalStatus = "running" | "applied" | "done" | "failed";
+
+export interface JournalItem {
+  id: string;
+  title: string;
+  who: string;
+  assignee: string | null;
+  teamId: string;
+  teamName: string;
+  status: JournalStatus;
+  /** 시작 시각 (전날 시작했으면 실제 시각 그대로) */
+  since: number;
+  /** 끝난 시각 (진행 중이면 null) */
+  end: number | null;
+  summary: string | null;
+  /** 다시 한 일('이어서'): 다른 카드로 치되 줄에 표시한다 */
+  followUp: boolean;
+}
+
+export interface JournalHour {
+  hour: number;
+  /** "10시" */
+  label: string;
+  /** 끝난 시각이 최신인 것이 위 */
+  items: JournalItem[];
+}
+
+export interface Journal {
+  /** 지금 하는 중인 카드 (먼저 시작한 순) */
+  running: JournalItem[];
+  /** 끝난 일을 시간대별로 묶은 것 (최신 시간대가 위) */
+  hours: JournalHour[];
+  /** 끝난 일 전부 (안 됨 포함) */
+  finished: number;
+  /** 일지 머리의 한 문장 (숫자로만 만든다) */
+  headline: string;
+}
+
+/**
+ * 하루치 일지. 같은 카드는 한 줄(시작·보고·적용을 합친다). 끝난 카드는 보고 시각 기준으로 시간대에 묶는다.
+ * 결과: 적용함(applied가 있고 되돌리지 않음) · 끝남 · 안 됨(failed). 머리 문장은 끝낸 팀·건수, 안 된 건수, 지금 진행 건수, 가장 바쁜 팀.
+ */
+export function journalOn(teams: TeamSnapshot[], key: string, now: number): Journal {
+  const day = dayBounds(key);
+  const isToday = key === dayKey(now);
+  const seen = new Set<string>();
+  const running: JournalItem[] = [];
+  const done: JournalItem[] = [];
+  for (const team of teams) {
+    for (const t of team.tasks) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      const base = {
+        id: t.id,
+        title: cardTitle(t),
+        who: whoOf(t),
+        assignee: t.assignee ?? null,
+        teamId: team.projectId,
+        teamName: team.projectName,
+        summary: t.summary ?? null,
+        followUp: !!t.followOf,
+      };
+      if (t.stage === "running") {
+        if (isToday) running.push({ ...base, status: "running", since: t.startedAt ?? t.createdAt, end: null });
+      } else if (t.stage === "done" || t.stage === "failed") {
+        const end = t.reportedAt ?? t.updatedAt;
+        if (end < day.start || end >= day.end) continue;
+        const status: JournalStatus = t.stage === "failed" ? "failed" : t.applied && !t.undone ? "applied" : "done";
+        done.push({ ...base, status, since: Math.min(t.startedAt ?? end, end - MIN_BAR), end });
+      }
+    }
+  }
+  running.sort((a, b) => a.since - b.since);
+  done.sort((a, b) => (b.end ?? 0) - (a.end ?? 0));
+
+  const hours: JournalHour[] = [];
+  for (const it of done) {
+    const h = new Date(it.end ?? 0).getHours();
+    let g = hours.find((x) => x.hour === h);
+    if (!g) hours.push((g = { hour: h, label: `${pad(h)}시`, items: [] }));
+    g.items.push(it);
+  }
+
+  // 머리 문장: 안 된 일은 팀 수·끝낸 건수에 넣지 않는다
+  const ok = done.filter((x) => x.status !== "failed");
+  const failed = done.length - ok.length;
+  const perTeam = new Map<string, { name: string; n: number }>();
+  for (const it of ok) {
+    const g = perTeam.get(it.teamId) ?? { name: it.teamName, n: 0 };
+    g.n++;
+    perTeam.set(it.teamId, g);
+  }
+  let busiest: { name: string; n: number } | null = null;
+  for (const g of perTeam.values()) if (!busiest || g.n > busiest.n) busiest = g;
+
+  const when = isToday ? "오늘" : "그날";
+  const parts: string[] = [];
+  if (ok.length > 0) parts.push(`${when} ${perTeam.size}개 팀에서 ${ok.length}건 끝냄`);
+  if (failed > 0) parts.push(`${failed}건 안 됨`);
+  if (running.length > 0) parts.push(`지금 ${running.length}건 진행 중`);
+  if (busiest) parts.push(`가장 바쁜 팀 ${busiest.name}`);
+  const headline = parts.length > 0 ? parts.join(" · ") : isToday ? "오늘 기록된 일이 아직 없어요" : "이날 기록된 일이 없어요";
+
+  return { running, hours, finished: done.length, headline };
+}
+
 export interface OpenCard {
   task: Task;
   who: string;
@@ -127,6 +233,7 @@ export interface OpenCard {
   teamId: string;
   teamName: string;
 }
+export type OpenStage = "running" | "review" | "queued";
 export interface OpenTeam {
   teamId: string;
   teamName: string;
@@ -183,86 +290,13 @@ export function waitingByTeam(teams: TeamSnapshot[]): WaitingAsk[] {
   );
 }
 
-/** 막대를 겹치지 않게 줄(lane)에 나눈다. lanes는 전체 줄 수 */
-export function layoutLanes<T extends { start: number; end: number }>(items: T[]): (T & { lane: number; lanes: number })[] {
-  const sorted = [...items].sort((a, b) => a.start - b.start);
-  const ends: number[] = [];
-  const placed = sorted.map((it) => {
-    let lane = ends.findIndex((e) => e <= it.start);
-    if (lane < 0) lane = ends.length;
-    ends[lane] = it.end;
-    return { ...it, lane };
-  });
-  return placed.map((it) => ({ ...it, lanes: Math.max(1, ends.length) }));
-}
-
-const PAD = 30 * 60_000;
-
-/**
- * 시간축 범위: 그날 실제 일이 있는 구간만. 앞은 첫 일 30분 전, 뒤는 마지막 일 30분 뒤(오늘이면 지금까지).
- * 전날부터 이어진 막대는 시작 시각을 범위 계산에 넣지 않는다(왼쪽 끝 ◀ 표시로 그린다). 막대가 없으면 null.
- */
-export function ganttRange(bars: Bar[], key: string, now: number): { from: number; to: number } | null {
-  if (bars.length === 0) return null;
-  const day = dayBounds(key);
-  const anchored = bars.filter((b) => !b.fromPrev);
-  const pool = anchored.length ? anchored : bars;
-  let from = Math.min(...pool.map((b) => b.start));
-  const last = Math.max(...pool.map((b) => b.end));
-  // 오늘이면 끝은 지금(진행 중 막대가 늘어난 끝), 아니면 마지막 일 30분 뒤
-  const to0 = last + PAD;
-  from = Math.max(day.start, from - PAD);
-  let to = Math.min(day.end, key === dayKey(now) ? Math.max(to0, now) : to0);
-  if (to - from < HOUR) to = Math.min(day.end, from + HOUR);
-  return { from, to };
-}
-
-export interface GanttMember {
-  who: string;
-  color: string;
-  /** 겹치는 막대는 옆 줄로 나뉜다 (lanes: 이 팀원의 줄 수) */
-  lanes: number;
-  bars: (Bar & { lane: number; lanes: number })[];
-}
-export interface GanttTeam {
-  teamId: string;
-  teamName: string;
-  count: number;
-  /** 팀의 막대 전부 (접힌 줄에 한 줄로 합쳐 그린다) */
-  bars: Bar[];
-  /** 지금 일하는 카드가 있는 팀 */
-  live: boolean;
-  members: GanttMember[];
-}
-
-/** 막대를 팀 → 팀원 순으로 묶는다 (팀원 줄은 처음 일한 순) */
-export function ganttTeams(bars: Bar[]): GanttTeam[] {
-  const teams = new Map<string, { teamName: string; byWho: Map<string, Bar[]>; all: Bar[] }>();
-  for (const b of bars) {
-    let t = teams.get(b.teamId);
-    if (!t) teams.set(b.teamId, (t = { teamName: b.teamName, byWho: new Map(), all: [] }));
-    t.all.push(b);
-    const list = t.byWho.get(b.who) ?? [];
-    list.push(b);
-    t.byWho.set(b.who, list);
-  }
-  return [...teams].map(([teamId, t]) => {
-    const members = [...t.byWho].map(([who, list]) => {
-      const laid = layoutLanes(list);
-      return { who, color: list[0].color, lanes: Math.max(1, ...laid.map((x) => x.lanes)), bars: laid };
-    });
-    members.sort((a, b) => Math.min(...a.bars.map((x) => x.start)) - Math.min(...b.bars.map((x) => x.start)));
-    return { teamId, teamName: t.teamName, count: t.all.length, bars: t.all, live: t.all.some((b) => b.running), members };
-  });
-}
-
 // ── 직접 적는 할 일 (날짜별, 앱을 다시 켜도 남도록 localStorage) ──
 
 export interface Todo {
   id: string;
   text: string;
   done: boolean;
-  /** 체크한 시각 (시간표에 점으로 찍힌다) */
+  /** 체크한 시각 */
   doneAt: number | null;
 }
 
@@ -300,6 +334,6 @@ export const removeTodo = (map: TodoMap, key: string, id: string): TodoMap => ({
   [key]: (map[key] ?? []).filter((t) => t.id !== id),
 });
 
-/** 그날 체크된 할 일 (시간표의 점, 한 일 목록) */
+/** 그날 체크된 할 일 (한 일 목록) */
 export const doneTodos = (map: TodoMap, key: string) =>
   (map[key] ?? []).filter((t) => t.done && t.doneAt != null).sort((a, b) => (a.doneAt ?? 0) - (b.doneAt ?? 0));

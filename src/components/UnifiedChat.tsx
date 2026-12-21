@@ -20,8 +20,11 @@ import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { BatchCard, absorbKey, batchHasReport, groupBatches, type BatchItem } from "./BatchCard";
 import { Markdown } from "./Markdown";
 import { WorkCard } from "./WorkCard";
-import { isBlip, workGroups } from "../lib/chatFlow";
+import { drawnIn, isBlip, workGroups } from "../lib/chatFlow";
 import { newCardTest } from "../lib/newCard";
+import type { CommandNote } from "../lib/chatCommands";
+import { runChatCommand } from "../lib/commandRun";
+import { CommandMenu, CommandNoteLine, useCommandMenu } from "./CommandMenu";
 
 const spring = { type: "spring" as const, stiffness: 260, damping: 28 };
 
@@ -49,7 +52,7 @@ function parse(text: string, teams: Project[]) {
 
 /** a chat message (my order, or a team's message); a 묶음 지시 is one card */
 type ChatItem = { key: string; at: number; pid: string; m: ChatMsg; to?: string[] };
-type Item = ChatItem | { key: string; at: number; card: BatchItem };
+type Item = ChatItem | { key: string; at: number; card: BatchItem } | { key: string; at: number; note: CommandNote };
 
 export function UnifiedChat() {
   const shown = useShownTeams();
@@ -59,6 +62,7 @@ export function UnifiedChat() {
   const setError = useApp((s) => s.setError);
   const startBatch = useApp((s) => s.startBatch);
   const batches = useApp((s) => s.batches);
+  const commandNotes = useApp((s) => s.commandNotes);
   const projects = useApp((s) => s.projects);
   const names = useMemo(() => Object.fromEntries(projects.map((p) => [p.id, p.name])), [projects]);
   const teams = shown.map((s) => s.project);
@@ -91,6 +95,7 @@ export function UnifiedChat() {
   const items = useMemo(() => {
     const { items: cards, absorbed: taken } = grouped;
     const out: Item[] = cards.map((card) => ({ key: `batch-${card.batch.id}`, at: card.batch.sentAt, card }));
+    for (const note of commandNotes) out.push({ key: `note-${note.id}`, at: note.at, note });
     for (const { project, team } of shown) {
       for (const m of team.chat) {
         if (m.kind === "system" || m.kind === "divider" || m.kind === "permission" || isBlip(m) || taken.has(absorbKey(project.id, m))) continue;
@@ -108,19 +113,16 @@ export function UnifiedChat() {
       }
     }
     return out.sort((a, b) => a.at - b.at);
-  }, [shown, grouped]);
+  }, [shown, grouped, commandNotes]);
   // 팀마다: 같은 요청에서 나간 일은 작업 카드 하나로 (보고·총괄의 답은 그 카드에 흡수)
   const flows = useMemo(() => Object.fromEntries(shown.map(({ project, team }) => [project.id, workGroups(team.chat, newCardTest(team.tasks))])), [shown]);
   const workAt = (it: ChatItem) => flows[it.pid]?.at.get(it.m.id);
-  const hasReport = items.some((it) => ("card" in it ? batchHasReport(it.card) : it.m.kind === "report" || !!workAt(it)));
+  const hasReport = items.some((it) => ("note" in it ? false : "card" in it ? batchHasReport(it.card) : it.m.kind === "report" || !!workAt(it)));
 
   const shownItems = items.filter((it) => {
+    if ("note" in it) return true;
     if ("card" in it) return view === "all" || view === "chat" || batchHasReport(it.card);
-    const work = workAt(it);
-    if (!work && flows[it.pid]?.absorbed.has(it.m.id)) return false; // folded into its work card
-    if (view === "all") return true;
-    if (work) return true;
-    return (view === "report") === (it.m.kind === "report");
+    return drawnIn(view, it.m.kind, !!workAt(it), !!flows[it.pid]?.absorbed.has(it.m.id));
   });
 
   // only the newest RECENT_STEP are drawn (older on request)
@@ -139,14 +141,15 @@ export function UnifiedChat() {
     if (t && pendingOf(it.pid, byId[it.pid].team).includes(t)) lastPendingKey[it.pid] = it.key;
   }
 
-  // a notice joining the last line (same word, a minute apart) grows it in place: follow that too
+  // a notice joining the last line grows it in place, and a card line moved down lands last: follow both
   const lastNoticeCards = (() => {
     const l = items[items.length - 1];
     return l && "m" in l ? l.m.taskIds.length : 0;
   })();
+  const lastItemKey = items[items.length - 1]?.key;
   useEffect(() => {
     scrollRef.current?.scrollTo({ top: scrollRef.current.scrollHeight, behavior: "smooth" });
-  }, [items.length, lastNoticeCards]);
+  }, [items.length, lastNoticeCards, lastItemKey]);
 
   // changing the filter lands on the newest message, whatever was in view before
   useLayoutEffect(() => {
@@ -158,6 +161,9 @@ export function UnifiedChat() {
   // only who's named, and only teams at work
   const targets = mentioned.filter((id) => live(byId[id]?.team));
   const thinking = shown.filter(({ team }) => team.agents.some((a) => a.role === "lead" && a.status === "work"));
+
+  // ── '/' commands (popup + run) ───────────────────
+  const cmdMenu = useCommandMenu(draft, setDraft);
 
   // ── @ autocomplete ───────────────────────────────
   const options = menu ? teams.map((t) => t.name).filter((n) => n.toLowerCase().includes(menu.query.toLowerCase())) : [];
@@ -179,6 +185,7 @@ export function UnifiedChat() {
   };
   const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing) return;
+    if (cmdMenu.onKey(e)) return;
     if (menu && options.length) {
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -237,6 +244,14 @@ export function UnifiedChat() {
   }, []);
 
   const submit = async () => {
+    // a '/' command runs here (never sent to a 총괄); it may put the box back to ask for more
+    if (body.startsWith("/") && !files.length) {
+      setDraft("");
+      setMenu(null);
+      const out = await runChatCommand(body, { targets: mentioned, shown: shown.map((s) => s.project.id) }, draft);
+      if (out?.keep) setDraft(`${mentioned.map((id) => `@${byId[id]?.project.name ?? ""} `).join("")}${out.keep}`);
+      return;
+    }
     if ((!body && !files.length) || !targets.length) return;
     const text = body || "첨부한 파일을 확인해줘.";
     const pending = files;
@@ -337,6 +352,7 @@ export function UnifiedChat() {
         <OlderButton hidden={recent.hidden} onClick={recent.more} />
         <AnimatePresence initial={false}>
           {recent.visible.map((it) => {
+            if ("note" in it) return <CommandNoteLine key={it.key} note={it.note} />;
             if ("card" in it)
               return (
                 <motion.div key={it.key} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={spring} className="flex w-full max-w-[94%] flex-col self-start">
@@ -425,7 +441,8 @@ export function UnifiedChat() {
                   <FoldCard
                     id={it.m.taskIds[0]}
                     failed={team.team.tasks.find((t) => t.id === it.m.taskIds[0])?.stage === "failed"}
-                    line={team.team.tasks.find((t) => t.id === it.m.taskIds[0])?.stage === "review" ? "" : firstLine(it.m.text)}
+                    line={firstLine(it.m.text)}
+                    startOpen
                     text={it.m.text}
                     footer={<ReportMerge project={team.project} team={team.team} taskId={it.m.taskIds[0]} text={it.m.text} />}
                   />
@@ -472,6 +489,9 @@ export function UnifiedChat() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* '/' commands */}
+        <CommandMenu menu={cmdMenu} />
 
         {/* @ suggestions */}
         <AnimatePresence>

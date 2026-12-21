@@ -186,6 +186,14 @@ pub struct Escalation {
     pub answer: Option<String>,
 }
 
+/// One card's word on a notice line ("끝났어요" · "적용했어요" · "안 됐어요" · "고장").
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct NoticeMark {
+    pub task: String,
+    pub word: String,
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatMsg {
@@ -200,6 +208,9 @@ pub struct ChatMsg {
     /// a "report" answering several reports at once: those cards (shown as one card). Empty otherwise
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub batch: Vec<String>,
+    /// a "notice" line: each card's own word (same order as task_ids). Empty otherwise
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<NoticeMark>,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -3156,7 +3167,27 @@ fn shown_agent(a: &Agent) -> Agent {
     Agent { limit_wait: a.stuck.as_deref().is_some_and(|r| crate::faults::classify(r) == crate::faults::Kind::Limit), ..a.clone() }
 }
 
+/// Whether the 총괄's reply is a 'report' entry (tagged with its cards): only when its turn was started by
+/// reports alone. A turn that also answers a person's question is a plain 'lead' line, so the answer stays
+/// visible as the 총괄's words, not folded as a report summary.
+pub fn is_report_reply(has_cards: bool, asked: bool) -> bool {
+    has_cards && !asked
+}
+
+/// Whether the person has written since the 총괄's last reply: their question is in the turn being answered.
+pub fn person_asked(chat: &[ChatMsg]) -> bool {
+    for m in chat.iter().rev() {
+        match m.kind.as_str() {
+            "me" => return true,
+            "lead" | "report" => return false,
+            _ => {}
+        }
+    }
+    false
+}
+
 fn say_reply(team: &mut Team, report: Option<Vec<String>>, text: String) {
+    let report = if is_report_reply(report.is_some(), person_asked(&team.chat)) { report } else { None };
     let kind = if report.is_some() { "report" } else { "lead" };
     let id = team.say(kind, text, None);
     if let (Some(cards), Some(m)) = (report, team.chat.iter_mut().find(|m| m.id == id)) {
@@ -3198,6 +3229,54 @@ const SAVED_TRANSCRIPT_KEEP: usize = 120;
 const TRIM_SLACK: usize = 200;
 /// Notices of the same word that come this close together (from the first one) share one line: a bundle.
 const NOTICE_BUNDLE_MS: u64 = 60_000;
+/// A card's notice line this close to the bottom (in messages) changes its word where it is; further up it moves down.
+const NOTICE_TAIL: usize = 3;
+
+fn notice_has(m: &ChatMsg, tid: &str) -> bool {
+    m.kind == "notice" && m.task_ids.iter().any(|t| t == tid)
+}
+
+/// Sets one card's word on a notice line (adds the card when it isn't on the line yet).
+fn set_notice_word(m: &mut ChatMsg, tid: &str, word: &str) {
+    match m.marks.iter_mut().find(|k| k.task == tid) {
+        Some(k) => k.word = word.into(),
+        None => {
+            m.marks.push(NoticeMark { task: tid.into(), word: word.into() });
+            m.task_ids.push(tid.into());
+        }
+    }
+    m.text = word.into();
+}
+
+/// Saved chats can hold a card on more than one notice line ("끝났어요" line, then "적용했어요" below it).
+/// On load each card keeps only its last line; a line left with no cards goes. Lines saved before
+/// per-card words take their word from `text` for every card they hold.
+fn tidy_notices(chat: Vec<ChatMsg>) -> Vec<ChatMsg> {
+    let chat: Vec<ChatMsg> = chat
+        .into_iter()
+        .map(|mut m| {
+            if m.kind == "notice" && m.marks.is_empty() {
+                m.marks = m.task_ids.iter().map(|t| NoticeMark { task: t.clone(), word: m.text.clone() }).collect();
+            }
+            m
+        })
+        .collect();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut out: Vec<ChatMsg> = Vec::with_capacity(chat.len());
+    // from the newest back: the first sighting of a card is its last word
+    for mut m in chat.into_iter().rev() {
+        if m.kind == "notice" {
+            m.marks.retain(|k| seen.insert(k.task.clone()));
+            if m.marks.is_empty() {
+                continue;
+            }
+            m.task_ids = m.marks.iter().map(|k| k.task.clone()).collect();
+        }
+        out.push(m);
+    }
+    out.reverse();
+    out
+}
 
 fn finished_task(t: &Task) -> bool {
     t.stage == "done" || t.stage == "failed"
@@ -3523,30 +3602,46 @@ impl Team {
     fn say(&mut self, kind: &str, text: String, escalation: Option<Escalation>) -> u64 {
         self.next_msg += 1;
         let task_ids = task_ids_in(&text);
-        self.chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids, at: now_ms(), escalation, permission: None, batch: vec![] });
+        self.chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids, at: now_ms(), escalation, permission: None, batch: vec![], marks: vec![] });
         self.trim_history();
         self.next_msg
     }
     /// A card's notice line at the bottom of the 총괄's chat ("끝났어요" · "적용했어요" · "안 됐어요" · "고장").
-    /// Only shown to the person: it never starts a 총괄 turn. The same word within a minute joins the last line.
+    /// Only shown to the person: it never starts a 총괄 turn.
+    /// A card keeps one line: if its line is already there its word changes in place (the line is
+    /// moved to the bottom, same id, when it has scrolled up). A new card joins the last line when
+    /// that line holds only the same word and is still within a minute of its first card.
     fn notice(&mut self, tid: &str, word: &str) {
         let now = now_ms();
+        if let Some(pos) = self.chat.iter().rposition(|m| notice_has(m, tid)) {
+            let in_tail = pos + NOTICE_TAIL >= self.chat.len();
+            let mut line = self.chat.remove(pos);
+            set_notice_word(&mut line, tid, word);
+            line.at = now;
+            if in_tail {
+                self.chat.insert(pos, line);
+            } else {
+                self.chat.push(line);
+            }
+            self.trim_history();
+            return;
+        }
         if let Some(last) = self.chat.last_mut() {
-            if last.kind == "notice" && last.text == word && now.saturating_sub(last.at) < NOTICE_BUNDLE_MS {
-                if !last.task_ids.iter().any(|t| t == tid) {
-                    last.task_ids.push(tid.into());
-                }
+            if last.kind == "notice" && !last.marks.is_empty() && last.marks.iter().all(|k| k.word == word) && now.saturating_sub(last.at) < NOTICE_BUNDLE_MS {
+                set_notice_word(last, tid, word);
                 return;
             }
         }
         self.next_msg += 1;
-        self.chat.push(ChatMsg { id: self.next_msg, kind: "notice".into(), text: word.into(), task_ids: vec![tid.into()], at: now, escalation: None, permission: None, batch: vec![] });
+        let mut line = ChatMsg { id: self.next_msg, kind: "notice".into(), text: word.into(), task_ids: vec![], at: now, escalation: None, permission: None, batch: vec![], marks: vec![] };
+        set_notice_word(&mut line, tid, word);
+        self.chat.push(line);
         self.trim_history();
     }
     /// A line in the PPTX tab's own conversation ("me" | "lead"), apart from the 총괄's chat.
     fn say_deck(&mut self, kind: &str, text: String) -> u64 {
         self.next_msg += 1;
-        self.deck_chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids: vec![], at: now_ms(), escalation: None, permission: None, batch: vec![] });
+        self.deck_chat.push(ChatMsg { id: self.next_msg, kind: kind.into(), text, task_ids: vec![], at: now_ms(), escalation: None, permission: None, batch: vec![], marks: vec![] });
         if self.deck_chat.len() > CHAT_KEEP + TRIM_SLACK {
             let cut = self.deck_chat.len() - CHAT_KEEP;
             self.archived.extend(self.deck_chat.drain(..cut).map(Archived::Chat));
@@ -3770,7 +3865,7 @@ impl TeamManager {
                     home: saved.home,
                     agents,
                     tasks,
-                    chat: saved.chat,
+                    chat: tidy_notices(saved.chat),
                     deck_chat: saved.deck_chat,
                     events: saved.events,
                     next_task: saved.next_task,
@@ -4494,6 +4589,10 @@ impl TeamManager {
         if aid == "lead" && self.lead_switching(&team.project.id) {
             self.missed.lock().unwrap().entry(team.project.id.clone()).or_default().push(text);
             return true;
+        }
+        // the 총괄 was quiet for 2 hours: this input opens a new conversation instead of the old one
+        if aid == "lead" && self.lead_quiet_too_long(team, now_ms()) {
+            return self.start_after_quiet(team, text);
         }
         self.inject_now(team, aid, text)
     }
@@ -5223,6 +5322,12 @@ impl TeamManager {
 
     /// End the 총괄's session and start a new one with the memo (if any) and the card list.
     fn finish_renew(&self, team: &mut Team, memo: Option<String>) {
+        self.finish_renew_with(team, memo, None);
+    }
+
+    /// `finish_renew`, and `carry` (a person's message or a report that came in while the switch was due)
+    /// goes into the new session's first message. False when the first message could not be sent.
+    fn finish_renew_with(&self, team: &mut Team, memo: Option<String>, carry: Option<String>) -> bool {
         let pid = team.project.id.clone();
         self.renewing.lock().unwrap().remove(&pid);
         let memo = memo.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).map(|m| short(&m, 4000));
@@ -5252,16 +5357,51 @@ impl TeamManager {
                     Some(more) => format!("{first}\n\n{more}"),
                     None => first,
                 };
-                self.inject(team, "lead", first);
+                let first = match carry {
+                    Some(c) => format!("{first}\n\n{c}"),
+                    None => first,
+                };
+                // the new session's own first message: not through `inject`, which would ask the idle check again
+                let sent = self.inject_now(team, "lead", first);
+                // the new session counts as just active, so the idle check doesn't fire again on its own
+                if let Some(a) = team.agent_mut("lead") {
+                    a.last_active = now_ms();
+                }
                 team.log(if memo.is_some() { "총괄 대화를 새로 시작했다 (인수인계 메모 전달)." } else { "총괄 대화를 새로 시작했다 (메모 없이 카드 목록만 전달)." }, None);
+                sent
             }
             Err(e) => {
                 if let Some(a) = team.agent_mut("lead") {
                     a.stuck = Some("새 대화를 시작하지 못했어요".into());
                 }
                 team.say("lead", format!("문제가 생겨 멈췄어요: 새 대화를 시작하지 못했어요 ({e}). 아래 '멈추고 다시'를 눌러 주세요."), None);
+                false
             }
         }
+    }
+
+    /// The 총괄 was quiet for `lead_idle::QUIET_RENEW_MS` (its last turn's end or a message from the person,
+    /// whichever is later) and is free: not in a turn, not asking the person, not waiting for a permission.
+    fn lead_quiet_too_long(&self, team: &Team, now: u64) -> bool {
+        let Some(lead) = team.agent("lead") else { return false };
+        if lead.stuck.is_some() || matches!(lead.status.as_str(), "off" | "done") {
+            return false;
+        }
+        let asking = team.chat.iter().any(|m| m.permission.as_ref().is_some_and(|p| p.agent_id == "lead" && p.answer.is_none()));
+        let person = team.chat.iter().rev().find(|m| m.kind == "me").map(|m| m.at);
+        let last = crate::lead_idle::last_activity(lead.last_active, person);
+        crate::lead_idle::new_session_due(last, now, agent_busy(team, "lead") || lead.status == "block" || asking)
+    }
+
+    /// A new input for the quiet 총괄: its conversation starts fresh (hand-over with the card list and the
+    /// recent chat), and this input is the first thing it reads. False when the new session did not start;
+    /// the input then waits in its line as before.
+    fn start_after_quiet(&self, team: &mut Team, text: String) -> bool {
+        let sent = self.finish_renew_with(team, None, Some(text));
+        if sent {
+            team.say("notice", "2시간 쉬어서 총괄을 새로 시작했어요".into(), None);
+        }
+        sent
     }
 
     /// A 작업자·팀장 whose model is changed mid-turn (see `set_model`): its turn is stopped (the
@@ -7392,6 +7532,12 @@ pub fn task_follow_up(teams: Teams<'_>, project_id: String, task_id: String, tex
 #[tauri::command]
 pub fn lead_send(teams: Teams<'_>, project_id: String, text: String) -> Result<(), String> {
     teams.lead_send(&project_id, text)
+}
+
+/// '/팀장'·'/작업자' (T-293): a card made the way the 총괄's `delegate` makes one. Returns the card's line ("T-12 …").
+#[tauri::command]
+pub fn lead_delegate(teams: Teams<'_>, project_id: String, to: String, title: String, goal: String) -> Result<String, String> {
+    teams.call_tool(&project_id, "lead", "delegate", json!({ "to": to, "title": title, "goal": goal }))
 }
 
 #[tauri::command]
@@ -10077,7 +10223,7 @@ mod handover_tests {
         let mut tasks: Vec<Task> = (0..50).map(|i| card(&format!("d-{i}"), "done", i, None)).collect();
         tasks.push(card("open", "running", 0, Some("d-0")));
         tasks.push(card("rev", "review", 0, None));
-        let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None, batch: vec![] }];
+        let chat = vec![ChatMsg { id: 1, kind: "lead".into(), text: String::new(), task_ids: vec!["d-1".into()], at: 0, escalation: None, permission: None, batch: vec![], marks: vec![] }];
         let kept: Vec<String> = snapshot_tasks(&tasks, &chat).0.into_iter().map(|t| t.id).collect();
         assert_eq!(kept.len(), SNAPSHOT_DONE_TASKS + 4);
         for id in ["open", "rev", "d-0", "d-1", "d-49", "d-20"] {
@@ -10087,8 +10233,24 @@ mod handover_tests {
     }
 
     #[test]
+    fn a_reply_to_a_question_stays_a_lead_line_even_with_reports_in_the_turn() {
+        let msg = |kind: &str| ChatMsg { id: 1, kind: kind.into(), text: String::new(), task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![], marks: vec![] };
+        // a report-only turn: the 총괄's reply is a report
+        assert!(is_report_reply(true, false));
+        // a turn that also has the person's question: plain 총괄 line
+        assert!(!is_report_reply(true, true));
+        // no cards: always a plain line
+        assert!(!is_report_reply(false, false));
+        // the question came after the last 총괄 line, with notices in between: asked
+        assert!(person_asked(&[msg("lead"), msg("me"), msg("notice")]));
+        // the 총괄 answered after the question: not asked any more (a report-only turn after it)
+        assert!(!person_asked(&[msg("me"), msg("lead"), msg("notice")]));
+        assert!(!person_asked(&[msg("report")]) && !person_asked(&[]));
+    }
+
+    #[test]
     fn a_new_conversation_gets_the_latest_chat_lines_cut_short() {
-        let msg = |kind: &str, text: String| ChatMsg { id: 1, kind: kind.into(), text, task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![] };
+        let msg = |kind: &str, text: String| ChatMsg { id: 1, kind: kind.into(), text, task_ids: vec![], at: 0, escalation: None, permission: None, batch: vec![], marks: vec![] };
         let mut chat: Vec<ChatMsg> = (0..30).map(|i| msg(if i % 2 == 0 { "me" } else { "lead" }, format!("말 {i}"))).collect();
         chat.push(msg("divider", "여기서부터 새 대화".into()));
         chat.push(msg("report", "보고 카드".into()));
@@ -10255,6 +10417,68 @@ mod history_tests {
         assert_eq!(t.chat.len(), 2);
         assert_eq!(t.chat[1].task_ids, vec!["T-3".to_string()]);
         assert!(t.inbox.is_empty(), "a notice never queues a 총괄 turn");
+    }
+
+    #[test]
+    fn a_cards_report_then_done_stays_one_line_with_the_last_word() {
+        let mut t = team();
+        t.notice("T-1", "끝났어요");
+        t.notice("T-1", "적용했어요");
+        assert_eq!(t.chat.len(), 1, "the same card keeps one line");
+        assert_eq!(t.chat[0].marks.len(), 1);
+        assert_eq!(t.chat[0].marks[0].word, "적용했어요");
+        assert_eq!(t.chat[0].text, "적용했어요");
+        assert!(t.inbox.is_empty(), "a notice never queues a 총괄 turn");
+    }
+
+    #[test]
+    fn a_cards_line_scrolled_up_moves_down_with_the_same_id() {
+        let mut t = team();
+        t.notice("T-1", "끝났어요");
+        let id = t.chat[0].id;
+        for i in 0..NOTICE_TAIL + 1 {
+            t.say("lead", format!("말 {i}"), None);
+        }
+        t.notice("T-1", "적용했어요");
+        let last = t.chat.last().unwrap();
+        assert_eq!(last.kind, "notice");
+        assert_eq!(last.id, id, "the line keeps its id");
+        assert_eq!(last.marks[0].word, "적용했어요");
+        assert_eq!(t.chat.iter().filter(|m| notice_has(m, "T-1")).count(), 1);
+    }
+
+    #[test]
+    fn a_bundle_changes_each_cards_word_in_place() {
+        let mut t = team();
+        t.notice("T-1", "끝났어요");
+        t.notice("T-2", "끝났어요");
+        t.notice("T-1", "적용했어요");
+        assert_eq!(t.chat.len(), 1);
+        let words: Vec<(&str, &str)> = t.chat[0].marks.iter().map(|k| (k.task.as_str(), k.word.as_str())).collect();
+        assert_eq!(words, vec![("T-1", "적용했어요"), ("T-2", "끝났어요")]);
+    }
+
+    #[test]
+    fn saved_duplicate_lines_keep_only_each_cards_last() {
+        let legacy = |id: u64, word: &str, tasks: &[&str]| ChatMsg {
+            id,
+            kind: "notice".into(),
+            text: word.into(),
+            task_ids: tasks.iter().map(|s| s.to_string()).collect(),
+            at: 0,
+            escalation: None,
+            permission: None,
+            batch: vec![],
+            marks: vec![],
+        };
+        let chat = vec![legacy(1, "끝났어요", &["T-1", "T-2"]), legacy(2, "적용했어요", &["T-1"])];
+        let out = tidy_notices(chat);
+        assert_eq!(out.len(), 2);
+        assert_eq!(out[0].id, 1);
+        assert_eq!(out[0].task_ids, vec!["T-2".to_string()]);
+        assert_eq!(out[0].marks[0].word, "끝났어요");
+        assert_eq!(out[1].id, 2);
+        assert_eq!(out[1].marks[0].word, "적용했어요");
     }
 
     fn card(id: &str, stage: &str, at: u64) -> Task {
@@ -10507,7 +10731,7 @@ mod t256_measure {
             home: saved.home,
             agents: saved.agents,
             tasks: saved.tasks,
-            chat: saved.chat,
+            chat: tidy_notices(saved.chat),
             deck_chat: saved.deck_chat,
             events: saved.events,
             next_task: saved.next_task,

@@ -1,7 +1,7 @@
 // 채팅을 메신저처럼: 카드 칩은 처음 한 번만, 한 글자 답은 숨김, 같은 요청의 일은 작업 카드 하나 (src/lib/chatFlow.ts)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { firstMentions, isBlip, workGroups } from "../../src/lib/chatFlow.ts";
+import { drawnIn, firstMentions, isBlip, workGroups } from "../../src/lib/chatFlow.ts";
 import { newCardTest } from "../../src/lib/newCard.ts";
 
 let id = 0;
@@ -69,4 +69,27 @@ test("요청보다 한참 전에 만든 옛 카드는 새 작업 카드에 넣�
   const { at, absorbed } = workGroups([me, lead, old], test);
   assert.deepEqual(at.get(lead.id).cards, ["T-9"]);
   assert.equal(absorbed.has(old.id), false);
+});
+
+test("총괄의 답(report 종류)은 채팅 보기에서 본문째 보인다. 작업 카드가 품은 것만 보고 보기에서 나온다", () => {
+  // 채팅 보기: 일반 답·답(report)·알림 모두 보임
+  assert.equal(drawnIn("chat", "lead", false, false), true);
+  assert.equal(drawnIn("chat", "report", false, false), true);
+  assert.equal(drawnIn("chat", "notice", false, false), true);
+  // 작업 카드에 접힌 보고는 채팅 보기에 다시 보인다 (본문이 안 보이던 자리)
+  assert.equal(drawnIn("chat", "report", false, true), true);
+  assert.equal(drawnIn("all", "report", false, true), false, "전체 보기는 카드 안에서만");
+  assert.equal(drawnIn("report", "report", false, true), false);
+  // 보고 보기: 보고만
+  assert.equal(drawnIn("report", "report", false, false), true);
+  assert.equal(drawnIn("report", "lead", false, false), false);
+  // 작업 카드가 붙은 메시지는 모든 보기에 보임
+  assert.equal(drawnIn("report", "report", true, false), true);
+});
+
+test("사용자 질문 뒤의 총괄 일반 답은 작업 카드에 접히지 않는다", () => {
+  const me = msg("me", "질문");
+  const lead = msg("lead", "답변입니다");
+  const { absorbed } = workGroups([me, lead], () => true);
+  assert.equal(absorbed.has(lead.id), false);
 });
