@@ -742,6 +742,8 @@ export const api = {
   stopTeam: (projectId: string) => call<void>("team_stop", { projectId }),
   getTeam: (projectId: string) => call<TeamSnapshot | null>("team_get", { projectId }),
   sendToLead: (projectId: string, text: string) => call<void>("lead_send", { projectId, text: SLIDES ? withViewedFile(projectId, text) : text }),
+  /** '/팀장'·'/작업자' (T-293): a new card for a 팀장 or 작업자, as the 총괄 would make it; returns its line ("T-12 …") */
+  delegateCard: (projectId: string, to: "manager" | "worker", title: string, goal: string) => call<string>("lead_delegate", { projectId, to, title, goal }),
   /** takes back a message still waiting in the 총괄's line (not yet sent to it) */
   cancelToLead: (projectId: string, msgId: number) => call<void>("lead_cancel", { projectId, msgId }),
   /** a message for the PPTX tab's AI (its own conversation, not the 총괄's); it starts or comes back as needed */

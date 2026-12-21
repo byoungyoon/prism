@@ -7534,6 +7534,12 @@ pub fn lead_send(teams: Teams<'_>, project_id: String, text: String) -> Result<(
     teams.lead_send(&project_id, text)
 }
 
+/// '/팀장'·'/작업자' (T-293): a card made the way the 총괄's `delegate` makes one. Returns the card's line ("T-12 …").
+#[tauri::command]
+pub fn lead_delegate(teams: Teams<'_>, project_id: String, to: String, title: String, goal: String) -> Result<String, String> {
+    teams.call_tool(&project_id, "lead", "delegate", json!({ "to": to, "title": title, "goal": goal }))
+}
+
 #[tauri::command]
 pub fn lead_cancel(teams: Teams<'_>, project_id: String, msg_id: u64) -> Result<(), String> {
     teams.lead_cancel(&project_id, msg_id)

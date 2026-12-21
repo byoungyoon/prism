@@ -21,6 +21,8 @@ import { MergeGroup, ReportMerge, batchedIds, redoOf } from "./MergeActions";
 import { Markdown } from "./Markdown";
 import { catName } from "./critters/pixel/coats";
 import { splitRegionNote } from "../modes/deckRegionNote";
+import { runChatCommand } from "../lib/commandRun";
+import { CommandMenu, CommandNoteLine, useCommandMenu } from "./CommandMenu";
 
 const bubbleIn = {
   initial: { opacity: 0, y: 8 },
@@ -481,6 +483,7 @@ function StuckBar({ reason, projectId, agentId }: { reason: string; projectId: s
  */
 export function LeadChat({ projectId: forProject, multi = false, pptx = false }: { projectId?: string; multi?: boolean; pptx?: boolean } = {}) {
   const sendToLead = useApp((s) => s.sendToLead);
+  const commandNotes = useApp((s) => s.commandNotes);
   const current = useApp((s) => s.projectId);
   const projectId = forProject ?? current;
   const team = useApp((s) => (projectId ? s.teams[projectId] : undefined));
@@ -499,6 +502,8 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
   const [view, setView] = useState<ChatView>("all");
   const [files, setFiles] = useState<string[]>([]);
   const [dropping, setDropping] = useState(false);
+  // '/' commands in the box (T-293); the 총괄 chat's own box only (not the PPTX tab's)
+  const cmdMenu = useCommandMenu(draft, setDraft, !pptx);
   const setError = useApp((s) => s.setError);
   const scrollRef = useRef<HTMLDivElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
@@ -640,6 +645,14 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
 
   const submit = () => {
     const text = draft.trim();
+    if (!pptx && projectId && text.startsWith("/") && !files.length) {
+      // a '/' command runs here, never sent to the 총괄; it may put the text back to ask for more
+      setDraft("");
+      void runChatCommand(text, { targets: [projectId], shown: [projectId] }, text).then((out) => {
+        if (out?.keep) setDraft(out.keep);
+      });
+      return;
+    }
     if ((!text && !files.length) || !live) return;
     const body = (text || "첨부한 파일을 확인해줘.") + (files.length ? `${ATTACH_MARK}${files.join(", ")}` : "");
     if (pptx) {
@@ -829,6 +842,10 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
               );
             })}
         </AnimatePresence>
+        {!pptx &&
+          commandNotes
+            .filter((n) => n.pid === null || n.pid === projectId)
+            .map((n) => <CommandNoteLine key={n.id} note={n} />)}
         {ai?.status === "work" && <LiveWork agent={ai} />}
         {ai?.stuck && projectId && <StuckBar reason={ai.stuck} projectId={projectId} agentId={ai.id} />}
       </div>
@@ -860,6 +877,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
         className="glass-soft relative mx-3 mb-3 flex items-end gap-2 rounded-[14px] py-2 pr-2 pl-2"
         style={dropping && live ? { boxShadow: "0 0 0 2px var(--amber)" } : undefined}
       >
+        <CommandMenu menu={cmdMenu} />
         {dropping && live && (
           <span className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center rounded-[14px] text-[12.5px] font-semibold" style={{ background: "rgba(var(--amber-rgb),0.18)" }}>
             여기에 놓으면 첨부돼요
@@ -884,6 +902,7 @@ export function LeadChat({ projectId: forProject, multi = false, pptx = false }:
           onChange={(e) => setDraft(e.target.value)}
           onPaste={(e) => void onPaste(e)}
           onKeyDown={(e) => {
+            if (cmdMenu.onKey(e)) return;
             if (e.key === "Enter" && !e.nativeEvent.isComposing) submit();
           }}
           placeholder={live ? (pptx ? "발표 자료에 대해 말하기" : multi ? "지시하기" : "총괄에게 지시하기") : "출근하면 지시할 수 있어요"}

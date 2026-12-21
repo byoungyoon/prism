@@ -379,6 +379,7 @@ pub fn run() {
             team::attach_bytes,
             team::team_get,
             team::lead_send,
+            team::lead_delegate,
             team::lead_cancel,
             team::deck_send,
             team::lead_renew,

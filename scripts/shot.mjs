@@ -69,6 +69,7 @@ const SCREENS = {
   board: "작업 보드 (오른쪽 카드 칸)",
   agent: "작업자 화면: 고장 난 작업자(없으면 첫 작업자)의 작업 화면 (-s broken)",
   chat: "총괄 채팅 (왼쪽)",
+  "chat-command": "총괄 채팅 입력칸에 '/'를 친 명령 팝업 (T-293; -s demo)",
   edit: "편집 (파일 편집 화면, 엔진이 없으면 설치 안내)",
   home: "홈 (프로젝트 목록)",
   settings: "팀 설정",
@@ -841,6 +842,12 @@ async function openScreen(page, screen, o, data) {
   }
   if (screen === "slides-keys") await trySlidesShortcuts(page);
   if (screen === "slides-versions") await trySlidesVersions(page, data);
+  // 총괄 채팅 입력칸에 '/'를 치면 명령 목록 팝업 (T-293)
+  if (screen === "chat-command") {
+    await page.getByRole("textbox", { name: /총괄에게 지시하기/ }).first().click({ timeout: 5000 });
+    await page.keyboard.type("/");
+    await page.getByRole("listbox", { name: "명령 목록" }).waitFor({ timeout: 5000 });
+  }
   if (screen === "mode-menu" || screen.startsWith("pptx-")) {
     // 맨 위 작업 모드 탭 (기본 · PPTX)
     const tabs = page.getByRole("tablist", { name: "작업 모드" });
