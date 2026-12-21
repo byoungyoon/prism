@@ -4495,6 +4495,10 @@ impl TeamManager {
             self.missed.lock().unwrap().entry(team.project.id.clone()).or_default().push(text);
             return true;
         }
+        // the 총괄 was quiet for 2 hours: this input opens a new conversation instead of the old one
+        if aid == "lead" && self.lead_quiet_too_long(team, now_ms()) {
+            return self.start_after_quiet(team, text);
+        }
         self.inject_now(team, aid, text)
     }
 
@@ -5223,6 +5227,12 @@ impl TeamManager {
 
     /// End the 총괄's session and start a new one with the memo (if any) and the card list.
     fn finish_renew(&self, team: &mut Team, memo: Option<String>) {
+        self.finish_renew_with(team, memo, None);
+    }
+
+    /// `finish_renew`, and `carry` (a person's message or a report that came in while the switch was due)
+    /// goes into the new session's first message. False when the first message could not be sent.
+    fn finish_renew_with(&self, team: &mut Team, memo: Option<String>, carry: Option<String>) -> bool {
         let pid = team.project.id.clone();
         self.renewing.lock().unwrap().remove(&pid);
         let memo = memo.map(|m| m.trim().to_string()).filter(|m| !m.is_empty()).map(|m| short(&m, 4000));
@@ -5252,16 +5262,51 @@ impl TeamManager {
                     Some(more) => format!("{first}\n\n{more}"),
                     None => first,
                 };
-                self.inject(team, "lead", first);
+                let first = match carry {
+                    Some(c) => format!("{first}\n\n{c}"),
+                    None => first,
+                };
+                // the new session's own first message: not through `inject`, which would ask the idle check again
+                let sent = self.inject_now(team, "lead", first);
+                // the new session counts as just active, so the idle check doesn't fire again on its own
+                if let Some(a) = team.agent_mut("lead") {
+                    a.last_active = now_ms();
+                }
                 team.log(if memo.is_some() { "총괄 대화를 새로 시작했다 (인수인계 메모 전달)." } else { "총괄 대화를 새로 시작했다 (메모 없이 카드 목록만 전달)." }, None);
+                sent
             }
             Err(e) => {
                 if let Some(a) = team.agent_mut("lead") {
                     a.stuck = Some("새 대화를 시작하지 못했어요".into());
                 }
                 team.say("lead", format!("문제가 생겨 멈췄어요: 새 대화를 시작하지 못했어요 ({e}). 아래 '멈추고 다시'를 눌러 주세요."), None);
+                false
             }
         }
+    }
+
+    /// The 총괄 was quiet for `lead_idle::QUIET_RENEW_MS` (its last turn's end or a message from the person,
+    /// whichever is later) and is free: not in a turn, not asking the person, not waiting for a permission.
+    fn lead_quiet_too_long(&self, team: &Team, now: u64) -> bool {
+        let Some(lead) = team.agent("lead") else { return false };
+        if lead.stuck.is_some() || matches!(lead.status.as_str(), "off" | "done") {
+            return false;
+        }
+        let asking = team.chat.iter().any(|m| m.permission.as_ref().is_some_and(|p| p.agent_id == "lead" && p.answer.is_none()));
+        let person = team.chat.iter().rev().find(|m| m.kind == "me").map(|m| m.at);
+        let last = crate::lead_idle::last_activity(lead.last_active, person);
+        crate::lead_idle::new_session_due(last, now, agent_busy(team, "lead") || lead.status == "block" || asking)
+    }
+
+    /// A new input for the quiet 총괄: its conversation starts fresh (hand-over with the card list and the
+    /// recent chat), and this input is the first thing it reads. False when the new session did not start;
+    /// the input then waits in its line as before.
+    fn start_after_quiet(&self, team: &mut Team, text: String) -> bool {
+        let sent = self.finish_renew_with(team, None, Some(text));
+        if sent {
+            team.say("notice", "2시간 쉬어서 총괄을 새로 시작했어요".into(), None);
+        }
+        sent
     }
 
     /// A 작업자·팀장 whose model is changed mid-turn (see `set_model`): its turn is stopped (the
