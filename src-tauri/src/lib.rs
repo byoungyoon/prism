@@ -9,6 +9,7 @@ mod faults;
 mod fonts;
 mod install;
 mod launch;
+mod lead_idle;
 mod lead_watch;
 mod live_deck;
 mod login_code;
