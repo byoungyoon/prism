@@ -1,7 +1,7 @@
-// 오늘 패널: 끝난 카드 막대·진행 중 막대·겹침 줄 나누기·시간축 범위·할 일 저장. node --test scripts/test/*.test.mjs
+// 오늘 패널: 끝난 카드 막대·진행 중 막대·일지(시간대 묶음)·할 일 저장. node --test scripts/test/*.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { barsOn, layoutLanes, ganttRange, ganttTeams, openByTeam, doneDays, parseTodos, addTodo, toggleTodo, removeTodo, doneTodos, dayKey, dayBounds } from "../../src/components/today/todayData.ts";
+import { barsOn, journalOn, openByTeam, doneDays, parseTodos, addTodo, toggleTodo, removeTodo, doneTodos, dayKey, dayBounds } from "../../src/components/today/todayData.ts";
 
 const day = "2026-12-16";
 const at = (h, m = 0) => new Date(2026, 11, 16, h, m).getTime();
@@ -44,59 +44,13 @@ test("같은 팀원은 같은 색", () => {
   assert.notEqual(done[0].color, done[2].color);
 });
 
-test("겹치는 막대는 옆 줄로 나란히", () => {
-  const laid = layoutLanes([
-    { id: "a", start: at(9), end: at(11) },
-    { id: "b", start: at(10), end: at(12) },
-    { id: "c", start: at(11, 30), end: at(13) },
-  ]);
-  const lane = Object.fromEntries(laid.map((x) => [x.id, x.lane]));
-  assert.equal(lane.a, 0);
-  assert.equal(lane.b, 1);
-  assert.equal(lane.c, 0);
-  assert.equal(laid[0].lanes, 2);
-});
-
-test("시간축은 첫 일 30분 전 ~ 마지막 일 30분 뒤(오늘이면 지금까지), 하루 밖으로 나가지 않는다", () => {
-  const bars = barsOn([team([task({ startedAt: at(10), reportedAt: at(11) }), task({ id: "b", startedAt: at(13), reportedAt: at(14) })])], day, at(15));
-  // 오늘이면 끝은 지금(15시)
-  assert.deepEqual(ganttRange(bars.done, day, at(15)), { from: at(9, 30), to: at(15) });
-  // 지난 날이면 마지막 일 30분 뒤
-  const past = "2026-12-15";
-  const b2 = barsOn([team([task({ startedAt: at(10) - 86_400_000, reportedAt: at(11) - 86_400_000 })])], past, at(15));
-  assert.deepEqual(ganttRange(b2.done, past, at(15)), { from: at(9, 30) - 86_400_000, to: at(11, 30) - 86_400_000 });
-  assert.equal(ganttRange([], day, at(15)), null);
-});
-
-test("전날부터 이어진 카드는 시작을 범위에 넣지 않고 fromPrev로 표시", () => {
+test("전날부터 이어진 카드는 fromPrev로 표시되고 시작 시각은 그날 0시로 잘린다", () => {
   const prev = new Date(2026, 11, 15, 23).getTime();
   const { done } = barsOn([team([task({ startedAt: prev, reportedAt: at(10) }), task({ id: "x", startedAt: at(9), reportedAt: at(9, 30) })])], day, at(15));
   const prevBar = done.find((b) => b.id === "t");
   assert.equal(prevBar.fromPrev, true);
   assert.equal(prevBar.start, dayBounds(day).start);
   assert.equal(done.find((b) => b.id === "x").fromPrev, false);
-  // 시작 9시(anchored)부터 지금 15시까지 (전날 막대는 9시 전이어도 범위를 넓히지 않는다)
-  assert.deepEqual(ganttRange(done, day, at(15)), { from: at(8, 30), to: at(15) });
-});
-
-test("팀별 묶음: 팀 → 팀원 줄, 겹치는 막대는 팀원 줄 안에서 옆으로", () => {
-  const t1 = { projectId: "p1", projectName: "디자인팀", tasks: [task({ id: "a", who: "민지", startedAt: at(9), reportedAt: at(11) }), task({ id: "b", who: "민지", startedAt: at(10), reportedAt: at(10, 30) })] };
-  const t2 = { projectId: "p2", projectName: "bank", tasks: [task({ id: "c", who: "준호", startedAt: at(9), reportedAt: at(10) })] };
-  const bars = barsOn([t1, t2], day, at(15)).done;
-  const g = ganttTeams(bars);
-  assert.deepEqual(g.map((x) => x.teamName), ["디자인팀", "bank"]);
-  assert.equal(g[0].count, 2);
-  assert.equal(g[0].members[0].who, "민지");
-  assert.equal(g[0].members[0].lanes, 2);
-  // 접힌 줄에 쓸 팀 막대 전부, 지금 일하는 팀 표시
-  assert.equal(g[0].bars.length, 2);
-  assert.equal(g[0].live, false);
-});
-
-test("지금 일하는 팀은 live로 표시된다", () => {
-  const t1 = { projectId: "p1", projectName: "디자인팀", tasks: [task({ id: "a", stage: "running", who: "민지", startedAt: at(13) })] };
-  const bars = barsOn([t1], day, at(14)).running;
-  assert.equal(ganttTeams(bars)[0].live, true);
 });
 
 test("지금 맡은 카드: 팀별, 진행 중 → 검토 대기 → 대기 순", () => {
@@ -155,4 +109,81 @@ test("카드 제목: 비었거나 '작업'이면 목표 첫 줄을 대신 쓴다
   assert.equal(asks.length, 1);
   assert.equal(asks[0].text, "어떤 색으로 할까요?");
   assert.equal(asks[0].agentId, "a1");
+});
+
+// ── 일지 ──
+
+test("일지: 끝난 일은 보고 시각의 시간대로 묶고, 최신 시간대·최신 줄이 위", () => {
+  const teams = [team([
+    task({ id: "a", startedAt: at(9), reportedAt: at(9, 30) }),
+    task({ id: "b", startedAt: at(10), reportedAt: at(10, 10) }),
+    task({ id: "c", startedAt: at(10, 20), reportedAt: at(10, 50) }),
+  ])];
+  const j = journalOn(teams, day, at(15));
+  assert.deepEqual(j.hours.map((h) => h.label), ["10시", "09시"]);
+  assert.deepEqual(j.hours[0].items.map((x) => x.id), ["c", "b"]);
+  assert.equal(j.hours[1].items[0].id, "a");
+  assert.equal(j.finished, 3);
+});
+
+test("일지: 진행 중 카드는 위 묶음에 먼저 시작한 순으로, 시간대에는 안 든다", () => {
+  const teams = [team([
+    task({ id: "r2", stage: "running", startedAt: at(13, 30) }),
+    task({ id: "r1", stage: "running", startedAt: at(12) }),
+    task({ id: "d", startedAt: at(9), reportedAt: at(9, 5) }),
+  ])];
+  const j = journalOn(teams, day, at(14, 12));
+  assert.deepEqual(j.running.map((x) => x.id), ["r1", "r2"]);
+  assert.equal(j.running[0].since, at(12));
+  assert.equal(j.running[0].end, null);
+  assert.deepEqual(j.hours.map((h) => h.label), ["09시"]);
+  // 지난 날에는 진행 중이 없다
+  assert.equal(journalOn(teams, "2026-12-15", at(14, 12)).running.length, 0);
+});
+
+test("일지: 결과 배지 상태 — 적용함(되돌리지 않음), 끝남, 안 됨", () => {
+  const teams = [team([
+    task({ id: "ap", startedAt: at(9), reportedAt: at(9, 10), applied: "abc123" }),
+    task({ id: "un", startedAt: at(9), reportedAt: at(9, 20), applied: "def456", undone: true }),
+    task({ id: "fa", stage: "failed", startedAt: at(9), reportedAt: at(9, 30), summary: "빌드 실패" }),
+  ])];
+  const j = journalOn(teams, day, at(15));
+  const status = Object.fromEntries(j.hours.flatMap((h) => h.items).map((x) => [x.id, x.status]));
+  assert.deepEqual(status, { ap: "applied", un: "done", fa: "failed" });
+  assert.equal(j.finished, 3);
+});
+
+test("일지: 같은 카드는 한 줄, 다시 한 일(followOf)은 표시가 붙는 다른 줄", () => {
+  const first = task({ id: "x", startedAt: at(9), reportedAt: at(9, 30) });
+  const again = task({ id: "y", followOf: "x", startedAt: at(10), reportedAt: at(10, 30) });
+  const j = journalOn([team([first, again]), team([first])], day, at(15));
+  const all = j.hours.flatMap((h) => h.items);
+  assert.equal(all.length, 2);
+  assert.equal(all.find((x) => x.id === "x").followUp, false);
+  assert.equal(all.find((x) => x.id === "y").followUp, true);
+});
+
+test("일지 머리 문장: 끝낸 팀·건수 · 안 됨 · 진행 중 · 가장 바쁜 팀 (숫자로만)", () => {
+  const teams = [
+    { projectId: "p1", projectName: "TeamSystem-UI", tasks: [
+      task({ id: "1", startedAt: at(9), reportedAt: at(9, 30) }),
+      task({ id: "2", startedAt: at(10), reportedAt: at(10, 30) }),
+      task({ id: "3", stage: "running", startedAt: at(13) }),
+    ] },
+    { projectId: "p2", projectName: "myTeam", tasks: [
+      task({ id: "4", startedAt: at(11), reportedAt: at(11, 30) }),
+      task({ id: "5", stage: "failed", startedAt: at(11), reportedAt: at(11, 40) }),
+    ] },
+  ];
+  const j = journalOn(teams, day, at(14));
+  assert.equal(j.headline, "오늘 2개 팀에서 3건 끝냄 · 1건 안 됨 · 지금 1건 진행 중 · 가장 바쁜 팀 TeamSystem-UI");
+});
+
+test("일지 머리 문장: 아무 일도 없으면 기본 문장, 지난 날은 '그날'", () => {
+  assert.equal(journalOn([], day, at(15)).headline, "오늘 기록된 일이 아직 없어요");
+  assert.equal(journalOn([], "2026-12-15", at(15)).headline, "이날 기록된 일이 없어요");
+  const teams = [{ projectId: "p1", projectName: "팀", tasks: [task({ startedAt: at(9), reportedAt: at(9, 30) })] }];
+  assert.equal(journalOn(teams, day, at(15)).headline, "오늘 1개 팀에서 1건 끝냄 · 가장 바쁜 팀 팀");
+  // 지난 날(지금은 다른 날)이면 '그날'
+  assert.equal(journalOn(teams, day, new Date(2026, 11, 20).getTime()).headline, "그날 1개 팀에서 1건 끝냄 · 가장 바쁜 팀 팀");
 });
